@@ -27,6 +27,7 @@ SOFTWARE.
 | github.com/spf13/cobra | Apache-2.0 |
 | github.com/spf13/pflag | BSD-3-Clause |
 | github.com/inconshreveable/mousetrap | Apache-2.0 |
+| gopkg.in/yaml.v3 | MIT |
 
 Regenerate this table with `go-licenses` (AI.md PART 5 → "Toolchain Image")
 whenever the dependency set changes.
