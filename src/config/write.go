@@ -22,6 +22,9 @@ func WriteConfigValue(filePath, dottedKey string, value any, newFileHeader strin
 			return errors.New("invalid configuration key")
 		}
 	}
+	if err := validateConfigWriteTarget(filePath); err != nil {
+		return err
+	}
 
 	contents, err := os.ReadFile(filePath)
 	if err != nil && !os.IsNotExist(err) {
@@ -65,6 +68,186 @@ func WriteConfigValue(filePath, dottedKey string, value any, newFileHeader strin
 		return fmt.Errorf("finishing configuration file: %w", err)
 	}
 	return atomicWritePrivate(filePath, output.Bytes())
+}
+
+// WriteEffectiveConfigValue updates the file that supplies a key, with credentials in secrets.yml.
+func WriteEffectiveConfigValue(configDir, dottedKey string, value any, source ConfigSource) error {
+	if err := validateWritableConfigKey(dottedKey); err != nil {
+		return err
+	}
+	if source.Kind == "environment" || source.Kind == "flag" {
+		return fmt.Errorf("configuration key %q is read-only because its source is %s", dottedKey, source.Kind)
+	}
+	secret := isConfigCredential(dottedKey, value)
+	if secret && source.Kind == "secrets" {
+		return WriteConfigValue(filepath.Join(configDir, "secrets.yml"), dottedKey, value, "")
+	}
+	if secret && source.Kind == "file" {
+		if source.Name == "" {
+			return fmt.Errorf("configuration source for %q has no file path", dottedKey)
+		}
+		if err := preflightConfigSourceWrite(source.Name); err != nil {
+			return fmt.Errorf("configuration source %q is not writable: %w", source.Name, err)
+		}
+		secretPath := filepath.Join(configDir, "secrets.yml")
+		if err := WriteConfigValue(secretPath, dottedKey, value, ""); err != nil {
+			return err
+		}
+		if err := RemoveConfigValue(source.Name, dottedKey); err != nil {
+			return fmt.Errorf("credential saved in secrets.yml but could not be removed from %q: %w", source.Name, err)
+		}
+		return nil
+	}
+	if secret {
+		if source.Kind != "default" {
+			return fmt.Errorf("cannot write credential %q from source %q", dottedKey, source.Kind)
+		}
+		return WriteConfigValue(filepath.Join(configDir, "secrets.yml"), dottedKey, value, "")
+	}
+	if source.Kind == "secrets" {
+		return fmt.Errorf("cannot write non-credential key %q to secrets.yml", dottedKey)
+	}
+	if source.Kind == "file" {
+		if source.Name == "" {
+			return fmt.Errorf("configuration source for %q has no file path", dottedKey)
+		}
+		return WriteConfigValue(source.Name, dottedKey, value, "")
+	}
+	if source.Kind == "default" {
+		const header = "# Base configuration. Files in server.d/ override it, credentials are in secrets.yml; see docs/configuration.md."
+		return WriteConfigValue(filepath.Join(configDir, "server.yml"), dottedKey, value, header)
+	}
+	return fmt.Errorf("cannot write configuration key %q from source %q", dottedKey, source.Kind)
+}
+
+// RemoveConfigValue atomically removes one YAML setting while preserving other nodes and comments.
+func RemoveConfigValue(filePath, dottedKey string) error {
+	if err := validateWritableConfigKey(dottedKey); err != nil {
+		return err
+	}
+	if err := validateConfigWriteTarget(filePath); err != nil {
+		return err
+	}
+	contents, err := os.ReadFile(filePath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading configuration file: %w", err)
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(contents, &document); err != nil {
+		return fmt.Errorf("parsing configuration file: %w", err)
+	}
+	if len(document.Content) != 1 || document.Content[0].Kind != yaml.MappingNode {
+		return errors.New("configuration document must contain a YAML mapping")
+	}
+	segments := strings.Split(dottedKey, ".")
+	removed, err := removeYAMLNode(document.Content[0], segments)
+	if err != nil {
+		return err
+	}
+	if !removed {
+		return nil
+	}
+	var output bytes.Buffer
+	encoder := yaml.NewEncoder(&output)
+	encoder.SetIndent(2)
+	if err := encoder.Encode(document.Content[0]); err != nil {
+		return fmt.Errorf("encoding configuration file: %w", err)
+	}
+	if err := encoder.Close(); err != nil {
+		return fmt.Errorf("finishing configuration file: %w", err)
+	}
+	return atomicWritePrivate(filePath, output.Bytes())
+}
+
+func validateConfigWriteTarget(filePath string) error {
+	info, err := os.Lstat(filePath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("checking configuration write target: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("configuration symlink targets are read-only")
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("configuration write target is not a regular file")
+	}
+	return nil
+}
+
+func preflightConfigSourceWrite(filePath string) error {
+	if err := validateConfigWriteTarget(filePath); err != nil {
+		return err
+	}
+	if _, err := os.Stat(filePath); err != nil {
+		return err
+	}
+	temporary, err := os.CreateTemp(filepath.Dir(filePath), ".casai-config-check-*")
+	if err != nil {
+		return err
+	}
+	temporaryPath := temporary.Name()
+	if err := temporary.Chmod(0o600); err != nil {
+		closeErr := temporary.Close()
+		removeErr := os.Remove(temporaryPath)
+		return errors.Join(err, closeErr, removeErr)
+	}
+	if err := temporary.Close(); err != nil {
+		removeErr := os.Remove(temporaryPath)
+		return errors.Join(err, removeErr)
+	}
+	if err := os.Remove(temporaryPath); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateWritableConfigKey(dottedKey string) error {
+	segments := strings.Split(dottedKey, ".")
+	if dottedKey == "" || len(segments) > 4 {
+		return errors.New("invalid configuration key")
+	}
+	for _, segment := range segments {
+		if segment == "" || strings.ContainsAny(segment, " \t\r\n") {
+			return errors.New("invalid configuration key")
+		}
+	}
+	return nil
+}
+
+func isConfigCredential(dottedKey string, value any) bool {
+	if strings.HasSuffix(dottedKey, ".DNSUPDATE_TSIG_FILE") || dottedKey == "DNSUPDATE_TSIG_FILE" {
+		return false
+	}
+	if strings.HasPrefix(dottedKey, "ssl.letsencrypt.dns_credentials.") {
+		return true
+	}
+	if dottedKey == "ssl.letsencrypt.dns_credentials" {
+		return false
+	}
+	return isSecretConfigKey(dottedKey, value)
+}
+
+func removeYAMLNode(mapping *yaml.Node, segments []string) (bool, error) {
+	if mapping.Kind != yaml.MappingNode {
+		return false, errors.New("configuration key parent is not a YAML mapping")
+	}
+	for index := 0; index+1 < len(mapping.Content); index += 2 {
+		keyNode := mapping.Content[index]
+		if keyNode.Tag != "!!str" || keyNode.Value != segments[0] {
+			continue
+		}
+		if len(segments) > 1 {
+			return removeYAMLNode(mapping.Content[index+1], segments[1:])
+		}
+		mapping.Content = append(mapping.Content[:index], mapping.Content[index+2:]...)
+		return true, nil
+	}
+	return false, nil
 }
 
 func setYAMLNode(mapping *yaml.Node, segments []string, value *yaml.Node) error {

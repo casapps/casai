@@ -62,7 +62,8 @@ keys, and checks its permissions like other configuration files. The
 `DNSUPDATE_TSIG_FILE` path is not a credential and does not belong in
 `secrets.yml`. Do not put credentials in `server.yml`, drop-ins, command
 history, or source control. Credential migration and generated secret setup
-are not implemented yet.
+on startup are not implemented yet; `WriteEffectiveConfigValue` moves a
+credential to `secrets.yml` when a setting is saved through the writer.
 
 ## Editing a setting
 
@@ -71,8 +72,10 @@ and other settings, creates missing parent directories with private
 permissions, and replaces the target file atomically with mode `0600`. The
 source-aware loaders `LoadFilesWithSources` and `LoadEffectiveWithSources`
 return the winning layer and file path for each effective key. The application
-does not yet use that metadata to choose a write target or connect this writer
-to a CLI command or server settings screen.
+can use `WriteEffectiveConfigValue` to target that source, reject environment
+and flag overrides as read-only, and move credentials into `secrets.yml`. The
+runtime does not yet expose these writes through a CLI command or server
+settings screen.
 
 ## Environment overrides currently implemented
 

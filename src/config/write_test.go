@@ -66,3 +66,109 @@ func TestWriteConfigValueRejectsNonMappingParentWithoutChangingFile(t *testing.T
 		t.Fatalf("failed update changed file to %q", got)
 	}
 }
+
+func TestWriteConfigValueRejectsSymlinkTarget(t *testing.T) {
+	directory := t.TempDir()
+	target := filepath.Join(directory, "target.yml")
+	link := filepath.Join(directory, "server.yml")
+	contents := []byte("server:\n  port: 64000\n")
+	if err := os.WriteFile(target, contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("cannot create symlink on this platform: %v", err)
+	}
+	if err := WriteConfigValue(link, "server.port", 64580, ""); err == nil {
+		t.Fatal("WriteConfigValue accepted a symlink target")
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(contents) {
+		t.Fatalf("symlink write changed target to %q", got)
+	}
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("WriteConfigValue replaced the symlink")
+	}
+}
+
+func TestWriteEffectiveConfigValueUsesWinningFile(t *testing.T) {
+	configDir := t.TempDir()
+	dropInPath := filepath.Join(configDir, "server.d", "10-web.yml")
+	if err := os.MkdirAll(filepath.Dir(dropInPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	basePath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(basePath, []byte("web:\n  cors: '*'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dropInPath, []byte("web:\n  cors: https://old.example.test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteEffectiveConfigValue(configDir, "web.cors", "https://new.example.test", ConfigSource{Kind: "file", Name: dropInPath}); err != nil {
+		t.Fatal(err)
+	}
+	base, err := os.ReadFile(basePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(base), "cors: '*'") {
+		t.Fatalf("base setting changed: %s", base)
+	}
+	dropIn, err := os.ReadFile(dropInPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dropIn), "https://new.example.test") {
+		t.Fatalf("winning drop-in was not updated: %s", dropIn)
+	}
+}
+
+func TestWriteEffectiveConfigValueCreatesDefaultAndRejectsOverrides(t *testing.T) {
+	configDir := t.TempDir()
+	if err := WriteEffectiveConfigValue(configDir, "server.address", "127.0.0.1", ConfigSource{Kind: "default"}); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(filepath.Join(configDir, "server.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contents), "# Base configuration. Files in server.d/ override it, credentials are in secrets.yml; see docs/configuration.md.") {
+		t.Fatalf("new server.yml lacks its required header: %s", contents)
+	}
+	for _, source := range []ConfigSource{{Kind: "environment"}, {Kind: "flag"}} {
+		if err := WriteEffectiveConfigValue(configDir, "server.address", "::1", source); err == nil {
+			t.Errorf("WriteEffectiveConfigValue accepted read-only source %q", source.Kind)
+		}
+	}
+}
+
+func TestWriteEffectiveConfigValueMovesCredentialsToSecrets(t *testing.T) {
+	configDir := t.TempDir()
+	basePath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(basePath, []byte("server:\n  # retained setting\n  mode: production\n  token: old-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteEffectiveConfigValue(configDir, "server.token", "adm_new-secret", ConfigSource{Kind: "file", Name: basePath}); err != nil {
+		t.Fatal(err)
+	}
+	base, err := os.ReadFile(basePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(base), "old-secret") || strings.Contains(string(base), "adm_new-secret") || !strings.Contains(string(base), "# retained setting") {
+		t.Fatalf("credential migration did not remove only the secret: %s", base)
+	}
+	secrets, err := os.ReadFile(filepath.Join(configDir, "secrets.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(secrets), "adm_new-secret") {
+		t.Fatalf("secrets.yml does not contain the updated credential: %s", secrets)
+	}
+}
