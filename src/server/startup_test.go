@@ -135,6 +135,22 @@ func TestReadConfigSettingsAppliesOrderedDropIns(t *testing.T) {
 	}
 }
 
+func TestReadConfigSettingsMigratesLegacyBaseFile(t *testing.T) {
+	configDir := t.TempDir()
+	legacy := filepath.Join(configDir, "server.yaml")
+	writeServerConfig(t, legacy, "server:\n  port: 64016\n")
+	_, ports, set, err := readConfigSettings(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !set || !reflect.DeepEqual(ports, []int{64016}) {
+		t.Fatalf("ports = %v (set %t), want migrated server.yaml setting", ports, set)
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatalf("legacy base file remains after startup load: %v", err)
+	}
+}
+
 func TestReadConfigSettingsEnforcesPrivateFileAndDropInModes(t *testing.T) {
 	configDir := t.TempDir()
 	serverFile := filepath.Join(configDir, "server.yml")

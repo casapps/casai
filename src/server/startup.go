@@ -21,7 +21,6 @@ import (
 
 	"github.com/casapps/casai/src/config"
 	"github.com/spf13/pflag"
-	"gopkg.in/yaml.v3"
 )
 
 type startupOverrides struct {
@@ -256,52 +255,27 @@ func resolveSettings(overrides startupOverrides, listenEnv, portEnv string, appC
 }
 
 func readConfigSettings(configDir string) (string, []int, bool, error) {
-	address := ""
-	var ports []int
-	portSet := false
-	files, err := serverConfigFiles(configDir)
+	values, sources, err := config.LoadFilesWithSources(configDir, config.DefaultValues(), config.ExplicitEmptyKeys(), startupPermissionWarning)
 	if err != nil {
 		return "", nil, false, err
 	}
-	for _, file := range files {
-		if err := config.EnforceConfigPermissions(file, false, startupPermissionWarning); err != nil {
-			return "", nil, false, err
+	server, _ := values["server"].(map[string]any)
+	address := ""
+	if value, ok := server["address"].(string); ok && sources["server.address"].Kind != "default" {
+		if normalized, err := normalizeAddress(value); err == nil {
+			address = normalized
+		} else {
+			fmt.Fprintf(os.Stderr, "warning: ignoring invalid server.address in configuration: %v\n", err)
 		}
-		contents, err := os.ReadFile(file)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return "", nil, false, fmt.Errorf("reading server configuration %q: %w", file, err)
-		}
-		var layer struct {
-			Server struct {
-				Address any `yaml:"address"`
-				Port    any `yaml:"port"`
-			} `yaml:"server"`
-		}
-		if err := yaml.Unmarshal(contents, &layer); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: ignoring malformed configuration file %q: %v\n", file, err)
-			continue
-		}
-		if layer.Server.Address != nil {
-			addressValue, ok := layer.Server.Address.(string)
-			if !ok {
-				fmt.Fprintf(os.Stderr, "warning: ignoring non-string server.address in %q\n", file)
-			} else if normalized, err := normalizeAddress(addressValue); err != nil {
-				fmt.Fprintf(os.Stderr, "warning: ignoring invalid server.address in %q: %v\n", file, err)
-			} else {
-				address = normalized
-			}
-		}
-		if layer.Server.Port != nil {
-			parsed, err := parsePortValue(layer.Server.Port)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "warning: ignoring invalid server.port in %q: %v\n", file, err)
-				continue
-			}
+	}
+	var ports []int
+	portSet := false
+	if source := sources["server.port"]; source.Kind != "default" {
+		if parsed, err := parsePortValue(server["port"]); err == nil {
 			ports = parsed
 			portSet = true
+		} else {
+			fmt.Fprintf(os.Stderr, "warning: ignoring invalid server.port from %s: %v\n", source.Name, err)
 		}
 	}
 	return address, ports, portSet, nil
