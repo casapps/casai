@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/casapps/casai/src/support"
@@ -13,6 +14,19 @@ func TestNewRootCommand(t *testing.T) {
 	}
 	if !root.SilenceUsage || !root.SilenceErrors {
 		t.Error("root command must silence cobra's default usage/error printing")
+	}
+}
+
+func TestCompletionCommandGeneratesShellScript(t *testing.T) {
+	root := NewRootCommand()
+	var output bytes.Buffer
+	root.SetOut(&output)
+	root.SetArgs([]string{"completion", "bash"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(output.Bytes(), []byte("bash completion")) {
+		t.Fatalf("completion output does not look like a bash script: %q", output.String())
 	}
 }
 

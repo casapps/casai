@@ -47,6 +47,7 @@ func NewRootCommand() *cobra.Command {
 	root.SetVersionTemplate(
 		fmt.Sprintf("casai %s (commit %s, built %s)\n", support.Version, support.CommitID, support.BuildDate),
 	)
+	root.AddCommand(newCompletionCommand())
 	return root
 }
 
@@ -55,6 +56,32 @@ func resolveColorFlag(flagValue string, flagChanged bool, environmentValue strin
 		return environmentValue
 	}
 	return flagValue
+}
+
+func newCompletionCommand() *cobra.Command {
+	command := &cobra.Command{
+		Use:       "completion <shell>",
+		Short:     "Generate shell completion scripts",
+		Args:      cobra.ExactArgs(1),
+		ValidArgs: []string{"bash", "zsh", "fish", "powershell"},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			writer := cmd.OutOrStdout()
+			switch args[0] {
+			case "bash":
+				return cmd.Root().GenBashCompletionV2(writer, true)
+			case "zsh":
+				return cmd.Root().GenZshCompletion(writer)
+			case "fish":
+				return cmd.Root().GenFishCompletion(writer, true)
+			case "powershell":
+				return cmd.Root().GenPowerShellCompletionWithDesc(writer)
+			default:
+				return fmt.Errorf("unsupported shell %q", args[0])
+			}
+		},
+	}
+	command.Flags().SetInterspersed(false)
+	return command
 }
 
 // Run executes the CLI surface for the given args (excluding argv[0]).
