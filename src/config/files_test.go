@@ -75,6 +75,20 @@ func TestExpandEnvironmentReferencesRecursively(t *testing.T) {
 	}
 }
 
+func TestLoadFilesExpandsReferencesBeforeValidation(t *testing.T) {
+	t.Setenv("CASAI_TEST_BIND_ADDRESS", "127.0.0.1")
+	configDir := t.TempDir()
+	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "server:\n  address: ${CASAI_TEST_BIND_ADDRESS}\n")
+	got, err := LoadFiles(configDir, DefaultValues(), ExplicitEmptyKeys(), func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := got["server"].(map[string]any)["address"]
+	if address != "127.0.0.1" {
+		t.Fatalf("loaded server.address = %#v, want expanded value", address)
+	}
+}
+
 func TestLoadFilesMigratesLegacyDropInDirectory(t *testing.T) {
 	configDir := t.TempDir()
 	legacyDir := filepath.Join(configDir, "yaml.d")

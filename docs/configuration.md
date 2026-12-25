@@ -43,7 +43,7 @@ the loader renames the old directory to `server.d/`; when both exist, it uses
 Validation rejects unknown keys and invalid values and reports the file, line,
 and dotted key. Boolean values also accept the application's truthy and falsy
 vocabulary. `${NAME}` and `${NAME:-default}` references in string values are
-expanded from the environment after the file layers merge; an unset reference
+expanded from the environment during configuration loading; an unset reference
 without a default becomes an empty string.
 
 ## File permissions and secrets

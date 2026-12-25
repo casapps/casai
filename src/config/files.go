@@ -54,7 +54,7 @@ func LoadFiles(configDir string, defaults map[string]any, explicitEmpty map[stri
 	if err := mergeConfigFile(&merged, defaults, filepath.Join(configDir, "secrets.yml"), true, explicitEmpty, warn); err != nil {
 		return nil, err
 	}
-	return expandEnvironmentReferences(merged, os.LookupEnv).(map[string]any), nil
+	return merged, nil
 }
 
 func resolveDropInDirectory(configDir string, warn func(string)) (string, error) {
@@ -177,6 +177,7 @@ func mergeConfigFile(target *map[string]any, schema map[string]any, filePath str
 	if secretsOnly {
 		layer = filterSecrets(layer, "", lines, filePath, warn)
 	}
+	layer = expandEnvironmentReferences(layer, os.LookupEnv).(map[string]any)
 	validated := validateConfigLayer(schema, layer, "", lines, duplicates, filePath, explicitEmpty, warn)
 	mergeMap(*target, validated, "", explicitEmpty)
 	return nil
