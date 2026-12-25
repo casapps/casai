@@ -49,6 +49,17 @@ func LoadFiles(configDir string, defaults map[string]any, explicitEmpty map[stri
 	return merged, nil
 }
 
+// LoadEffective applies the every-start environment and CLI layers above file configuration.
+func LoadEffective(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, environmentOverrides map[string]any, flagOverrides map[string]any, warn func(string)) (map[string]any, error) {
+	merged, err := LoadFiles(configDir, defaults, explicitEmpty, warn)
+	if err != nil {
+		return nil, err
+	}
+	mergeMap(merged, environmentOverrides, "", explicitEmpty)
+	mergeMap(merged, flagOverrides, "", explicitEmpty)
+	return merged, nil
+}
+
 func mergeConfigFile(target *map[string]any, filePath string, explicitEmpty map[string]struct{}, warn func(string)) error {
 	if err := enforcePrivatePath(filePath, 0o600, false, warn); err != nil {
 		return err

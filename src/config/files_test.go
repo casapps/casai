@@ -74,6 +74,25 @@ func TestLoadFilesSkipsMalformedLayer(t *testing.T) {
 	}
 }
 
+func TestLoadEffectiveAppliesEnvironmentThenFlag(t *testing.T) {
+	configDir := t.TempDir()
+	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "server:\n  port: '64000'\n")
+	got, err := LoadEffective(
+		configDir,
+		map[string]any{"server": map[string]any{"port": "64001"}},
+		nil,
+		map[string]any{"server": map[string]any{"port": "64002"}},
+		map[string]any{"server": map[string]any{"port": "64003"}},
+		func(string) {},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["server"].(map[string]any)["port"] != "64003" {
+		t.Fatalf("flag did not win configuration precedence: %#v", got)
+	}
+}
+
 func writeConfigFile(t *testing.T, filePath, contents string) {
 	t.Helper()
 	if err := os.WriteFile(filePath, []byte(contents), 0o600); err != nil {
