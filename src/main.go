@@ -4,9 +4,12 @@
 package main
 
 import (
+	"fmt"
 	"os"
+	"strings"
 
 	"github.com/casapps/casai/src/platform"
+	"github.com/casapps/casai/src/server"
 	"github.com/casapps/casai/src/support"
 	"github.com/casapps/casai/src/ui/cli"
 )
@@ -40,6 +43,16 @@ func main() {
 // selection falls back to the CLI surface, which is the required baseline.
 func run(args []string) int {
 	uiFlag := extractUIFlag(args)
+	if extractServerDirective(args) {
+		uiFlag = "server"
+	} else if uiFlag == "" {
+		serverMode, err := server.ConfigRequestsServer(extractConfigDir(args))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "warning: unable to read runtime mode from configuration:", err)
+		} else if serverMode {
+			uiFlag = "server"
+		}
+	}
 
 	stdinTTY, stdoutTTY := platform.StdTTYCapabilities()
 	caps := platform.Capabilities{
@@ -55,12 +68,47 @@ func run(args []string) int {
 	}
 
 	switch platform.DetectUIMode(platform.NewOSEnv(uiFlag), caps) {
+	case platform.UIModeServer:
+		if err := server.Run(args); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			return 1
+		}
+		return 0
 	case platform.UIModeGUI, platform.UIModeTUI:
 		// Neither surface is implemented yet; CLI is the mandatory fallback.
 		return cli.Run(args)
 	default:
 		return cli.Run(args)
 	}
+}
+
+func extractServerDirective(args []string) bool {
+	if len(args) > 0 && (args[0] == "server" || args[0] == "serve") {
+		return true
+	}
+	for index, arg := range args {
+		switch arg {
+		case "--serve", "--server=true":
+			return true
+		case "--server":
+			if index+1 == len(args) || strings.HasPrefix(args[index+1], "-") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func extractConfigDir(args []string) string {
+	for index, arg := range args {
+		if arg == "--config" && index+1 < len(args) {
+			return args[index+1]
+		}
+		if strings.HasPrefix(arg, "--config=") {
+			return strings.TrimPrefix(arg, "--config=")
+		}
+	}
+	return ""
 }
 
 // extractUIFlag does a minimal pre-scan for --ui=<mode>/--ui <mode> so mode

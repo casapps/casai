@@ -7,7 +7,7 @@ type fakeEnv struct {
 	vals     map[string]string
 	forced   UIMode
 	hasForce bool
-	server   bool
+	service  bool
 }
 
 func (f fakeEnv) Has(key string) bool { return f.vals[key] != "" }
@@ -34,7 +34,9 @@ func (f fakeEnv) HasAny(keys ...string) bool {
 
 func (f fakeEnv) ForcedUIMode() (UIMode, bool) { return f.forced, f.hasForce }
 
-func (f fakeEnv) ServerRequested() bool { return f.server || f.vals["MODE"] == "server" }
+func (f fakeEnv) ServiceManager() bool { return f.service }
+
+func (f fakeEnv) ServerRequested() bool { return f.vals["MODE"] == "server" }
 
 func TestUIModeString(t *testing.T) {
 	cases := map[UIMode]string{
@@ -59,22 +61,28 @@ func TestDetectUIMode(t *testing.T) {
 		want UIMode
 	}{
 		{
-			name: "server mode wins over UI override",
-			env:  fakeEnv{forced: UIModeGUI, hasForce: true, server: true},
+			name: "explicit server directive wins over UI detection",
+			env:  fakeEnv{forced: UIModeServer, hasForce: true},
 			caps: Capabilities{GUISupported: true, TUISupported: true},
 			want: UIModeServer,
 		},
 		{
 			name: "service manager always selects server",
-			env:  fakeEnv{},
+			env:  fakeEnv{forced: UIModeGUI, hasForce: true, service: true},
 			caps: Capabilities{TUISupported: true, StdinTTY: true, StdoutTTY: true, ServiceManager: true},
 			want: UIModeServer,
 		},
 		{
-			name: "MODE server selects server",
+			name: "MODE server selects server when no higher priority override exists",
 			env:  fakeEnv{vals: map[string]string{"MODE": "server"}},
 			caps: Capabilities{TUISupported: true, StdinTTY: true, StdoutTTY: true},
 			want: UIModeServer,
+		},
+		{
+			name: "explicit UI flag outranks MODE server",
+			env:  fakeEnv{vals: map[string]string{"MODE": "server"}, forced: UIModeGUI, hasForce: true},
+			caps: Capabilities{GUISupported: true, InteractiveLaunch: true},
+			want: UIModeGUI,
 		},
 		{
 			name: "explicit override wins over everything",
@@ -161,6 +169,7 @@ func TestNewOSEnvForcedUIMode(t *testing.T) {
 	}{
 		{"gui", UIModeGUI, true},
 		{"TUI", UIModeTUI, true},
+		{"server", UIModeServer, true},
 		{"  cli  ", UIModeCLI, true},
 		{"", UIModeCLI, false},
 		{"bogus", UIModeCLI, false},
@@ -180,9 +189,24 @@ func TestNewOSEnvForcedUIMode(t *testing.T) {
 
 func TestNewOSEnvServerDirective(t *testing.T) {
 	for _, directive := range []string{"server", "serve", " SERVER "} {
-		if !NewOSEnv(directive).ServerRequested() {
-			t.Errorf("NewOSEnv(%q).ServerRequested() = false, want true", directive)
+		mode, ok := NewOSEnv(directive).ForcedUIMode()
+		if !ok || mode != UIModeServer {
+			t.Errorf("NewOSEnv(%q).ForcedUIMode() = %v, %v; want server, true", directive, mode, ok)
 		}
+	}
+}
+
+func TestOSEnvServerModeDoesNotBecomeServiceManager(t *testing.T) {
+	t.Setenv("MODE", "server")
+	for _, key := range []string{"INVOCATION_ID", "RC_SVCNAME", "SVDIR", "S6_LOGGING"} {
+		t.Setenv(key, "")
+	}
+	env := NewOSEnv("")
+	if !env.ServerRequested() {
+		t.Fatal("MODE=server was not recognized")
+	}
+	if env.ServiceManager() {
+		t.Fatal("MODE=server was classified as a service-manager launch")
 	}
 }
 

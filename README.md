@@ -1,5 +1,7 @@
 # casai
 
+[![License](https://img.shields.io/github/license/casapps/casai)](LICENSE.md)
+
 casai is a general-purpose AI coding assistant for developers who want Claude Code-compatible workflows and the freedom to use local models, self-hosted services, or other model providers.
 
 The current binary provides its shared CLI entry point and version metadata. GUI, TUI, and server workflows are still being implemented.

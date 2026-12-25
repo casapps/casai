@@ -55,6 +55,39 @@ func TestLoadFilesMergesOrderedLayers(t *testing.T) {
 	}
 }
 
+func TestEnforceConfigPermissionsProtectsFileAndDirectory(t *testing.T) {
+	directory := t.TempDir()
+	configFile := filepath.Join(directory, "server.yml")
+	if err := os.WriteFile(configFile, []byte("server: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnforceConfigPermissions(configFile, false, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	fileInfo, err := os.Stat(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fileInfo.Mode().Perm(); got != 0o600 {
+		t.Fatalf("config file mode = %o, want 600", got)
+	}
+
+	dropInDir := filepath.Join(directory, "server.d")
+	if err := os.Mkdir(dropInDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnforceConfigPermissions(dropInDir, true, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	directoryInfo, err := os.Stat(dropInDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := directoryInfo.Mode().Perm(); got != 0o700 {
+		t.Fatalf("drop-in directory mode = %o, want 700", got)
+	}
+}
+
 func TestLoadFilesSkipsMalformedLayer(t *testing.T) {
 	configDir := t.TempDir()
 	dropInDir := filepath.Join(configDir, "server.d")

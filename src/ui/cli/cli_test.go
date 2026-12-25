@@ -15,6 +15,10 @@ func TestNewRootCommand(t *testing.T) {
 	if !root.SilenceUsage || !root.SilenceErrors {
 		t.Error("root command must silence cobra's default usage/error printing")
 	}
+	serverCommand, _, err := root.Find([]string{"server"})
+	if err != nil || serverCommand.Use != "server" {
+		t.Fatalf("server command = %v, error = %v", serverCommand, err)
+	}
 }
 
 func TestCompletionCommandGeneratesShellScript(t *testing.T) {

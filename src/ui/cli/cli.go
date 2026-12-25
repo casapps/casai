@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/casapps/casai/src/server"
 	"github.com/casapps/casai/src/support"
 )
 
@@ -48,6 +49,7 @@ func NewRootCommand() *cobra.Command {
 		fmt.Sprintf("casai %s (commit %s, built %s)\n", support.Version, support.CommitID, support.BuildDate),
 	)
 	root.AddCommand(newCompletionCommand())
+	root.AddCommand(newServerCommand())
 	return root
 }
 
@@ -80,6 +82,29 @@ func newCompletionCommand() *cobra.Command {
 			}
 		},
 	}
+	command.Flags().SetInterspersed(false)
+	return command
+}
+
+func newServerCommand() *cobra.Command {
+	var configDir, address, port string
+	command := &cobra.Command{
+		Use:     "server",
+		Aliases: []string{"serve"},
+		Short:   "Start the foreground server",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return server.RunWithOptions(server.StartupOptions{
+				ConfigDir:  configDir,
+				Address:    address,
+				Port:       port,
+				AddressSet: cmd.Flags().Changed("address"),
+				PortSet:    cmd.Flags().Changed("port"),
+			})
+		},
+	}
+	command.Flags().StringVar(&configDir, "config", "", "Configuration directory")
+	command.Flags().StringVar(&address, "address", "", "Listen address")
+	command.Flags().StringVar(&port, "port", "", "Listen port or HTTP,HTTPS port pair")
 	command.Flags().SetInterspersed(false)
 	return command
 }

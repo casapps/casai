@@ -54,6 +54,9 @@ type Env interface {
 	Is(key, value string) bool
 	Truthy(key string) bool
 	HasAny(keys ...string) bool
+	// ServiceManager reports whether a supported manager owns this process.
+	ServiceManager() bool
+	// ServerRequested reports only the MODE=server environment override.
 	ServerRequested() bool
 	// ForcedUIMode returns an explicit override (CLI flag > config > env),
 	// per AI.md PART 3 → "Override priority".
@@ -63,11 +66,14 @@ type Env interface {
 // DetectUIMode implements AI.md PART 3 → "Reference Detection Logic":
 // explicit override, then GUI, then TUI, else CLI.
 func DetectUIMode(env Env, caps Capabilities) UIMode {
-	if caps.ServiceManager || env.ServerRequested() {
+	if caps.ServiceManager || env.ServiceManager() {
 		return UIModeServer
 	}
 	if forced, ok := env.ForcedUIMode(); ok {
 		return forced
+	}
+	if env.ServerRequested() {
+		return UIModeServer
 	}
 
 	remoteShell := env.HasAny("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "MOSH_IP", "MOSH_KEY")
@@ -92,18 +98,17 @@ func DetectUIMode(env Env, caps Capabilities) UIMode {
 
 // osEnv is the real-process Env implementation.
 type osEnv struct {
-	forced          UIMode
-	hasForce        bool
-	serverRequested bool
+	forced   UIMode
+	hasForce bool
 }
 
 // NewOSEnv builds an Env backed by real process environment variables.
-// forcedFlag is the --ui flag value ("gui"/"tui"/"cli"), empty when unset.
+// forcedFlag is an explicit runtime override ("gui"/"tui"/"cli"/"server").
 func NewOSEnv(forcedFlag string) Env {
 	e := osEnv{}
 	switch strings.ToLower(strings.TrimSpace(forcedFlag)) {
 	case "server", "serve":
-		e.serverRequested = true
+		e.forced, e.hasForce = UIModeServer, true
 	case "gui":
 		e.forced, e.hasForce = UIModeGUI, true
 	case "tui":
@@ -136,11 +141,12 @@ func (e osEnv) HasAny(keys ...string) bool {
 	return false
 }
 
-func (e osEnv) ServerRequested() bool {
-	if e.serverRequested || strings.EqualFold(strings.TrimSpace(os.Getenv("MODE")), "server") {
-		return true
-	}
+func (e osEnv) ServiceManager() bool {
 	return e.HasAny("INVOCATION_ID", "RC_SVCNAME", "SVDIR", "S6_LOGGING")
+}
+
+func (e osEnv) ServerRequested() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("MODE")), "server")
 }
 
 func (e osEnv) ForcedUIMode() (UIMode, bool) { return e.forced, e.hasForce }

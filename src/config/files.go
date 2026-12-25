@@ -133,6 +133,16 @@ func enforcePrivatePath(filePath string, mode os.FileMode, directory bool, warn 
 	return fmt.Errorf("configuration path %q is not private", filePath)
 }
 
+// EnforceConfigPermissions makes a config file private (0600) or a drop-in
+// directory private (0700), while allowing an already-private read-only path.
+func EnforceConfigPermissions(filePath string, directory bool, warn func(string)) error {
+	mode := os.FileMode(0o600)
+	if directory {
+		mode = 0o700
+	}
+	return enforcePrivatePath(filePath, mode, directory, warn)
+}
+
 func mergeMap(target, incoming map[string]any, prefix string, explicitEmpty map[string]struct{}) {
 	for key, value := range incoming {
 		fullKey := key
