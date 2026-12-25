@@ -91,14 +91,16 @@ func DirectoriesFor(goos, home string, privileged, container bool, programData, 
 		}, nil
 	case "darwin":
 		base := join(home, "Library", "Application Support", internalOrg, internalName)
+		dataDir := base
 		cacheRoot, logRoot, backupRoot := join(home, "Library", "Caches"), join(home, "Library", "Logs"), join(home, "Library", "Backups")
 		if privileged {
 			base = join("/Library", "Application Support", internalOrg, internalName)
+			dataDir = join(base, "data")
 			cacheRoot, logRoot, backupRoot = "/Library/Caches", "/Library/Logs", "/Library/Backups"
 		}
 		return Directories{
 			Config: base,
-			Data:   base,
+			Data:   dataDir,
 			Cache:  joinFrom(cacheRoot, internalOrg, internalName),
 			Log:    joinFrom(logRoot, internalOrg, internalName),
 			Backup: joinFrom(backupRoot, internalOrg, internalName),

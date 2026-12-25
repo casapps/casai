@@ -4,6 +4,8 @@ casai is a general-purpose AI coding assistant for developers who want Claude Co
 
 The current binary provides its shared CLI entry point and version metadata. GUI, TUI, and server workflows are still being implemented.
 
+See the [configuration guide](docs/configuration.md) for the configuration package's supported behavior and current implementation limits.
+
 ## Command line
 
 ```text

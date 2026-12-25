@@ -39,10 +39,11 @@ func TestDirectoriesForLinuxUserAndSystem(t *testing.T) {
 
 func TestDirectoriesForPlatformAndContainer(t *testing.T) {
 	tests := []struct {
-		name      string
-		goos      string
-		container bool
-		want      Directories
+		name       string
+		goos       string
+		privileged bool
+		container  bool
+		want       Directories
 	}{
 		{
 			name: "macOS user",
@@ -53,6 +54,18 @@ func TestDirectoriesForPlatformAndContainer(t *testing.T) {
 				Cache:  "/Users/alice/Library/Caches/casapps/casai",
 				Log:    "/Users/alice/Library/Logs/casapps/casai",
 				Backup: "/Users/alice/Library/Backups/casapps/casai",
+			},
+		},
+		{
+			name:       "macOS system",
+			goos:       "darwin",
+			privileged: true,
+			want: Directories{
+				Config: "/Library/Application Support/casapps/casai",
+				Data:   "/Library/Application Support/casapps/casai/data",
+				Cache:  "/Library/Caches/casapps/casai",
+				Log:    "/Library/Logs/casapps/casai",
+				Backup: "/Library/Backups/casapps/casai",
 			},
 		},
 		{
@@ -81,7 +94,7 @@ func TestDirectoriesForPlatformAndContainer(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := DirectoriesFor(test.goos, `/Users/alice`, false, test.container,
+			got, err := DirectoriesFor(test.goos, `/Users/alice`, test.privileged, test.container,
 				`C:\ProgramData`, `C:\Users\alice\AppData\Roaming`, `C:\Users\alice\AppData\Local`,
 				"casapps", "casai", "casai")
 			if err != nil {

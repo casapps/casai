@@ -7,6 +7,7 @@ type fakeEnv struct {
 	vals     map[string]string
 	forced   UIMode
 	hasForce bool
+	server   bool
 }
 
 func (f fakeEnv) Has(key string) bool { return f.vals[key] != "" }
@@ -33,12 +34,15 @@ func (f fakeEnv) HasAny(keys ...string) bool {
 
 func (f fakeEnv) ForcedUIMode() (UIMode, bool) { return f.forced, f.hasForce }
 
+func (f fakeEnv) ServerRequested() bool { return f.server || f.vals["MODE"] == "server" }
+
 func TestUIModeString(t *testing.T) {
 	cases := map[UIMode]string{
-		UIModeCLI:  "cli",
-		UIModeTUI:  "tui",
-		UIModeGUI:  "gui",
-		UIMode(99): "cli",
+		UIModeCLI:    "cli",
+		UIModeTUI:    "tui",
+		UIModeGUI:    "gui",
+		UIModeServer: "server",
+		UIMode(99):   "cli",
 	}
 	for mode, want := range cases {
 		if got := mode.String(); got != want {
@@ -54,6 +58,24 @@ func TestDetectUIMode(t *testing.T) {
 		caps Capabilities
 		want UIMode
 	}{
+		{
+			name: "server mode wins over UI override",
+			env:  fakeEnv{forced: UIModeGUI, hasForce: true, server: true},
+			caps: Capabilities{GUISupported: true, TUISupported: true},
+			want: UIModeServer,
+		},
+		{
+			name: "service manager always selects server",
+			env:  fakeEnv{},
+			caps: Capabilities{TUISupported: true, StdinTTY: true, StdoutTTY: true, ServiceManager: true},
+			want: UIModeServer,
+		},
+		{
+			name: "MODE server selects server",
+			env:  fakeEnv{vals: map[string]string{"MODE": "server"}},
+			caps: Capabilities{TUISupported: true, StdinTTY: true, StdoutTTY: true},
+			want: UIModeServer,
+		},
 		{
 			name: "explicit override wins over everything",
 			env:  fakeEnv{forced: UIModeTUI, hasForce: true},
@@ -152,6 +174,14 @@ func TestNewOSEnvForcedUIMode(t *testing.T) {
 		}
 		if ok && mode != tc.wantMode {
 			t.Errorf("NewOSEnv(%q) ForcedUIMode mode = %v, want %v", tc.flag, mode, tc.wantMode)
+		}
+	}
+}
+
+func TestNewOSEnvServerDirective(t *testing.T) {
+	for _, directive := range []string{"server", "serve", " SERVER "} {
+		if !NewOSEnv(directive).ServerRequested() {
+			t.Errorf("NewOSEnv(%q).ServerRequested() = false, want true", directive)
 		}
 	}
 }

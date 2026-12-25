@@ -14,6 +14,7 @@ const (
 	UIModeCLI UIMode = iota
 	UIModeTUI
 	UIModeGUI
+	UIModeServer
 )
 
 func (m UIMode) String() string {
@@ -22,6 +23,8 @@ func (m UIMode) String() string {
 		return "gui"
 	case UIModeTUI:
 		return "tui"
+	case UIModeServer:
+		return "server"
 	default:
 		return "cli"
 	}
@@ -40,6 +43,7 @@ type Capabilities struct {
 	StdoutTTY              bool
 	TUIRequiresFormatting  bool
 	MachineOutputRequested bool
+	ServiceManager         bool
 }
 
 // Env is the environment/override source consulted during detection. The
@@ -50,6 +54,7 @@ type Env interface {
 	Is(key, value string) bool
 	Truthy(key string) bool
 	HasAny(keys ...string) bool
+	ServerRequested() bool
 	// ForcedUIMode returns an explicit override (CLI flag > config > env),
 	// per AI.md PART 3 → "Override priority".
 	ForcedUIMode() (UIMode, bool)
@@ -58,6 +63,9 @@ type Env interface {
 // DetectUIMode implements AI.md PART 3 → "Reference Detection Logic":
 // explicit override, then GUI, then TUI, else CLI.
 func DetectUIMode(env Env, caps Capabilities) UIMode {
+	if caps.ServiceManager || env.ServerRequested() {
+		return UIModeServer
+	}
 	if forced, ok := env.ForcedUIMode(); ok {
 		return forced
 	}
@@ -84,8 +92,9 @@ func DetectUIMode(env Env, caps Capabilities) UIMode {
 
 // osEnv is the real-process Env implementation.
 type osEnv struct {
-	forced   UIMode
-	hasForce bool
+	forced          UIMode
+	hasForce        bool
+	serverRequested bool
 }
 
 // NewOSEnv builds an Env backed by real process environment variables.
@@ -93,6 +102,8 @@ type osEnv struct {
 func NewOSEnv(forcedFlag string) Env {
 	e := osEnv{}
 	switch strings.ToLower(strings.TrimSpace(forcedFlag)) {
+	case "server", "serve":
+		e.serverRequested = true
 	case "gui":
 		e.forced, e.hasForce = UIModeGUI, true
 	case "tui":
@@ -123,6 +134,13 @@ func (e osEnv) HasAny(keys ...string) bool {
 		}
 	}
 	return false
+}
+
+func (e osEnv) ServerRequested() bool {
+	if e.serverRequested || strings.EqualFold(strings.TrimSpace(os.Getenv("MODE")), "server") {
+		return true
+	}
+	return e.HasAny("INVOCATION_ID", "RC_SVCNAME", "SVDIR", "S6_LOGGING")
 }
 
 func (e osEnv) ForcedUIMode() (UIMode, bool) { return e.forced, e.hasForce }

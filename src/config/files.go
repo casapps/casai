@@ -3,8 +3,10 @@ package config
 import (
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -15,7 +17,7 @@ import (
 func LoadFiles(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, warn func(string)) (map[string]any, error) {
 	merged := cloneMap(defaults)
 	serverFile := filepath.Join(configDir, "server.yml")
-	if err := mergeConfigFile(&merged, serverFile, explicitEmpty, warn); err != nil {
+	if err := mergeConfigFile(&merged, defaults, serverFile, false, explicitEmpty, warn); err != nil {
 		return nil, err
 	}
 
@@ -38,12 +40,12 @@ func LoadFiles(configDir string, defaults map[string]any, explicitEmpty map[stri
 		if filepath.Ext(name) != ".yml" && filepath.Ext(name) != ".yaml" {
 			continue
 		}
-		if err := mergeConfigFile(&merged, filepath.Join(dropInDir, name), explicitEmpty, warn); err != nil {
+		if err := mergeConfigFile(&merged, defaults, filepath.Join(dropInDir, name), false, explicitEmpty, warn); err != nil {
 			return nil, err
 		}
 	}
 
-	if err := mergeConfigFile(&merged, filepath.Join(configDir, "secrets.yml"), explicitEmpty, warn); err != nil {
+	if err := mergeConfigFile(&merged, defaults, filepath.Join(configDir, "secrets.yml"), true, explicitEmpty, warn); err != nil {
 		return nil, err
 	}
 	return merged, nil
@@ -55,12 +57,12 @@ func LoadEffective(configDir string, defaults map[string]any, explicitEmpty map[
 	if err != nil {
 		return nil, err
 	}
-	mergeMap(merged, environmentOverrides, "", explicitEmpty)
-	mergeMap(merged, flagOverrides, "", explicitEmpty)
+	mergeMap(merged, validateConfigLayer(defaults, environmentOverrides, "", nil, "environment", explicitEmpty, warn), "", explicitEmpty)
+	mergeMap(merged, validateConfigLayer(defaults, flagOverrides, "", nil, "command-line flags", explicitEmpty, warn), "", explicitEmpty)
 	return merged, nil
 }
 
-func mergeConfigFile(target *map[string]any, filePath string, explicitEmpty map[string]struct{}, warn func(string)) error {
+func mergeConfigFile(target *map[string]any, schema map[string]any, filePath string, secretsOnly bool, explicitEmpty map[string]struct{}, warn func(string)) error {
 	if err := enforcePrivatePath(filePath, 0o600, false, warn); err != nil {
 		return err
 	}
@@ -79,7 +81,18 @@ func mergeConfigFile(target *map[string]any, filePath string, explicitEmpty map[
 	if layer == nil {
 		return nil
 	}
-	mergeMap(*target, layer, "", explicitEmpty)
+	var document yaml.Node
+	if err := yaml.Unmarshal(contents, &document); err != nil || len(document.Content) != 1 {
+		warnConfig(warn, fmt.Sprintf("ignoring invalid configuration file %q", filePath))
+		return nil
+	}
+	lines := make(map[string]int)
+	collectConfigLines(document.Content[0], "", lines)
+	if secretsOnly {
+		layer = filterSecrets(layer, "", lines, filePath, warn)
+	}
+	validated := validateConfigLayer(schema, layer, "", lines, filePath, explicitEmpty, warn)
+	mergeMap(*target, validated, "", explicitEmpty)
 	return nil
 }
 
@@ -193,4 +206,184 @@ func warnConfig(warn func(string), message string) {
 		return
 	}
 	log.Print(message)
+}
+
+func collectConfigLines(node *yaml.Node, prefix string, lines map[string]int) {
+	if node.Kind != yaml.MappingNode {
+		return
+	}
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		keyNode, valueNode := node.Content[index], node.Content[index+1]
+		key := keyNode.Value
+		if prefix != "" {
+			key = prefix + "." + key
+		}
+		lines[key] = keyNode.Line
+		if valueNode.Kind == yaml.MappingNode {
+			collectConfigLines(valueNode, key, lines)
+		}
+	}
+}
+
+func validateConfigLayer(schema, incoming map[string]any, prefix string, lines map[string]int, source string, explicitEmpty map[string]struct{}, warn func(string)) map[string]any {
+	accepted := make(map[string]any, len(incoming))
+	for key, value := range incoming {
+		fullKey := key
+		if prefix != "" {
+			fullKey = prefix + "." + key
+		}
+		definition, known := schema[key]
+		if !known {
+			warnInvalidConfig(warn, source, lines[fullKey], fullKey, "unknown setting")
+			continue
+		}
+		if value == nil || isEmptyConfigValue(value) && !isExplicitEmpty(fullKey, explicitEmpty) {
+			continue
+		}
+		actualMap, actualIsMap := value.(map[string]any)
+		definitionMap, definitionIsMap := definition.(map[string]any)
+		if actualIsMap && definitionIsMap {
+			if len(definitionMap) == 0 {
+				accepted[key] = cloneValue(actualMap)
+			} else {
+				accepted[key] = validateConfigLayer(definitionMap, actualMap, fullKey, lines, source, explicitEmpty, warn)
+			}
+			continue
+		}
+		validated, valid := validateConfigValue(definition, value)
+		if !valid {
+			warnInvalidConfig(warn, source, lines[fullKey], fullKey, "wrong value type or invalid value")
+			continue
+		}
+		accepted[key] = validated
+	}
+	return accepted
+}
+
+func validateConfigValue(definition, value any) (any, bool) {
+	switch expected := definition.(type) {
+	case bool:
+		if actual, ok := value.(bool); ok {
+			return actual, true
+		}
+		if text, ok := value.(string); ok {
+			parsed, err := ParseBool(text)
+			return parsed, err == nil
+		}
+	case string:
+		actual, ok := value.(string)
+		return actual, ok
+	case int:
+		actual, ok := value.(int)
+		return actual, ok
+	case int64:
+		actual, ok := value.(int64)
+		return actual, ok
+	case float64:
+		switch actual := value.(type) {
+		case float64:
+			return actual, true
+		case int:
+			return float64(actual), true
+		default:
+			return nil, false
+		}
+	case []any:
+		actual, ok := value.([]any)
+		return actual, ok
+	case map[string]any:
+		actual, ok := value.(map[string]any)
+		return actual, ok
+	default:
+		return value, reflect.TypeOf(expected) == reflect.TypeOf(value)
+	}
+	return nil, false
+}
+
+func warnInvalidConfig(warn func(string), source string, line int, key, reason string) {
+	location := source
+	if line > 0 {
+		location = fmt.Sprintf("%s:%d", source, line)
+	}
+	warnConfig(warn, fmt.Sprintf("ignoring %s in %q: %s", reason, location, key))
+}
+
+func filterSecrets(incoming map[string]any, prefix string, lines map[string]int, source string, warn func(string)) map[string]any {
+	accepted := make(map[string]any)
+	for key, value := range incoming {
+		fullKey := key
+		if prefix != "" {
+			fullKey = prefix + "." + key
+		}
+		if fullKey == "ssl.letsencrypt.dns_credentials" {
+			credentials, ok := value.(map[string]any)
+			if !ok {
+				warnInvalidConfig(warn, source, lines[fullKey], fullKey, "non-credential setting in secrets file")
+				continue
+			}
+			filtered := make(map[string]any)
+			for name, credential := range credentials {
+				if name == "DNSUPDATE_TSIG_FILE" {
+					warnInvalidConfig(warn, source, lines[fullKey+"."+name], fullKey+"."+name, "non-credential setting in secrets file")
+					continue
+				}
+				filtered[name] = credential
+			}
+			if len(filtered) > 0 {
+				accepted[key] = filtered
+			}
+			continue
+		}
+		if isSecretConfigKey(fullKey, value) {
+			accepted[key] = cloneValue(value)
+			continue
+		}
+		if nested, ok := value.(map[string]any); ok {
+			filtered := filterSecrets(nested, fullKey, lines, source, warn)
+			if len(filtered) > 0 {
+				accepted[key] = filtered
+			}
+			continue
+		}
+		warnInvalidConfig(warn, source, lines[fullKey], fullKey, "non-credential setting in secrets file")
+	}
+	return accepted
+}
+
+func isSecretConfigKey(key string, value any) bool {
+	if strings.HasPrefix(key, "token.") {
+		return false
+	}
+	if strings.Contains(key, ".token.") || strings.Contains(key, ".webhooks_") || key == "metrics.loki.username" {
+		return true
+	}
+	if key == "security.encryption_key" || key == "security.encryption_key_version" || key == "ssl.letsencrypt.dns_credentials" {
+		return true
+	}
+	if key == "db.url" || key == "cache.url" {
+		text, ok := value.(string)
+		if !ok {
+			return false
+		}
+		parsed, err := url.Parse(text)
+		if err != nil {
+			return false
+		}
+		if parsed.User != nil {
+			return true
+		}
+		query := parsed.Query()
+		for name := range query {
+			switch strings.ToLower(name) {
+			case "token", "access_token", "auth", "auth_token", "password", "api_key", "apikey", "secret":
+				return true
+			}
+		}
+		return false
+	}
+	last := key
+	if separator := strings.LastIndexByte(key, '.'); separator >= 0 {
+		last = key[separator+1:]
+	}
+	return last == "token" || last == "password" || last == "api_key" || last == "secret" || strings.HasSuffix(last, "_secret_key") || strings.HasSuffix(last, "_password") || strings.HasSuffix(last, "_token") || strings.HasSuffix(last, "_secret")
 }
