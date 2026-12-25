@@ -124,12 +124,44 @@ func SeedInitOnlyEnvironment(configDir string, getenv func(string) string, warn 
 		return nil
 	}
 	if len(secretValues) > 0 {
-		if err := writeSeedFile(filepath.Join(configDir, "secrets.yml"), secretValues, ""); err != nil {
+		if err := writeSeedValues(filepath.Join(configDir, "secrets.yml"), secretValues); err != nil {
 			return fmt.Errorf("writing first-run secrets: %w", err)
 		}
 	}
 	if err := writeSeedFile(current, baseValues, baseConfigHeader); err != nil {
 		return fmt.Errorf("writing first-run configuration: %w", err)
+	}
+	return nil
+}
+
+func writeSeedValues(filePath string, values map[string]any) error {
+	for key, value := range values {
+		nested, ok := value.(map[string]any)
+		if ok {
+			if err := writeSeedValuesAtPath(filePath, key, nested); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := WriteConfigValue(filePath, key, value, ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeSeedValuesAtPath(filePath, prefix string, values map[string]any) error {
+	for key, value := range values {
+		dottedKey := prefix + "." + key
+		if nested, ok := value.(map[string]any); ok {
+			if err := writeSeedValuesAtPath(filePath, dottedKey, nested); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := WriteConfigValue(filePath, dottedKey, value, ""); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -300,11 +332,14 @@ func writeSeedFile(filePath string, values map[string]any, header string) error 
 	if len(values) == 0 {
 		contents.WriteString("{}\n")
 	} else {
-		encoded, err := yaml.Marshal(values)
-		if err != nil {
+		encoder := yaml.NewEncoder(&contents)
+		encoder.SetIndent(2)
+		if err := encoder.Encode(values); err != nil {
 			return fmt.Errorf("encoding first-run configuration: %w", err)
 		}
-		contents.Write(encoded)
+		if err := encoder.Close(); err != nil {
+			return fmt.Errorf("finishing first-run configuration: %w", err)
+		}
 	}
 	return atomicWritePrivate(filePath, contents.Bytes())
 }

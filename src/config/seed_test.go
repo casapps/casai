@@ -9,6 +9,7 @@ import (
 
 func TestSeedInitOnlyEnvironmentRunsOnlyWhenNoBaseConfigExists(t *testing.T) {
 	configDir := t.TempDir()
+	writeConfigFile(t, filepath.Join(configDir, "secrets.yml"), "server:\n  token: existing-token\n")
 	values := map[string]string{
 		"APPLICATION_NAME": "Seeded title",
 		"SMTP_PASSWORD":    "secret-value",
@@ -28,8 +29,8 @@ func TestSeedInitOnlyEnvironmentRunsOnlyWhenNoBaseConfigExists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(secrets), "password: secret-value") {
-		t.Fatalf("secrets.yml does not contain the seeded password: %s", secrets)
+	if !strings.Contains(string(secrets), "password: secret-value") || !strings.Contains(string(secrets), "token: existing-token") {
+		t.Fatalf("secrets.yml lost existing data or the seeded password: %s", secrets)
 	}
 	values["APPLICATION_NAME"] = "Changed later"
 	if err := SeedInitOnlyEnvironment(configDir, getenv, nil); err != nil {
