@@ -10,6 +10,10 @@ func EnvironmentOverrides(getenv func(string) string, projectName string, warn f
 	addStringOverride(overrides, "server.port", getenv("PORT"))
 	addStringOverride(overrides, "server.address", getenv("LISTEN"))
 	addStringOverride(overrides, "server.fqdn", getenv("DOMAIN"))
+	addStringOverride(overrides, "data.dir", getenv("DATA_DIR"))
+	addStringOverride(overrides, "log.dir", getenv("LOG_DIR"))
+	addStringOverride(overrides, "cache.dir", getenv("CACHE_DIR"))
+	addStringOverride(overrides, "backup.dir", getenv("BACKUP_DIR"))
 
 	if mode := strings.ToLower(strings.TrimSpace(getenv("MODE"))); mode != "" {
 		switch mode {
