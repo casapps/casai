@@ -201,57 +201,72 @@ func hasFlag(args []string, name string) bool {
 }
 
 func resolveSettings(overrides startupOverrides, listenEnv, portEnv string, appContainer bool) (serverSettings, error) {
-	configuredAddress, configuredPorts, configuredPortSet, err := readConfigSettings(overrides.configDir)
+	if overrides.addressSet {
+		if _, err := normalizeAddress(overrides.address); err != nil {
+			return serverSettings{}, fmt.Errorf("invalid --address: %w", err)
+		}
+	}
+	if overrides.portSet {
+		if _, err := parsePorts(overrides.port); err != nil {
+			return serverSettings{}, fmt.Errorf("invalid --port: %w", err)
+		}
+	}
+	getenv := func(name string) string {
+		switch name {
+		case "LISTEN":
+			return listenEnv
+		case "PORT":
+			return portEnv
+		default:
+			return os.Getenv(name)
+		}
+	}
+	environment := config.EnvironmentOverrides(getenv, "casai", startupPermissionWarning)
+	flags := make(map[string]any)
+	if overrides.addressSet {
+		flags["server"] = map[string]any{"address": overrides.address}
+	}
+	if overrides.portSet {
+		server, ok := flags["server"].(map[string]any)
+		if !ok {
+			server = make(map[string]any)
+			flags["server"] = server
+		}
+		server["port"] = overrides.port
+	}
+	values, sources, err := config.LoadEffectiveWithSources(overrides.configDir, config.DefaultValues(), config.ExplicitEmptyKeys(), environment, flags, startupPermissionWarning)
 	if err != nil {
 		return serverSettings{}, err
 	}
-	if configuredAddress == "" {
-		configuredAddress = "[::]"
-	}
-	if _, err := normalizeAddress(configuredAddress); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: ignoring invalid server.address in configuration: %v\n", err)
-		configuredAddress = "[::]"
-	}
-	address := configuredAddress
-	if listenEnv != "" {
-		if normalized, err := normalizeAddress(listenEnv); err == nil {
-			address = normalized
-		} else {
-			fmt.Fprintf(os.Stderr, "warning: ignoring invalid LISTEN value: %v\n", err)
-		}
-	}
-	if overrides.addressSet {
-		normalized, err := normalizeAddress(overrides.address)
-		if err != nil {
-			return serverSettings{}, fmt.Errorf("invalid --address: %w", err)
-		}
+	serverValues, _ := values["server"].(map[string]any)
+	address, _ := serverValues["address"].(string)
+	addressSource := sources["server.address"]
+	if addressSource.Kind == "default" {
+		address = "[::]"
+	} else if normalized, err := normalizeAddress(address); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: ignoring invalid server.address: %v\n", err)
+		address = "[::]"
+	} else {
 		address = normalized
 	}
 
-	ports := configuredPorts
-	persist := !configuredPortSet || len(configuredPorts) == 0
-	if !configuredPortSet {
+	portSource := sources["server.port"]
+	var ports []int
+	portSet := portSource.Kind != "default"
+	if portSet {
+		ports, err = parsePortValue(serverValues["port"])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: ignoring invalid server.port from %s: %v\n", portSource.Name, err)
+			ports = nil
+		}
+	}
+	persist := portSource.Kind != "environment" && portSource.Kind != "flag" && (!portSet || len(ports) == 0)
+	if !portSet {
 		if appContainer {
 			ports = []int{80}
 		} else {
 			ports = nil
 		}
-	}
-	if portEnv != "" {
-		if parsed, err := parsePorts(portEnv); err == nil {
-			ports = parsed
-			persist = false
-		} else {
-			fmt.Fprintf(os.Stderr, "warning: ignoring invalid PORT value: %v\n", err)
-		}
-	}
-	if overrides.portSet {
-		parsed, err := parsePorts(overrides.port)
-		if err != nil {
-			return serverSettings{}, fmt.Errorf("invalid --port: %w", err)
-		}
-		ports = parsed
-		persist = false
 	}
 	return serverSettings{address: address, ports: ports, persist: persist}, nil
 }
