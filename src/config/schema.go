@@ -13,6 +13,7 @@ type configDefault struct {
 }
 
 var configurationDefaults = [...]configDefault{
+	{key: "mode", value: "\"\""},
 	{key: "server.port", value: "{random}"},
 	{key: "server.address", value: "\"[::]\""},
 	{key: "server.mode", value: "production"},

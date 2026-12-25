@@ -10,6 +10,9 @@ no live reload loop.
 
 ## Configuration files
 
+The top-level `mode` setting may be `server`, `gui`, `tui`, or `cli`; an unset
+value leaves the runtime mode on automatic detection.
+
 The loader accepts three locations under a configuration directory:
 
 - `server.yml` is the base file.

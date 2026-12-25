@@ -931,6 +931,7 @@ type numericRange struct {
 }
 
 var configEnums = map[string]map[string]struct{}{
+	"mode":                      enumSet("server", "gui", "tui", "cli"),
 	"server.mode":               enumSet("production", "development", "debug"),
 	"cache.type":                enumSet("none", "memory", "valkey", "redis"),
 	"db.driver":                 enumSet("sqlite", "libsql"),

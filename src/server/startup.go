@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -279,31 +278,6 @@ func readConfigSettings(configDir string) (string, []int, bool, error) {
 		}
 	}
 	return address, ports, portSet, nil
-}
-
-func serverConfigFiles(configDir string) ([]string, error) {
-	files := []string{filepath.Join(configDir, "server.yml")}
-	dropInDir := filepath.Join(configDir, "server.d")
-	if err := config.EnforceConfigPermissions(dropInDir, true, startupPermissionWarning); err != nil {
-		return nil, err
-	}
-	entries, err := os.ReadDir(dropInDir)
-	if err != nil && !os.IsNotExist(err) {
-		return nil, fmt.Errorf("reading server configuration drop-ins: %w", err)
-	}
-	sort.Slice(entries, func(left, right int) bool {
-		return entries[left].Name() < entries[right].Name()
-	})
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || strings.HasPrefix(name, ".") {
-			continue
-		}
-		if filepath.Ext(name) == ".yml" || filepath.Ext(name) == ".yaml" {
-			files = append(files, filepath.Join(dropInDir, name))
-		}
-	}
-	return files, nil
 }
 
 func startupPermissionWarning(message string) {

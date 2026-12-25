@@ -52,3 +52,19 @@ func TestConfigRuntimeModeMissingLeavesAutomaticSelection(t *testing.T) {
 		t.Fatalf("ConfigRuntimeMode() = %q, want empty mode", got)
 	}
 }
+
+func TestConfigRuntimeModeMigratesLegacyBaseFile(t *testing.T) {
+	configDir := t.TempDir()
+	legacy := filepath.Join(configDir, "server.yaml")
+	writeServerConfig(t, legacy, "mode: server\n")
+	got, err := ConfigRuntimeMode(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "server" {
+		t.Fatalf("ConfigRuntimeMode() = %q, want server", got)
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatalf("legacy base file remains after runtime mode load: %v", err)
+	}
+}

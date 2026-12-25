@@ -7,7 +7,7 @@ import (
 )
 
 func TestDefaultValuesCoversKeyReference(t *testing.T) {
-	if got, want := len(configurationDefaults), 437; got != want {
+	if got, want := len(configurationDefaults), 438; got != want {
 		t.Fatalf("configuration default entries = %d, want %d", got, want)
 	}
 	seen := make(map[string]struct{}, len(configurationDefaults))
@@ -18,6 +18,9 @@ func TestDefaultValuesCoversKeyReference(t *testing.T) {
 		seen[entry.key] = struct{}{}
 	}
 	defaults := DefaultValues()
+	if valueAtPath(defaults, "mode") != "" {
+		t.Fatalf("mode default = %#v, want automatic selection", valueAtPath(defaults, "mode"))
+	}
 	if valueAtPath(defaults, "server.mode") != "production" {
 		t.Fatalf("server.mode default = %#v, want production", valueAtPath(defaults, "server.mode"))
 	}
