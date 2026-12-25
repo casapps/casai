@@ -1,0 +1,140 @@
+package config
+
+import (
+	"errors"
+	"os"
+	"os/user"
+	"path"
+	"runtime"
+	"strings"
+)
+
+// Directories contains the platform defaults used when no CLI, environment,
+// or configuration-file override supplies a directory.
+type Directories struct {
+	Config string
+	Data   string
+	Cache  string
+	Log    string
+	Backup string
+}
+
+// DefaultDirectories resolves application directories for the current host.
+func DefaultDirectories(internalOrg, internalName string) (Directories, error) {
+	if !validPathSegment.MatchString(internalOrg) || !validPathSegment.MatchString(internalName) {
+		return Directories{}, errors.New("invalid internal application path")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return Directories{}, err
+	}
+	currentUser, err := user.Current()
+	if err != nil {
+		return Directories{}, err
+	}
+	container := isContainer()
+	privileged := currentUser.Uid == "0" || runtime.GOOS == "windows" && currentUser.Uid == "S-1-5-18"
+	return DirectoriesFor(runtime.GOOS, home, privileged, container,
+		os.Getenv("ProgramData"), os.Getenv("APPDATA"), os.Getenv("LOCALAPPDATA"), internalOrg, internalName, internalName)
+}
+
+// DirectoriesFor resolves platform defaults with explicit host details, which
+// also lets tests cover system, user, and container path layouts.
+func DirectoriesFor(goos, home string, privileged, container bool, programData, appData, localAppData, internalOrg, internalName, projectName string) (Directories, error) {
+	if !validPathSegment.MatchString(internalOrg) || !validPathSegment.MatchString(internalName) {
+		return Directories{}, errors.New("invalid internal application path")
+	}
+	if !validPathSegment.MatchString(projectName) {
+		return Directories{}, errors.New("invalid project path")
+	}
+	join := func(parts ...string) string {
+		result := path.Join(parts...)
+		if goos == "windows" {
+			return strings.ReplaceAll(result, "/", `\`)
+		}
+		return result
+	}
+	joinFrom := func(root string, parts ...string) string {
+		allParts := append([]string{root}, parts...)
+		return join(allParts...)
+	}
+	if container {
+		return Directories{
+			Config: join("/config", projectName),
+			Data:   join("/data", projectName),
+			Cache:  join("/data", projectName, "cache"),
+			Log:    join("/data", "log", projectName),
+			Backup: join("/data", "backups", projectName),
+		}, nil
+	}
+	switch goos {
+	case "linux", "freebsd", "openbsd", "netbsd":
+		if privileged {
+			configRoot, dataRoot, cacheRoot, logRoot, backupRoot := "/etc", "/var/lib", "/var/cache", "/var/log", "/mnt/Backups"
+			if goos != "linux" {
+				configRoot, dataRoot, backupRoot = "/usr/local/etc", "/var/db", "/var/backups"
+			}
+			return Directories{
+				Config: joinFrom(configRoot, internalOrg, internalName),
+				Data:   joinFrom(dataRoot, internalOrg, internalName),
+				Cache:  joinFrom(cacheRoot, internalOrg, internalName),
+				Log:    joinFrom(logRoot, internalOrg, internalName),
+				Backup: joinFrom(backupRoot, internalOrg, internalName),
+			}, nil
+		}
+		return Directories{
+			Config: joinFrom(home, ".config", internalOrg, internalName),
+			Data:   joinFrom(home, ".local", "share", internalOrg, internalName),
+			Cache:  joinFrom(home, ".cache", internalOrg, internalName),
+			Log:    joinFrom(home, ".local", "log", internalOrg, internalName),
+			Backup: joinFrom(home, ".local", "share", "Backups", internalOrg, internalName),
+		}, nil
+	case "darwin":
+		base := join(home, "Library", "Application Support", internalOrg, internalName)
+		cacheRoot, logRoot, backupRoot := join(home, "Library", "Caches"), join(home, "Library", "Logs"), join(home, "Library", "Backups")
+		if privileged {
+			base = join("/Library", "Application Support", internalOrg, internalName)
+			cacheRoot, logRoot, backupRoot = "/Library/Caches", "/Library/Logs", "/Library/Backups"
+		}
+		return Directories{
+			Config: base,
+			Data:   base,
+			Cache:  joinFrom(cacheRoot, internalOrg, internalName),
+			Log:    joinFrom(logRoot, internalOrg, internalName),
+			Backup: joinFrom(backupRoot, internalOrg, internalName),
+		}, nil
+	case "windows":
+		if privileged {
+			base := join(programData, internalOrg, internalName)
+			return Directories{
+				Config: base,
+				Data:   join(base, "data"),
+				Cache:  join(base, "cache"),
+				Log:    join(base, "logs"),
+				Backup: joinFrom(programData, "Backups", internalOrg, internalName),
+			}, nil
+		}
+		base := join(localAppData, internalOrg, internalName)
+		return Directories{
+			Config: join(appData, internalOrg, internalName),
+			Data:   base,
+			Cache:  join(base, "cache"),
+			Log:    join(base, "logs"),
+			Backup: joinFrom(localAppData, "Backups", internalOrg, internalName),
+		}, nil
+	default:
+		return Directories{}, errors.New("unsupported operating system")
+	}
+}
+
+func isContainer() bool {
+	if os.Getenv("container") != "" || os.Getenv("KUBERNETES_SERVICE_HOST") != "" {
+		return true
+	}
+	for _, marker := range []string{"/.dockerenv", "/run/.containerenv"} {
+		if _, err := os.Stat(marker); err == nil {
+			return true
+		}
+	}
+	return false
+}
