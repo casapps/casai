@@ -15,6 +15,23 @@ import (
 
 const baseConfigHeader = "# Base configuration. Files in server.d/ override it, credentials are in secrets.yml; see docs/configuration.md."
 
+// EnsureBaseConfigFile creates the empty base file on a server's first start.
+func EnsureBaseConfigFile(configDir string) error {
+	current := filepath.Join(configDir, "server.yml")
+	if _, err := os.Lstat(current); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("checking configuration file: %w", err)
+	}
+	legacy := filepath.Join(configDir, "server.yaml")
+	if _, err := os.Lstat(legacy); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("checking legacy configuration file: %w", err)
+	}
+	return atomicWritePrivate(current, []byte(baseConfigHeader+"\n{}\n"))
+}
+
 // SeedInitOnlyEnvironment saves init-only environment settings on the first run.
 func SeedInitOnlyEnvironment(configDir string, getenv func(string) string, warn func(string)) error {
 	current := filepath.Join(configDir, "server.yml")

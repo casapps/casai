@@ -44,6 +44,28 @@ func TestSeedInitOnlyEnvironmentRunsOnlyWhenNoBaseConfigExists(t *testing.T) {
 	}
 }
 
+func TestEnsureBaseConfigFileCreatesPrivateDefaultFile(t *testing.T) {
+	configDir := t.TempDir()
+	if err := EnsureBaseConfigFile(configDir); err != nil {
+		t.Fatal(err)
+	}
+	filePath := filepath.Join(configDir, "server.yml")
+	contents, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contents), baseConfigHeader) || !strings.HasSuffix(string(contents), "{}\n") {
+		t.Fatalf("new base config content is incomplete: %s", contents)
+	}
+	info, err := os.Stat(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("new base config mode = %o, want 600", info.Mode().Perm())
+	}
+}
+
 func TestSeedInitOnlyEnvironmentDoesNotSeedOverLegacyConfig(t *testing.T) {
 	configDir := t.TempDir()
 	writeConfigFile(t, filepath.Join(configDir, "server.yaml"), "branding:\n  title: Existing\n")

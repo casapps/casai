@@ -111,6 +111,9 @@ func runWithOverrides(overrides startupOverrides) error {
 	}); err != nil {
 		return fmt.Errorf("seeding first-run configuration: %w", err)
 	}
+	if err := config.EnsureBaseConfigFile(overrides.configDir); err != nil {
+		return fmt.Errorf("creating base configuration: %w", err)
+	}
 	settings, err := resolveSettings(overrides, os.Getenv("LISTEN"), os.Getenv("PORT"), isAppContainer())
 	if err != nil {
 		return err

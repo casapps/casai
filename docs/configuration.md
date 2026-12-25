@@ -46,7 +46,9 @@ A malformed YAML file is skipped with a warning. A missing file is allowed.
 On a first run, the init-only branding, I2P, SMTP, database, and cache
 environment variables seed `server.yml` or `secrets.yml`; credentials and
 URLs that contain credentials go to `secrets.yml`. Later environment changes
-do not overwrite those files. When `yaml.d/` exists without `server.d/`,
+do not overwrite those files. The first server start creates `server.yml` even
+when all listener values come from environment variables. When `yaml.d/`
+exists without `server.d/`,
 the loader renames the old directory to `server.d/`; when both exist, it uses
 `server.d/` and warns once.
 
