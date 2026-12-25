@@ -284,6 +284,25 @@ func TestServerConfigPortCanBeString(t *testing.T) {
 	}
 }
 
+func TestServerConfigEmptyPortSelectsAndPersistsRandomPort(t *testing.T) {
+	configDir := t.TempDir()
+	writeServerConfig(t, filepath.Join(configDir, "server.yml"), "server:\n  port: ''\n")
+	settings, err := resolveSettings(startupOverrides{configDir: configDir}, "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(settings.ports) != 0 || !settings.persist {
+		t.Fatalf("settings = %#v, want random port selection persisted", settings)
+	}
+}
+
+func TestServerConfigRandomPortMarkerSelectsRandomPort(t *testing.T) {
+	ports, err := parsePortValue("{random}")
+	if err != nil || len(ports) != 0 {
+		t.Fatalf("parsePortValue({random}) = %v, %v; want no fixed ports", ports, err)
+	}
+}
+
 func TestConfigRequestsServerReadsTopLevelRuntimeMode(t *testing.T) {
 	configDir := t.TempDir()
 	writeServerConfig(t, filepath.Join(configDir, "server.yml"), "mode: development\n")

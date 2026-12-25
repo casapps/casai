@@ -3,12 +3,15 @@ package config
 import (
 	"fmt"
 	"log"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -21,7 +24,10 @@ func LoadFiles(configDir string, defaults map[string]any, explicitEmpty map[stri
 		return nil, err
 	}
 
-	dropInDir := filepath.Join(configDir, "server.d")
+	dropInDir, err := resolveDropInDirectory(configDir, warn)
+	if err != nil {
+		return nil, err
+	}
 	if err := enforcePrivatePath(dropInDir, 0o700, true, warn); err != nil {
 		return nil, err
 	}
@@ -48,7 +54,84 @@ func LoadFiles(configDir string, defaults map[string]any, explicitEmpty map[stri
 	if err := mergeConfigFile(&merged, defaults, filepath.Join(configDir, "secrets.yml"), true, explicitEmpty, warn); err != nil {
 		return nil, err
 	}
-	return merged, nil
+	return expandEnvironmentReferences(merged, os.LookupEnv).(map[string]any), nil
+}
+
+func resolveDropInDirectory(configDir string, warn func(string)) (string, error) {
+	current := filepath.Join(configDir, "server.d")
+	legacy := filepath.Join(configDir, "yaml.d")
+	_, currentErr := os.Lstat(current)
+	_, legacyErr := os.Lstat(legacy)
+	currentExists := currentErr == nil
+	legacyExists := legacyErr == nil
+	if currentErr != nil && !os.IsNotExist(currentErr) {
+		return "", fmt.Errorf("checking configuration drop-in directory %q: %w", current, currentErr)
+	}
+	if legacyErr != nil && !os.IsNotExist(legacyErr) {
+		return "", fmt.Errorf("checking legacy configuration drop-in directory %q: %w", legacy, legacyErr)
+	}
+	if currentExists {
+		if legacyExists {
+			warnConfig(warn, fmt.Sprintf("ignoring legacy configuration directory %q because %q exists", legacy, current))
+		}
+		return current, nil
+	}
+	if !legacyExists {
+		return current, nil
+	}
+	if err := os.Rename(legacy, current); err == nil {
+		return current, nil
+	}
+	warnConfig(warn, fmt.Sprintf("using legacy configuration directory %q because it cannot be renamed", legacy))
+	return legacy, nil
+}
+
+func expandEnvironmentReferences(value any, lookup func(string) (string, bool)) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, child := range typed {
+			typed[key] = expandEnvironmentReferences(child, lookup)
+		}
+		return typed
+	case []any:
+		for index, child := range typed {
+			typed[index] = expandEnvironmentReferences(child, lookup)
+		}
+		return typed
+	case string:
+		return expandStringReferences(typed, lookup)
+	default:
+		return value
+	}
+}
+
+func expandStringReferences(value string, lookup func(string) (string, bool)) string {
+	var expanded strings.Builder
+	for len(value) > 0 {
+		start := strings.Index(value, "${")
+		if start < 0 {
+			expanded.WriteString(value)
+			break
+		}
+		expanded.WriteString(value[:start])
+		end := strings.IndexByte(value[start+2:], '}')
+		if end < 0 {
+			expanded.WriteString(value[start:])
+			break
+		}
+		end += start + 2
+		reference := value[start+2 : end]
+		name, fallback, hasFallback := strings.Cut(reference, ":-")
+		if name == "" || strings.ContainsAny(name, " \t\r\n{}") {
+			expanded.WriteString(value[start : end+1])
+		} else if resolved, ok := lookup(name); ok && resolved != "" {
+			expanded.WriteString(resolved)
+		} else if hasFallback {
+			expanded.WriteString(fallback)
+		}
+		value = value[end+1:]
+	}
+	return expanded.String()
 }
 
 // LoadEffective applies the every-start environment and CLI layers above file configuration.
@@ -57,8 +140,8 @@ func LoadEffective(configDir string, defaults map[string]any, explicitEmpty map[
 	if err != nil {
 		return nil, err
 	}
-	mergeMap(merged, validateConfigLayer(defaults, environmentOverrides, "", nil, "environment", explicitEmpty, warn), "", explicitEmpty)
-	mergeMap(merged, validateConfigLayer(defaults, flagOverrides, "", nil, "command-line flags", explicitEmpty, warn), "", explicitEmpty)
+	mergeMap(merged, validateConfigLayer(defaults, environmentOverrides, "", nil, nil, "environment", explicitEmpty, warn), "", explicitEmpty)
+	mergeMap(merged, validateConfigLayer(defaults, flagOverrides, "", nil, nil, "command-line flags", explicitEmpty, warn), "", explicitEmpty)
 	return merged, nil
 }
 
@@ -73,25 +156,28 @@ func mergeConfigFile(target *map[string]any, schema map[string]any, filePath str
 	if err != nil {
 		return fmt.Errorf("reading configuration file %q: %w", filePath, err)
 	}
-	var layer map[string]any
-	if err := yaml.Unmarshal(contents, &layer); err != nil {
+	var document yaml.Node
+	if err := yaml.Unmarshal(contents, &document); err != nil {
 		warnConfig(warn, fmt.Sprintf("ignoring invalid configuration file %q: %v", filePath, err))
 		return nil
 	}
-	if layer == nil {
-		return nil
-	}
-	var document yaml.Node
-	if err := yaml.Unmarshal(contents, &document); err != nil || len(document.Content) != 1 {
+	if len(document.Content) != 1 || document.Content[0].Kind != yaml.MappingNode {
 		warnConfig(warn, fmt.Sprintf("ignoring invalid configuration file %q", filePath))
 		return nil
 	}
 	lines := make(map[string]int)
-	collectConfigLines(document.Content[0], "", lines)
+	duplicates := make(map[string]struct{})
+	scalarSeen := make(map[string]struct{})
+	mappingSeen := make(map[string]struct{})
+	layer, err := decodeConfigMapping(document.Content[0], "", lines, duplicates, scalarSeen, mappingSeen)
+	if err != nil {
+		warnConfig(warn, fmt.Sprintf("ignoring invalid configuration file %q: %v", filePath, err))
+		return nil
+	}
 	if secretsOnly {
 		layer = filterSecrets(layer, "", lines, filePath, warn)
 	}
-	validated := validateConfigLayer(schema, layer, "", lines, filePath, explicitEmpty, warn)
+	validated := validateConfigLayer(schema, layer, "", lines, duplicates, filePath, explicitEmpty, warn)
 	mergeMap(*target, validated, "", explicitEmpty)
 	return nil
 }
@@ -185,7 +271,23 @@ func isEmptyConfigValue(value any) bool {
 
 func isExplicitEmpty(key string, explicitEmpty map[string]struct{}) bool {
 	_, ok := explicitEmpty[key]
-	return ok
+	if ok {
+		return true
+	}
+	for pattern := range explicitEmpty {
+		wildcard := strings.IndexByte(pattern, '*')
+		if wildcard < 0 {
+			continue
+		}
+		prefix, suffix := pattern[:wildcard], pattern[wildcard+1:]
+		if strings.HasPrefix(key, prefix) && strings.HasSuffix(key, suffix) {
+			middle := strings.TrimSuffix(strings.TrimPrefix(key, prefix), suffix)
+			if middle != "" && !strings.Contains(middle, ".") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func cloneMap(input map[string]any) map[string]any {
@@ -218,29 +320,77 @@ func warnConfig(warn func(string), message string) {
 	log.Print(message)
 }
 
-func collectConfigLines(node *yaml.Node, prefix string, lines map[string]int) {
+func decodeConfigMapping(node *yaml.Node, prefix string, lines map[string]int, duplicates, scalarSeen, mappingSeen map[string]struct{}) (map[string]any, error) {
 	if node.Kind != yaml.MappingNode {
-		return
+		return nil, fmt.Errorf("configuration value at %q is not a mapping", prefix)
 	}
+	output := make(map[string]any)
 	for index := 0; index+1 < len(node.Content); index += 2 {
 		keyNode, valueNode := node.Content[index], node.Content[index+1]
-		key := keyNode.Value
+		if keyNode.Kind != yaml.ScalarNode {
+			return nil, fmt.Errorf("configuration key at line %d is not a string", keyNode.Line)
+		}
+		localKey := keyNode.Value
+		key := localKey
 		if prefix != "" {
 			key = prefix + "." + key
 		}
 		lines[key] = keyNode.Line
 		if valueNode.Kind == yaml.MappingNode {
-			collectConfigLines(valueNode, key, lines)
+			if _, found := scalarSeen[key]; found {
+				duplicates[key] = struct{}{}
+			}
+			mappingSeen[key] = struct{}{}
+			nested, err := decodeConfigMapping(valueNode, key, lines, duplicates, scalarSeen, mappingSeen)
+			if err != nil {
+				return nil, err
+			}
+			if previous, ok := output[localKey].(map[string]any); ok {
+				mergeParsedMaps(previous, nested)
+				output[localKey] = previous
+			} else {
+				output[localKey] = nested
+			}
+			continue
 		}
+		if _, found := scalarSeen[key]; found {
+			duplicates[key] = struct{}{}
+		}
+		if _, found := mappingSeen[key]; found {
+			duplicates[key] = struct{}{}
+		}
+		scalarSeen[key] = struct{}{}
+		var value any
+		if err := valueNode.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decoding setting %q at line %d: %w", key, valueNode.Line, err)
+		}
+		output[keyNode.Value] = value
+	}
+	return output, nil
+}
+
+func mergeParsedMaps(target, incoming map[string]any) {
+	for key, value := range incoming {
+		if nested, ok := value.(map[string]any); ok {
+			if existing, ok := target[key].(map[string]any); ok {
+				mergeParsedMaps(existing, nested)
+				continue
+			}
+		}
+		target[key] = value
 	}
 }
 
-func validateConfigLayer(schema, incoming map[string]any, prefix string, lines map[string]int, source string, explicitEmpty map[string]struct{}, warn func(string)) map[string]any {
+func validateConfigLayer(schema, incoming map[string]any, prefix string, lines map[string]int, duplicates map[string]struct{}, source string, explicitEmpty map[string]struct{}, warn func(string)) map[string]any {
 	accepted := make(map[string]any, len(incoming))
 	for key, value := range incoming {
 		fullKey := key
 		if prefix != "" {
 			fullKey = prefix + "." + key
+		}
+		if _, duplicate := duplicates[fullKey]; duplicate {
+			warnInvalidConfig(warn, source, lines[fullKey], fullKey, "duplicate setting")
+			continue
 		}
 		definition, known := schema[key]
 		if !known {
@@ -254,13 +404,27 @@ func validateConfigLayer(schema, incoming map[string]any, prefix string, lines m
 		definitionMap, definitionIsMap := definition.(map[string]any)
 		if actualIsMap && definitionIsMap {
 			if len(definitionMap) == 0 {
-				accepted[key] = cloneValue(actualMap)
+				validated, valid := validateOpenConfigMap(fullKey, actualMap, lines, source, warn)
+				if valid {
+					accepted[key] = validated
+				}
 			} else {
-				accepted[key] = validateConfigLayer(definitionMap, actualMap, fullKey, lines, source, explicitEmpty, warn)
+				accepted[key] = validateConfigLayer(definitionMap, actualMap, fullKey, lines, duplicates, source, explicitEmpty, warn)
 			}
 			continue
 		}
-		validated, valid := validateConfigValue(definition, value)
+		validated, valid := validateFlexibleConfigValue(fullKey, definition, value)
+		if !valid {
+			validated, valid = validateConfigValue(definition, value)
+		}
+		if valid {
+			valid = validateConfigSetting(fullKey, validated)
+		}
+		if !valid {
+			warnInvalidConfig(warn, source, lines[fullKey], fullKey, "wrong value type or invalid value")
+			continue
+		}
+		validated, valid = validateListConfigValue(fullKey, validated, lines, source, warn)
 		if !valid {
 			warnInvalidConfig(warn, source, lines[fullKey], fullKey, "wrong value type or invalid value")
 			continue
@@ -300,7 +464,7 @@ func validateConfigValue(definition, value any) (any, bool) {
 		}
 	case []any:
 		actual, ok := value.([]any)
-		return actual, ok
+		return actual, ok && configListMatches(expected, actual)
 	case map[string]any:
 		actual, ok := value.(map[string]any)
 		return actual, ok
@@ -308,6 +472,529 @@ func validateConfigValue(definition, value any) (any, bool) {
 		return value, reflect.TypeOf(expected) == reflect.TypeOf(value)
 	}
 	return nil, false
+}
+
+func configListMatches(expected, actual []any) bool {
+	if len(expected) == 0 || expected[0] == nil {
+		return true
+	}
+	for _, item := range actual {
+		switch expectedItem := expected[0].(type) {
+		case map[string]any:
+			if _, ok := item.(map[string]any); !ok {
+				return false
+			}
+		case string:
+			if _, ok := item.(string); !ok {
+				return false
+			}
+		case bool:
+			if _, ok := item.(bool); !ok {
+				return false
+			}
+		case int:
+			switch item.(type) {
+			case int, int64:
+			default:
+				return false
+			}
+		case float64:
+			switch item.(type) {
+			case int, int64, float64:
+			default:
+				return false
+			}
+		default:
+			if reflect.TypeOf(expectedItem) != reflect.TypeOf(item) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validateFlexibleConfigValue(key string, definition, value any) (any, bool) {
+	if isBrandingContentBodyKey(key) {
+		if body, ok := value.(string); ok {
+			return body, true
+		}
+		if localized, ok := value.(map[string]any); ok && stringMapValues(localized) {
+			return cloneValue(localized), true
+		}
+	}
+	if key == "branding.tagline" {
+		if text, ok := value.(string); ok {
+			return text, true
+		}
+		if localized, ok := value.(map[string]any); ok && stringMapValues(localized) {
+			return cloneValue(localized), true
+		}
+	}
+	if key == "web.cors" {
+		if origins, ok := value.([]any); ok && configListMatches([]any{""}, origins) {
+			return cloneValue(origins), true
+		}
+	}
+	if key == "output.color" || key == "output.emoji" {
+		if enabled, ok := value.(bool); ok {
+			return strconv.FormatBool(enabled), true
+		}
+		if text, ok := value.(string); ok && (key == "output.color" && strings.EqualFold(strings.TrimSpace(text), "auto") || validBooleanText(text)) {
+			return text, true
+		}
+	}
+	if key == "log.audit.compress" {
+		if enabled, ok := value.(bool); ok {
+			return strconv.FormatBool(enabled), true
+		}
+		if text, ok := value.(string); ok && (text == "" || validBooleanText(text)) {
+			return text, true
+		}
+	}
+	if key == "server.port" {
+		if port, ok := value.(int); ok {
+			return port, validPortNumber(port)
+		}
+		if port, ok := value.(int64); ok {
+			return port, port >= 1 && port <= 65535
+		}
+	}
+	if key == "limit.max_active_requests" {
+		if count, ok := value.(int); ok {
+			return count, count > 0
+		}
+	}
+	return nil, false
+}
+
+func validateOpenConfigMap(key string, value map[string]any, lines map[string]int, source string, warn func(string)) (map[string]any, bool) {
+	if key == "branding.content" {
+		return validateBrandingContent(value, lines, source, warn), true
+	}
+	if key == "branding.tagline" || key == "seo.meta_tags" || key == "ssl.letsencrypt.dns_credentials" {
+		if stringMapValues(value) {
+			return cloneValue(value).(map[string]any), true
+		}
+		warnInvalidConfig(warn, source, lines[key], key, "wrong value type or invalid value")
+		return nil, false
+	}
+	if key == "geoip.content_restrictions" || key == "geoip.presets" {
+		for name, raw := range value {
+			values, ok := raw.([]any)
+			if !ok || !configListMatches([]any{""}, values) {
+				warnInvalidConfig(warn, source, lines[key+"."+name], key+"."+name, "wrong value type or invalid value")
+				return nil, false
+			}
+		}
+		return cloneValue(value).(map[string]any), true
+	}
+	return cloneValue(value).(map[string]any), true
+}
+
+func validateBrandingContent(value map[string]any, lines map[string]int, source string, warn func(string)) map[string]any {
+	accepted := make(map[string]any, len(value))
+	for name, raw := range value {
+		prefix := "branding.content." + name
+		if name != "header" && name != "about" && name != "privacy" && name != "terms" && name != "footer" {
+			warnInvalidConfig(warn, source, lines[prefix], prefix, "unknown setting")
+			continue
+		}
+		fields, ok := raw.(map[string]any)
+		if !ok {
+			warnInvalidConfig(warn, source, lines[prefix], prefix, "wrong value type or invalid value")
+			continue
+		}
+		validFields := make(map[string]any, len(fields))
+		for field, fieldValue := range fields {
+			fullKey := prefix + "." + field
+			switch field {
+			case "format":
+				format, ok := fieldValue.(string)
+				if ok && (format == "md" || format == "html" || format == "txt") && ((name != "header" && name != "footer") || format == "html") {
+					validFields[field] = format
+				} else {
+					warnInvalidConfig(warn, source, lines[fullKey], fullKey, "wrong value type or invalid value")
+				}
+			case "body":
+				if body, ok := fieldValue.(string); ok {
+					validFields[field] = body
+				} else if localized, ok := fieldValue.(map[string]any); ok && stringMapValues(localized) {
+					validFields[field] = cloneValue(localized)
+				} else {
+					warnInvalidConfig(warn, source, lines[fullKey], fullKey, "wrong value type or invalid value")
+				}
+			default:
+				warnInvalidConfig(warn, source, lines[fullKey], fullKey, "unknown setting")
+			}
+		}
+		accepted[name] = validFields
+	}
+	return accepted
+}
+
+func stringMapValues(value map[string]any) bool {
+	for _, item := range value {
+		if _, ok := item.(string); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func isBrandingContentBodyKey(key string) bool {
+	parts := strings.Split(key, ".")
+	return len(parts) == 4 && parts[0] == "branding" && parts[1] == "content" && parts[3] == "body"
+}
+
+func validateListConfigValue(key string, value any, lines map[string]int, source string, warn func(string)) (any, bool) {
+	if key == "security.blocked_ips" || key == "proxy.trusted" {
+		entries, ok := value.([]any)
+		if !ok {
+			return nil, false
+		}
+		for _, entry := range entries {
+			text, ok := entry.(string)
+			if !ok || !validIPOrCIDR(text) {
+				return nil, false
+			}
+		}
+		return value, true
+	}
+	if key != "security.allowlist" {
+		return value, true
+	}
+	entries, ok := value.([]any)
+	if !ok {
+		return nil, false
+	}
+	accepted := make([]any, 0, len(entries))
+	for _, item := range entries {
+		if text, ok := item.(string); ok {
+			if validIPOrCIDR(text) {
+				accepted = append(accepted, text)
+			} else {
+				warnInvalidConfig(warn, source, lines[key], key, "invalid allowlist entry")
+			}
+			continue
+		}
+		entry, ok := item.(map[string]any)
+		if !ok {
+			warnInvalidConfig(warn, source, lines[key], key, "invalid allowlist entry")
+			continue
+		}
+		cidr, ok := entry["cidr"].(string)
+		if !ok || !validIPOrCIDR(cidr) {
+			warnInvalidConfig(warn, source, lines[key], key, "invalid allowlist entry")
+			continue
+		}
+		valid := true
+		for field, raw := range entry {
+			if field != "cidr" && field != "description" {
+				valid = false
+				break
+			}
+			if field == "description" {
+				if _, ok := raw.(string); !ok {
+					valid = false
+					break
+				}
+			}
+		}
+		if valid {
+			accepted = append(accepted, cloneValue(entry))
+		} else {
+			warnInvalidConfig(warn, source, lines[key], key, "invalid allowlist entry")
+		}
+	}
+	return accepted, true
+}
+
+func validIPOrCIDR(value string) bool {
+	value = strings.TrimSpace(value)
+	if net.ParseIP(value) != nil {
+		return true
+	}
+	_, _, err := net.ParseCIDR(value)
+	return err == nil
+}
+
+func validBooleanText(value string) bool {
+	_, err := ParseBool(value)
+	return err == nil
+}
+
+func validateConfigSetting(key string, value any) bool {
+	if parts := strings.Split(key, "."); len(parts) == 4 && parts[0] == "branding" && parts[1] == "content" && parts[3] == "format" {
+		format, ok := value.(string)
+		if !ok || format != "md" && format != "html" && format != "txt" {
+			return false
+		}
+		if (parts[2] == "header" || parts[2] == "footer") && format != "html" {
+			return false
+		}
+	}
+	if values, ok := configEnums[key]; ok {
+		text, ok := value.(string)
+		if !ok {
+			return false
+		}
+		if text != "" || !isExplicitEmpty(key, ExplicitEmptyKeys()) {
+			if _, allowed := values[text]; !allowed {
+				return false
+			}
+		}
+	}
+	if bounds, ok := configRanges[key]; ok {
+		number, ok := numericConfigValue(value)
+		if !ok || number < bounds.minimum || number > bounds.maximum {
+			return false
+		}
+	}
+	if values, ok := configIntegerEnums[key]; ok {
+		number, ok := numericConfigValue(value)
+		if !ok {
+			return false
+		}
+		if _, allowed := values[int64(number)]; !allowed || number != float64(int64(number)) {
+			return false
+		}
+	}
+	if bounds, ok := configDurationRanges[key]; ok {
+		text, ok := value.(string)
+		if !ok {
+			return false
+		}
+		duration, err := time.ParseDuration(text)
+		if err != nil || duration < bounds.minimum || duration > bounds.maximum {
+			return false
+		}
+	}
+	if key == "server.port" {
+		return validPortSetting(value)
+	}
+	if key == "server.address" {
+		text, ok := value.(string)
+		if !ok {
+			return false
+		}
+		text = strings.Trim(text, "[]")
+		return text == "::" || text == "0.0.0.0" || net.ParseIP(text) != nil
+	}
+	if key == "server.baseurl" || key == "server.admin_path" {
+		text, ok := value.(string)
+		if !ok {
+			return false
+		}
+		if key == "server.baseurl" && (text == "" || text == "/") {
+			return true
+		}
+		_, err := NormalizePath(text)
+		return err == nil
+	}
+	if key == "log.audit.file" {
+		text, ok := value.(string)
+		if !ok || len(text) < 1 || len(text) > 64 || !validAuditFilename(text) || strings.HasSuffix(text, ".anchor") {
+			return false
+		}
+		switch text {
+		case "server.log", "access.log", "error.log", "security.log", "debug.log":
+			return false
+		}
+	}
+	if key == "security.mfa.methods" {
+		methods, ok := value.([]any)
+		if !ok || len(methods) == 0 {
+			return false
+		}
+		for _, method := range methods {
+			text, ok := method.(string)
+			if !ok || text != "totp" && text != "passkey" {
+				return false
+			}
+		}
+	}
+	if key == "privacy.data.sharing" {
+		entries, ok := value.([]any)
+		if !ok {
+			return false
+		}
+		for _, item := range entries {
+			entry, ok := item.(map[string]any)
+			if !ok || len(entry) != 3 {
+				return false
+			}
+			for _, field := range []string{"condition", "when", "data"} {
+				if _, ok := entry[field].(string); !ok {
+					return false
+				}
+			}
+		}
+	}
+	if key == "log.keep" || key == "log.audit.keep" {
+		text, ok := value.(string)
+		return ok && validRetentionValue(text)
+	}
+	if key == "web.ui.accent" {
+		text, ok := value.(string)
+		if !ok || text == "" {
+			return ok
+		}
+		if len(text) != 7 || text[0] != '#' {
+			return false
+		}
+		for _, character := range text[1:] {
+			if (character < '0' || character > '9') && (character < 'A' || character > 'F') && (character < 'a' || character > 'f') {
+				return false
+			}
+		}
+	}
+	if key == "output.color" {
+		text, ok := value.(string)
+		return ok && (strings.EqualFold(strings.TrimSpace(text), "auto") || validBooleanText(text))
+	}
+	return true
+}
+
+type numericRange struct {
+	minimum float64
+	maximum float64
+}
+
+var configEnums = map[string]map[string]struct{}{
+	"server.mode":               enumSet("production", "development", "debug"),
+	"cache.type":                enumSet("none", "memory", "valkey", "redis"),
+	"db.driver":                 enumSet("sqlite", "libsql"),
+	"log.level":                 enumSet("debug", "info", "warn", "error"),
+	"log.access.type":           enumSet("apache", "nginx", "json", "custom"),
+	"log.server.type":           enumSet("text", "json"),
+	"log.error.type":            enumSet("text", "json"),
+	"log.audit.type":            enumSet("json"),
+	"log.debug.type":            enumSet("text", "json"),
+	"log.security.type":         enumSet("fail2ban", "syslog", "cef", "json", "text"),
+	"log.syslog.transport":      enumSet("udp", "tcp", "tls"),
+	"ssl.min_version":           enumSet("TLS1.2", "TLS1.3"),
+	"ssl.letsencrypt.challenge": enumSet("http-01", "tls-alpn-01", "dns-01"),
+	"web.csp.mode":              enumSet("enforce", "report-only"),
+	"geoip.unknown_behavior":    enumSet("allow", "block"),
+	"geoip.tor_behavior":        enumSet("allow", "block"),
+	"tracking.type":             enumSet("google", "matomo", "piwik", "owa", "fathom", "plausible", "umami", "simple", "cloudflare", "none"),
+	"third_party.maps.provider": enumSet("openstreetmap", "custom"),
+	"seo.twitter.card":          enumSet("summary", "summary_large_image"),
+	"page.contact.captcha":      enumSet("simple", "recaptcha", "hcaptcha"),
+	"notify.email.smtp_tls":     enumSet("auto", "starttls", "tls", "none"),
+	"web.ui.theme":              enumSet("dark", "light", "auto"),
+}
+
+var configRanges = map[string]numericRange{
+	"compression.level":             {minimum: 1, maximum: 9},
+	"web.headers.nel_sample_rate":   {minimum: 0, maximum: 1},
+	"web.csp.reports_sample_rate":   {minimum: 0, maximum: 1},
+	"url_detection.min_samples":     {minimum: 1, maximum: 1000},
+	"backup.retention.max_backups":  {minimum: 1, maximum: 365},
+	"backup.retention.keep_weekly":  {minimum: 0, maximum: 52},
+	"backup.retention.keep_monthly": {minimum: 0, maximum: 12},
+	"backup.retention.keep_yearly":  {minimum: 0, maximum: 10},
+	"update.defer_days":             {minimum: 0, maximum: 365},
+}
+
+var configIntegerEnums = map[string]map[int64]struct{}{
+	"notify.email.ssl_expiring_days": integerEnumSet(7, 3, 1),
+}
+
+var configDurationRanges = map[string]struct {
+	minimum time.Duration
+	maximum time.Duration
+}{
+	"url_detection.sample_window": {minimum: time.Minute, maximum: 24 * time.Hour},
+}
+
+func enumSet(values ...string) map[string]struct{} {
+	set := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		set[value] = struct{}{}
+	}
+	return set
+}
+
+func integerEnumSet(values ...int64) map[int64]struct{} {
+	set := make(map[int64]struct{}, len(values))
+	for _, value := range values {
+		set[value] = struct{}{}
+	}
+	return set
+}
+
+func numericConfigValue(value any) (float64, bool) {
+	switch actual := value.(type) {
+	case int:
+		return float64(actual), true
+	case int64:
+		return float64(actual), true
+	case float64:
+		return actual, true
+	default:
+		return 0, false
+	}
+}
+
+func validPortNumber(port int) bool {
+	return port >= 1 && port <= 65535
+}
+
+func validPortSetting(value any) bool {
+	switch port := value.(type) {
+	case int:
+		return validPortNumber(port)
+	case int64:
+		return port >= 1 && port <= 65535
+	case string:
+		if port == "" || port == "{random}" {
+			return true
+		}
+		parts := strings.Split(port, ",")
+		if len(parts) == 0 || len(parts) > 2 {
+			return false
+		}
+		for _, part := range parts {
+			parsed, err := strconv.Atoi(strings.TrimSpace(part))
+			if err != nil || !validPortNumber(parsed) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func validRetentionValue(value string) bool {
+	if value == "none" || value == "forever" {
+		return true
+	}
+	if len(value) == 0 {
+		return false
+	}
+	index := 0
+	for index < len(value) && value[index] >= '0' && value[index] <= '9' {
+		index++
+	}
+	if index == 0 {
+		return false
+	}
+	if index == len(value) {
+		return true
+	}
+	return index == len(value)-1 && strings.ContainsRune("dwm", rune(value[index]))
+}
+
+func validAuditFilename(value string) bool {
+	for _, character := range value {
+		if character >= 'A' && character <= 'Z' || character >= 'a' && character <= 'z' || character >= '0' && character <= '9' || character == '.' || character == '_' || character == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func warnInvalidConfig(warn func(string), source string, line int, key, reason string) {

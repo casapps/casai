@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612242016-git
+##@Version           :  202612242031-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
 # @@ReadME           :  README.md
 # @@Copyright        :  Copyright: (c) 2026 Jason Hempstead, Casjays Developments
-# @@Created          :  Thursday, December 24, 2026 20:16 EST
+# @@Created          :  Thursday, December 24, 2026 20:31 EST
 # @@File             :  verify-licenses.sh
 # @@Description      :  Verify Go module license policy and attribution drift
 # @@Changelog        :  Add the required dependency license CI check
@@ -23,7 +23,7 @@
 set -eo pipefail
 
 APPNAME="${0##*/}"
-VERSION="202612242016-git"
+VERSION="202612242031-git"
 RUN_USER="${USER:-unknown}"
 SET_UID="${UID:-$(id -u)}"
 SCRIPT_SRC_DIR="${BASH_SOURCE[0]%/*}"
@@ -54,7 +54,7 @@ docker run --rm --name "casai-license-${SET_UID}-$$" \
   casjaysdev/go:latest \
   go-licenses report ./... > "${REPORT_FILE}" || __fail 'go-licenses report failed'
 
-awk -F, '$1 != "github.com/casapps/casai/src" { print }' "${REPORT_FILE}" > "${RUN_DIR}/third-party.csv"
+awk -F, '$1 !~ /^github\.com\/casapps\/casai(\/|$)/ { print }' "${REPORT_FILE}" > "${RUN_DIR}/third-party.csv"
 
 while IFS=, read -r module license_url license; do
   : "${license_url}"

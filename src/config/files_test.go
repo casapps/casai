@@ -55,6 +55,75 @@ func TestLoadFilesMergesOrderedLayers(t *testing.T) {
 	}
 }
 
+func TestExpandEnvironmentReferencesRecursively(t *testing.T) {
+	values := map[string]any{
+		"url":  "https://${HOST}/db?token=${TOKEN}",
+		"list": []any{"${MISSING:-fallback}", "prefix-${EMPTY:-value}"},
+	}
+	lookup := func(name string) (string, bool) {
+		values := map[string]string{"HOST": "db.example.test", "TOKEN": "secret", "EMPTY": ""}
+		value, ok := values[name]
+		return value, ok
+	}
+	got := expandEnvironmentReferences(values, lookup).(map[string]any)
+	if got["url"] != "https://db.example.test/db?token=secret" {
+		t.Fatalf("expanded url = %#v", got["url"])
+	}
+	wantList := []any{"fallback", "prefix-value"}
+	if !reflect.DeepEqual(got["list"], wantList) {
+		t.Fatalf("expanded list = %#v, want %#v", got["list"], wantList)
+	}
+}
+
+func TestLoadFilesMigratesLegacyDropInDirectory(t *testing.T) {
+	configDir := t.TempDir()
+	legacyDir := filepath.Join(configDir, "yaml.d")
+	if err := os.Mkdir(legacyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeConfigFile(t, filepath.Join(legacyDir, "10-port.yml"), "server:\n  port: 64567\n")
+	got, err := LoadFiles(configDir, map[string]any{"server": map[string]any{"port": 64000}}, nil, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["server"].(map[string]any)["port"] != 64567 {
+		t.Fatalf("merged server port = %#v, want legacy drop-in value", got["server"].(map[string]any)["port"])
+	}
+	if _, err := os.Stat(filepath.Join(configDir, "yaml.d")); !os.IsNotExist(err) {
+		t.Fatalf("legacy directory remains after successful migration: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(configDir, "server.d", "10-port.yml")); err != nil {
+		t.Fatalf("migrated drop-in missing: %v", err)
+	}
+}
+
+func TestLoadFilesPrefersCurrentDropInsAndWarnsAboutLegacyDirectory(t *testing.T) {
+	configDir := t.TempDir()
+	for name, contents := range map[string]string{
+		"server.d/10-port.yml": "server:\n  port: 64567\n",
+		"yaml.d/10-port.yml":   "server:\n  port: 64568\n",
+	} {
+		path := filepath.Join(configDir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeConfigFile(t, path, contents)
+	}
+	var warnings []string
+	got, err := LoadFiles(configDir, map[string]any{"server": map[string]any{"port": 64000}}, nil, func(message string) {
+		warnings = append(warnings, message)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["server"].(map[string]any)["port"] != 64567 {
+		t.Fatalf("merged server port = %#v, want server.d value", got["server"].(map[string]any)["port"])
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "yaml.d") {
+		t.Fatalf("warnings = %#v, want one legacy-directory warning", warnings)
+	}
+}
+
 func TestEnforceConfigPermissionsProtectsFileAndDirectory(t *testing.T) {
 	directory := t.TempDir()
 	configFile := filepath.Join(directory, "server.yml")
@@ -237,6 +306,148 @@ func TestSecretsFileLoadsOnlyCredentialDatabaseURLs(t *testing.T) {
 	}
 	if len(warnings) != 1 {
 		t.Fatalf("got %d warnings, want one for the non-credential URL: %v", len(warnings), warnings)
+	}
+}
+
+func TestLoadFilesUsesCompleteSchemaAndIgnoresInvalidEnumsAndRanges(t *testing.T) {
+	configDir := t.TempDir()
+	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "server:\n  mode: fast\ncompression:\n  level: 10\nbackup:\n  retention:\n    max_backups: 366\n")
+	var warnings []string
+	got, err := LoadFiles(configDir, DefaultValues(), ExplicitEmptyKeys(), func(message string) {
+		warnings = append(warnings, message)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if valueAtPath(got, "server.mode") != "production" || valueAtPath(got, "compression.level") != 5 || valueAtPath(got, "backup.retention.max_backups") != 1 {
+		t.Fatalf("invalid settings replaced their defaults: %#v", got)
+	}
+	if len(warnings) != 3 {
+		t.Fatalf("got %d warnings, want 3: %v", len(warnings), warnings)
+	}
+}
+
+func TestLoadFilesValidatesDynamicBrandingAndExplicitEmptyBody(t *testing.T) {
+	configDir := t.TempDir()
+	dropInDir := filepath.Join(configDir, "server.d")
+	if err := os.Mkdir(dropInDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "branding:\n  content:\n    about:\n      body: previous\nweb:\n  cors: '*'\n")
+	writeConfigFile(t, filepath.Join(dropInDir, "10-branding.yml"), "branding:\n  content:\n    about:\n      body: ''\n    header:\n      format: md\n    unknown:\n      body: ignored\nweb:\n  cors: [https://example.test, 7]\n")
+	var warnings []string
+	got, err := LoadFiles(configDir, DefaultValues(), ExplicitEmptyKeys(), func(message string) {
+		warnings = append(warnings, message)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if valueAtPath(got, "branding.content.about.body") != "" {
+		t.Fatalf("empty dynamic body did not override the lower layer: %#v", valueAtPath(got, "branding.content.about.body"))
+	}
+	if valueAtPath(got, "web.cors") != "*" {
+		t.Fatalf("invalid CORS list replaced the default: %#v", valueAtPath(got, "web.cors"))
+	}
+	if len(warnings) != 3 {
+		t.Fatalf("got %d warnings, want 3: %v", len(warnings), warnings)
+	}
+}
+
+func TestLoadFilesIgnoresDuplicateScalarSetting(t *testing.T) {
+	configDir := t.TempDir()
+	filePath := filepath.Join(configDir, "server.yml")
+	writeConfigFile(t, filePath, "server:\n  mode: development\n  mode: debug\n")
+	var warnings []string
+	got, err := LoadFiles(configDir, DefaultValues(), ExplicitEmptyKeys(), func(message string) {
+		warnings = append(warnings, message)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if valueAtPath(got, "server.mode") != "production" {
+		t.Fatalf("duplicate setting replaced its default: %#v", valueAtPath(got, "server.mode"))
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "server.mode") || !strings.Contains(warnings[0], "duplicate setting") {
+		t.Fatalf("warnings = %v, want one duplicate-setting warning", warnings)
+	}
+}
+
+func TestLoadFilesSkipsInvalidAllowlistEntries(t *testing.T) {
+	configDir := t.TempDir()
+	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "security:\n  allowlist:\n    - cidr: 192.0.2.0/24\n    - cidr: invalid\n    - 2001:db8::1\n")
+	var warnings []string
+	got, err := LoadFiles(configDir, DefaultValues(), ExplicitEmptyKeys(), func(message string) {
+		warnings = append(warnings, message)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, ok := valueAtPath(got, "security.allowlist").([]any)
+	if !ok || len(entries) != 2 {
+		t.Fatalf("security.allowlist = %#v, want two valid entries", valueAtPath(got, "security.allowlist"))
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "invalid allowlist entry") {
+		t.Fatalf("warnings = %v, want one invalid-entry warning", warnings)
+	}
+}
+
+func TestLoadFilesRejectsConfiguredNumericAndDurationOutOfRange(t *testing.T) {
+	configDir := t.TempDir()
+	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "url_detection:\n  min_samples: 0\n  sample_window: 30s\nnotify:\n  email:\n    ssl_expiring_days: 2\n")
+	var warnings []string
+	got, err := LoadFiles(configDir, DefaultValues(), ExplicitEmptyKeys(), func(message string) {
+		warnings = append(warnings, message)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]any{
+		"url_detection.min_samples":      3,
+		"url_detection.sample_window":    "5m",
+		"notify.email.ssl_expiring_days": 7,
+	} {
+		if valueAtPath(got, key) != want {
+			t.Errorf("%s = %#v, want %#v", key, valueAtPath(got, key), want)
+		}
+	}
+	if len(warnings) != 3 {
+		t.Fatalf("got %d warnings, want 3: %v", len(warnings), warnings)
+	}
+}
+
+func TestLoadFilesMergesRepeatedMapsAndRejectsRepeatedScalars(t *testing.T) {
+	configDir := t.TempDir()
+	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "server:\n  port: 64010\nserver:\n  port: 64011\n  address: '[::1]'\n")
+	var warnings []string
+	got, err := LoadFiles(configDir, DefaultValues(), ExplicitEmptyKeys(), func(message string) {
+		warnings = append(warnings, message)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if valueAtPath(got, "server.port") != "{random}" || valueAtPath(got, "server.address") != "[::1]" {
+		t.Fatalf("repeated mappings or scalar handling failed: %#v", got["server"])
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "server.port") {
+		t.Fatalf("warnings = %v, want one duplicate scalar warning", warnings)
+	}
+}
+
+func TestLoadFilesDecodesAndMergesDeepNestedMappings(t *testing.T) {
+	configDir := t.TempDir()
+	dropInDir := filepath.Join(configDir, "server.d")
+	if err := os.Mkdir(dropInDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "db:\n  pool:\n    max_open: 10\n    max_idle: 2\n")
+	writeConfigFile(t, filepath.Join(dropInDir, "10-db.yml"), "db:\n  pool:\n    max_idle: 3\n")
+
+	got, err := LoadFiles(configDir, DefaultValues(), ExplicitEmptyKeys(), func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if valueAtPath(got, "db.pool.max_open") != 10 || valueAtPath(got, "db.pool.max_idle") != 3 {
+		t.Fatalf("db.pool settings = %#v, want max_open=10 and max_idle=3", valueAtPath(got, "db.pool"))
 	}
 }
 

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -82,45 +83,9 @@ func RunWithOptions(options StartupOptions) error {
 // server.yml/server.d configuration, separate from server.mode's application
 // posture. The path comes from the flag, CONFIG_DIR, or platform default.
 func ConfigRequestsServer(configDir string) (bool, error) {
-	if configDir == "" {
-		configDir = os.Getenv("CONFIG_DIR")
-	}
-	if configDir == "" {
-		directories, err := config.DefaultDirectories("casapps", "casai")
-		if err != nil {
-			return false, fmt.Errorf("resolving configuration directory: %w", err)
-		}
-		configDir = directories.Config
-	}
-	safePath, err := config.SafeDirPath(configDir)
-	if err != nil {
-		return false, fmt.Errorf("invalid configuration directory: %w", err)
-	}
-	files, err := serverConfigFiles(safePath)
+	mode, err := ConfigRuntimeMode(configDir)
 	if err != nil {
 		return false, err
-	}
-	mode := ""
-	for _, file := range files {
-		if err := config.EnforceConfigPermissions(file, false, startupPermissionWarning); err != nil {
-			return false, err
-		}
-		contents, err := os.ReadFile(file)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return false, fmt.Errorf("reading server configuration %q: %w", file, err)
-		}
-		var layer struct {
-			Mode any `yaml:"mode"`
-		}
-		if err := yaml.Unmarshal(contents, &layer); err != nil {
-			continue
-		}
-		if value, ok := layer.Mode.(string); ok {
-			mode = strings.ToLower(strings.TrimSpace(value))
-		}
 	}
 	return mode == "server", nil
 }
@@ -167,11 +132,16 @@ func runWithOverrides(overrides startupOverrides) error {
 			return fmt.Errorf("saving selected server port: %w", err)
 		}
 	}
+	tlsSettings, err := readTLSSettings(overrides.configDir)
+	if err != nil {
+		return err
+	}
+	tlsConfig := tlsSettings.configForListeners(settings.ports)
 
 	for _, listener := range listeners {
 		fmt.Fprintf(os.Stderr, "casai server listening on %s\n", listener.Addr())
 	}
-	return serveUntilSignal(listeners)
+	return serveListenersUntilSignal(listeners, settings.ports, tlsConfig, tlsSettings)
 }
 
 func saveSelectedPort(configDir string, port int) error {
@@ -253,7 +223,7 @@ func resolveSettings(overrides startupOverrides, listenEnv, portEnv string, appC
 	}
 
 	ports := configuredPorts
-	persist := !configuredPortSet
+	persist := !configuredPortSet || len(configuredPorts) == 0
 	if !configuredPortSet {
 		if appContainer {
 			ports = []int{80}
@@ -370,6 +340,9 @@ func parsePortValue(value any) ([]int, error) {
 	case uint64:
 		return parsePorts(strconv.FormatUint(typed, 10))
 	case string:
+		if strings.TrimSpace(typed) == "" || strings.TrimSpace(typed) == "{random}" {
+			return nil, nil
+		}
 		return parsePorts(typed)
 	default:
 		return nil, errors.New("port must be an integer or port pair")
@@ -443,24 +416,47 @@ func closeListeners(listeners []net.Listener) {
 	}
 }
 
-func serveUntilSignal(listeners []net.Listener) error {
-	server := &http.Server{Handler: NewHandler(), ReadHeaderTimeout: 10 * time.Second}
+func serveListenersUntilSignal(listeners []net.Listener, ports []int, tlsConfig *tls.Config, tlsSettings tlsSettings) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	errCh := make(chan error, len(listeners))
-	for _, listener := range listeners {
+	servers := make([]*http.Server, 0, len(listeners))
+	for index, listener := range listeners {
+		handler := http.Handler(NewHandler())
+		useTLS := tlsConfig != nil && (len(listeners) == 1 || index == len(listeners)-1)
+		if len(listeners) == 2 && index == 0 && tlsConfig != nil {
+			handler = dualPortRedirectHandler(NewHandler(), tlsSettings.fqdn, tlsSettings.ownHosts, ports[1])
+		}
+		if useTLS {
+			handler = hstsHandler(handler, tlsSettings)
+		}
+		server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+		servers = append(servers, server)
+		if useTLS {
+			server.TLSConfig = tlsConfig
+		}
+		serveListener := listener
+		if useTLS {
+			serveListener = tls.NewListener(listener, tlsConfig)
+		}
 		go func(listener net.Listener) {
 			err := server.Serve(listener)
 			if !errors.Is(err, http.ErrServerClosed) {
 				errCh <- err
 			}
-		}(listener)
+		}(serveListener)
 	}
 	select {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return server.Shutdown(shutdownCtx)
+		var shutdownErr error
+		for _, server := range servers {
+			if err := server.Shutdown(shutdownCtx); err != nil && shutdownErr == nil {
+				shutdownErr = err
+			}
+		}
+		return shutdownErr
 	case err := <-errCh:
 		return err
 	}

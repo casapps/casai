@@ -3,9 +3,12 @@
 casai \- model-agnostic AI coding assistant
 .SH SYNOPSIS
 .B casai
-[B--debugR] [B--colorR IvalueR] [B--helpR] [B--versionR]
+[\fB--debug\fR] [\fB--color\fR \fIvalue\fR] [\fB--help\fR] [\fB--version\fR]
+.PP
+.B casai server
+[\fB--config\fR \fIDIR\fR] [\fB--address\fR \fIIP\fR] [\fB--port\fR \fIPORT\fR]
 .SH DESCRIPTION
-casai is a general-purpose AI coding assistant for Claude Code-compatible workflows and local or remote model providers.
+casai is a general-purpose AI coding assistant for Claude Code-compatible workflows and local or remote model providers. The current binary also starts an initial foreground server. Its product APIs and web UI are still being implemented.
 .SH OPTIONS
 .TP
 .BI -h , --help
@@ -19,7 +22,23 @@ Enable debug output. The DEBUG environment variable sets the default when this f
 .TP
 .BI --color " value"
 Choose ANSI color output. Values are auto, on, or off; the documented truthy and falsy boolean values are also accepted. Color requires terminal output, and a non-empty NO_COLOR always disables it. When the flag is omitted, CASAI_OUTPUT_COLOR sets its default.
+.SH SERVER
+Run \fBcasai server\fR or \fBcasai serve\fR to start the foreground server. Use \fB--config DIR\fR, \fB--address IP\fR, and \fB--port PORT\fR to override its configuration directory and listener. The port accepts one number or a comma-separated HTTP,HTTPS pair. Port 443 uses HTTPS, and \fBssl.enabled: true\fR enables HTTPS on a single port. TLS is available when a matching certificate is found.
+.PP
+The top-level \fBmode\fR setting in \fBserver.yml\fR or a \fBserver.d/\fR drop-in selects server, gui, tui, or cli mode. \fBMODE=server\fR selects server mode when no config-file mode is set. \fBserver.mode\fR separately selects production, development, or debug posture.
 .SH ENVIRONMENT
+.TP
+.B PORT
+Set the server listener to one port or an HTTP,HTTPS port pair.
+.TP
+.B LISTEN
+Set the server listener IP address.
+.TP
+.B MODE
+Select server mode when set to server and no top-level mode is configured in server.yml or server.d.
+.TP
+.B CONFIG_DIR
+Select the server configuration directory unless --config is supplied.
 .TP
 .B DEBUG
 Enable debug output when the --debug flag is omitted. Values use the application's boolean vocabulary.

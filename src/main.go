@@ -42,15 +42,18 @@ func main() {
 // not yet implemented (see TODO.AI.md); until they land, any GUI/TUI
 // selection falls back to the CLI surface, which is the required baseline.
 func run(args []string) int {
+	if exitsWithoutStartup(args) {
+		return cli.Run(args)
+	}
 	uiFlag := extractUIFlag(args)
 	if extractServerDirective(args) {
 		uiFlag = "server"
 	} else if uiFlag == "" {
-		serverMode, err := server.ConfigRequestsServer(extractConfigDir(args))
+		configuredMode, err := server.ConfigRuntimeMode(extractConfigDir(args))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "warning: unable to read runtime mode from configuration:", err)
-		} else if serverMode {
-			uiFlag = "server"
+		} else {
+			uiFlag = configuredMode
 		}
 	}
 
@@ -80,6 +83,19 @@ func run(args []string) int {
 	default:
 		return cli.Run(args)
 	}
+}
+
+func exitsWithoutStartup(args []string) bool {
+	if len(args) > 0 && (args[0] == "completion" || args[0] == "help") {
+		return true
+	}
+	for _, arg := range args {
+		switch arg {
+		case "--help", "-h", "--version", "-v":
+			return true
+		}
+	}
+	return false
 }
 
 func extractServerDirective(args []string) bool {

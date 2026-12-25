@@ -30,20 +30,21 @@ The effective order is:
 
 A missing or `null` value does not replace a lower value. Empty strings, lists,
 and maps are also ignored unless the caller marks that dotted key as an
-explicitly meaningful empty value. The application has not yet defined the
-complete key schema or the full set of keys that may use an explicit empty
-value.
+explicitly meaningful empty value. The configuration package defines the
+PART 5 defaults and explicit-empty keys, and validates supported enums, ranges,
+types, and dynamic branding content.
 
 A malformed YAML file is skipped with a warning. A missing file is allowed.
 The loader does not yet create the initial configuration files or seed
-init-only environment variables.
+init-only environment variables. When `yaml.d/` exists without `server.d/`,
+the loader renames the old directory to `server.d/`; when both exist, it uses
+`server.d/` and warns once.
 
-Validation uses the schema map supplied by the caller. It rejects unknown
-keys and values whose YAML type does not match that map, and reports the file,
-line, and dotted key. Boolean values also accept the application's truthy and
-falsy vocabulary. The application does not yet supply the complete PART 5 key
-schema or its enum and range rules, so this validation is not yet a complete
-configuration validator.
+Validation rejects unknown keys and invalid values and reports the file, line,
+and dotted key. Boolean values also accept the application's truthy and falsy
+vocabulary. `${NAME}` and `${NAME:-default}` references in string values are
+expanded from the environment after the file layers merge; an unset reference
+without a default becomes an empty string.
 
 ## File permissions and secrets
 
@@ -60,8 +61,8 @@ Keep credentials in `secrets.yml`, using the same YAML key structure as
 keys, and checks its permissions like other configuration files. The
 `DNSUPDATE_TSIG_FILE` path is not a credential and does not belong in
 `secrets.yml`. Do not put credentials in `server.yml`, drop-ins, command
-history, or source control. The current configuration package does not yet
-implement credential migration or generated secret setup.
+history, or source control. Credential migration and generated secret setup
+are not implemented yet.
 
 ## Editing a setting
 
@@ -73,8 +74,8 @@ connect this writer to a CLI command or server settings screen.
 
 ## Environment overrides currently implemented
 
-The configuration package currently maps these environment variables into the
-effective configuration layer:
+The configuration package maps these every-start environment variables into
+the effective configuration layer:
 
 | Variable | Effective key |
 | --- | --- |
