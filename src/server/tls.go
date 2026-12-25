@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/casapps/casai/src/config"
-	"gopkg.in/yaml.v3"
 )
 
 type tlsSettings struct {
@@ -41,109 +40,37 @@ func readTLSSettings(configDir string) (tlsSettings, error) {
 		hstsPreload:           true,
 		configDir:             configDir,
 	}
-	files, err := serverConfigFiles(configDir)
+	values, err := config.LoadFiles(configDir, config.DefaultValues(), config.ExplicitEmptyKeys(), startupPermissionWarning)
 	if err != nil {
 		return settings, err
 	}
-	for _, file := range files {
-		if err := config.EnforceConfigPermissions(file, false, startupPermissionWarning); err != nil {
-			return tlsSettings{}, err
+	ssl, _ := values["ssl"].(map[string]any)
+	settings.enabled, _ = ssl["enabled"].(bool)
+	if value, ok := ssl["cert"].(string); ok && strings.TrimSpace(value) != "" {
+		settings.certPath = resolveConfigPath(configDir, value)
+	}
+	if value, ok := ssl["key"].(string); ok && strings.TrimSpace(value) != "" {
+		settings.keyPath = resolveConfigPath(configDir, value)
+	}
+	if value, ok := ssl["min_version"].(string); ok {
+		parsed, parseErr := tlsMinVersion(value)
+		if parseErr == nil {
+			settings.minVersion = parsed
 		}
-		contents, err := os.ReadFile(file)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return tlsSettings{}, fmt.Errorf("reading server configuration %q: %w", file, err)
-		}
-		var layer struct {
-			SSL struct {
-				Enabled    any `yaml:"enabled"`
-				Cert       any `yaml:"cert"`
-				Key        any `yaml:"key"`
-				MinVersion any `yaml:"min_version"`
-			} `yaml:"ssl"`
-			Web struct {
-				HSTS struct {
-					Enabled           any `yaml:"enabled"`
-					MaxAgeSeconds     any `yaml:"max_age_seconds"`
-					IncludeSubdomains any `yaml:"include_subdomains"`
-					Preload           any `yaml:"preload"`
-				} `yaml:"hsts"`
-			} `yaml:"web"`
-		}
-		if err := yaml.Unmarshal(contents, &layer); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: ignoring malformed configuration file %q: %v\n", file, err)
-			continue
-		}
-		if layer.SSL.Enabled != nil {
-			value, ok := layer.SSL.Enabled.(bool)
-			if ok {
-				settings.enabled = value
-			} else if text, textOK := layer.SSL.Enabled.(string); textOK {
-				if strings.TrimSpace(text) == "" {
-					ok = true
-				} else if parsed, parseErr := config.ParseBool(text); parseErr == nil {
-					settings.enabled = parsed
-					ok = true
-				}
-			}
-			if !ok {
-				fmt.Fprintf(os.Stderr, "warning: ignoring invalid ssl.enabled in %q\n", file)
-			}
-		}
-		if layer.SSL.Cert != nil {
-			if value, ok := layer.SSL.Cert.(string); ok {
-				if strings.TrimSpace(value) != "" {
-					settings.certPath = resolveConfigPath(configDir, value)
-				}
-			} else {
-				fmt.Fprintf(os.Stderr, "warning: ignoring invalid ssl.cert in %q\n", file)
-			}
-		}
-		if layer.SSL.Key != nil {
-			if value, ok := layer.SSL.Key.(string); ok {
-				if strings.TrimSpace(value) != "" {
-					settings.keyPath = resolveConfigPath(configDir, value)
-				}
-			} else {
-				fmt.Fprintf(os.Stderr, "warning: ignoring invalid ssl.key in %q\n", file)
-			}
-		}
-		if layer.SSL.MinVersion != nil {
-			if value, ok := layer.SSL.MinVersion.(string); ok {
-				if strings.TrimSpace(value) != "" {
-					parsed, parseErr := tlsMinVersion(value)
-					if parseErr == nil {
-						settings.minVersion = parsed
-					} else {
-						fmt.Fprintf(os.Stderr, "warning: ignoring invalid ssl.min_version in %q\n", file)
-					}
-				}
-			} else {
-				fmt.Fprintf(os.Stderr, "warning: ignoring invalid ssl.min_version in %q\n", file)
-			}
-		}
-		if value, ok := parseTLSBool(layer.Web.HSTS.Enabled); ok {
-			settings.hstsEnabled = value
-		} else if layer.Web.HSTS.Enabled != nil {
-			fmt.Fprintf(os.Stderr, "warning: ignoring invalid web.hsts.enabled in %q\n", file)
-		}
-		if value, ok := parseTLSInt(layer.Web.HSTS.MaxAgeSeconds); ok && value >= 0 {
-			settings.hstsMaxAgeSeconds = value
-		} else if layer.Web.HSTS.MaxAgeSeconds != nil {
-			fmt.Fprintf(os.Stderr, "warning: ignoring invalid web.hsts.max_age_seconds in %q\n", file)
-		}
-		if value, ok := parseTLSBool(layer.Web.HSTS.IncludeSubdomains); ok {
-			settings.hstsIncludeSubdomains = value
-		} else if layer.Web.HSTS.IncludeSubdomains != nil {
-			fmt.Fprintf(os.Stderr, "warning: ignoring invalid web.hsts.include_subdomains in %q\n", file)
-		}
-		if value, ok := parseTLSBool(layer.Web.HSTS.Preload); ok {
-			settings.hstsPreload = value
-		} else if layer.Web.HSTS.Preload != nil {
-			fmt.Fprintf(os.Stderr, "warning: ignoring invalid web.hsts.preload in %q\n", file)
-		}
+	}
+	web, _ := values["web"].(map[string]any)
+	hsts, _ := web["hsts"].(map[string]any)
+	if value, ok := parseTLSBool(hsts["enabled"]); ok {
+		settings.hstsEnabled = value
+	}
+	if value, ok := parseTLSInt(hsts["max_age_seconds"]); ok && value >= 0 {
+		settings.hstsMaxAgeSeconds = value
+	}
+	if value, ok := parseTLSBool(hsts["include_subdomains"]); ok {
+		settings.hstsIncludeSubdomains = value
+	}
+	if value, ok := parseTLSBool(hsts["preload"]); ok {
+		settings.hstsPreload = value
 	}
 	if domain := strings.TrimSpace(os.Getenv("DOMAIN")); domain != "" {
 		for _, candidate := range strings.Split(domain, ",") {

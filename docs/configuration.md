@@ -2,9 +2,9 @@
 
 This guide describes the configuration behavior implemented in the current
 `casai` source. At startup, the executable reads the top-level runtime `mode`
-and loads `server.port` and `server.address` through the shared configuration
-loader from `server.yml`, ordered drop-ins, and the secrets layer, plus the TLS
-settings used to configure HTTPS listeners.
+and loads `server.port`, `server.address`, TLS, and HSTS settings through the
+shared configuration loader from `server.yml`, ordered drop-ins, and the
+secrets layer.
 Other configuration keys are not yet wired into server startup, and there is
 no live reload loop.
 
