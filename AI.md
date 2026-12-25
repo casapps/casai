@@ -423,7 +423,7 @@ Core application assets — UI templates, static web assets, fonts, icons, theme
 
 | Item | Rule |
 |---|---|
-| License | MIT (see PART 1 § License & Attribution) |
+| License | Source MIT, binaries GPL-3.0-or-later ("Licensing Policy") |
 | Licensing | Source code is MIT and every built binary is GPL-3.0-or-later; third-party parts keep their own licenses, and an AGPL dependency is allowed only when IDEA.md names it ("Licensing Policy") |
 | Premium features / paywalls / activation gates | Forbidden — the shipped binary is fully functional, first-run, zero-config |
 
@@ -1033,7 +1033,7 @@ Structure (PART 3) · Core app + server features (PART 2, 4, 8, 9, 10, 12–21 a
 | `PLAN.md` | Human-owned | Human implementation plan |
 | `PROMPT.md` | Human-owned | Human prompt/instructions; AI reads and follows it, never rewrites or deletes it |
 | `README.md` | AI-maintained | Public-facing project documentation (PART 25) |
-| `LICENSE.md` | AI-maintained | MIT license text + embedded-dependency attribution (see below) |
+| `LICENSE.md` | AI-maintained | Source license, binary license and attributions (see below) |
 | `release.txt` | Optional | Local-build version (Makefile only) |
 | `site.txt` | AI-maintained | Official site / FQDN reference (PART 7) |
 
@@ -1188,11 +1188,11 @@ A dual-licensed dependency is accepted when any one alternative is allowed. Keep
 
 ### Project License
 
-MIT is the default license for project-authored code unless `IDEA.md` records a different choice. Source code is MIT and every built binary is GPL-3.0-or-later; third-party parts keep their own licenses, and an AGPL dependency is allowed only when IDEA.md names it ("Licensing Policy"). Separately licensed independent content may be bundled only when its license permits the exact distribution and its notices and conditions are preserved; it is not relicensed as MIT.
+Project-authored source code is MIT. Source code is MIT and every built binary is GPL-3.0-or-later; third-party parts keep their own licenses, and an AGPL dependency is allowed only when IDEA.md names it ("Licensing Policy"). Separately licensed independent content may be bundled only when its license permits the exact distribution and its notices and conditions are preserved; it is not relicensed as MIT.
 
 ### LICENSE.md Structure
 
-Full MIT license text with `{year}` and `{project_org}` placeholders, followed by an "Embedded Licenses" subsection listing every third-party dependency whose license requires attribution.
+The three parts of "Licensing Policy": the MIT text for the source (with `{year}` and `{project_org}`), the GPL-3.0-or-later statement and text for the built binaries, and the attributions listing every third-party dependency whose license requires one.
 
 ### Embedded License Attribution
 
@@ -1336,7 +1336,7 @@ echo "2. Update LICENSE.md with any new dependencies (this report is deleted whe
 
 ### README.md License Badge
 
-Every `{project_name}` README carries a license badge reflecting the MIT license (see PART 25 for full README section ordering and badge rules).
+Every `{project_name}` README carries a license badge naming the source and binary licenses (see PART 25 for full README section ordering and badge rules).
 
 ### Docker Annotations
 
@@ -1495,8 +1495,8 @@ There is deliberately no application-level multi-user account system, no organiz
 | **Official Site** | `{official_site}` when defined; omitted otherwise |
 | **Repository** | {PLATFORM_REPO_URL} |
 | **README** | README.md |
-| **License** | MIT > LICENSE.md |
-| **Embedded Licenses** | Added to bottom of LICENSE.md |
+| **License** | `LICENSE.md`: source MIT, binaries GPL-3.0-or-later |
+| **Embedded Licenses** | The `# 3. Attributions` part of LICENSE.md |
 
 ## Project Description
 
@@ -1749,7 +1749,7 @@ PROJECT_ORG=$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+
 │   └── db/                 # Database volumes per type
 # Local binaries and releases: $PROJECT_TMP_DIR/go/{bin,release}/ (outside checkout)
 ├── README.md               # Production first, dev last
-├── LICENSE.md              # MIT + embedded licenses
+├── LICENSE.md              # Source and binary licenses + attributions
 ├── AI.md                   # Project specification
 ├── TODO.AI.md              # Task tracking for 3+ tasks (AI-owned)
 ├── TODO.md                 # Task tracking (human-owned, optional - AI marks items done only)
@@ -7373,7 +7373,7 @@ ARG BUILD_EPOCH
 ARG COMMIT_ID
 ARG PROJECT_ORG
 ARG PROJECT_NAME
-ARG LICENSE=MIT
+ARG LICENSE=GPL-3.0-or-later
 
 # No LABEL blocks — all image metadata is applied as OCI annotations at build time.
 # Pass --annotation flags to docker buildx build (or use docker/metadata-action
@@ -45721,13 +45721,9 @@ Never use a GitHub Actions badge for a GitLab or Gitea project — the CI badge 
 #   Custom project name / {custom_rtd_address}
 ```
 
-**License badge — use the GitHub API endpoint, not a static badge:**
+**License badge:** `LICENSE.md` holds two licenses and the attributions ("Licensing Policy"), so GitHub shows "View license" rather than one name; that is expected. The badge states both:
 
 ```markdown
-# ✅ CORRECT - GitHub can detect license
-[![License](https://img.shields.io/badge/license-MIT%20source%20%7C%20GPL--3.0%20binaries-blue.svg)](LICENSE.md)
-
-# ❌ WRONG - Static badge, GitHub cannot detect
 [![License](https://img.shields.io/badge/license-MIT%20source%20%7C%20GPL--3.0%20binaries-blue.svg)](LICENSE.md)
 ```
 
@@ -45745,13 +45741,13 @@ Never use a GitHub Actions badge for a GitLab or Gitea project — the CI badge 
 
 `LICENSE.md` is the canonical attribution document. It MUST contain:
 
-1. **Project license text** — verbatim copy of the MIT license (or whatever IDEA.md declares), with the project's copyright line
-2. **Third-party dependency attributions** — for every direct and transitive module in `go.sum` whose license requires attribution (MIT, BSD-2/3-Clause, Apache-2.0, ISC, MPL-2.0, Zlib, BSL-1.0, OpenSSL, Unicode-DFS-2016, etc. — i.e., everything except true public domain). Public-domain / CC0-1.0 packages SHOULD still be listed for transparency
+1. **The source and binary licenses**: the `# 1. Source Code` (MIT, with the project's copyright line) and `# 2. Built Binaries` (GPL-3.0-or-later) parts of "Licensing Policy"
+2. **Third-party dependency attributions** — for every direct and transitive module in `go.sum` whose license requires attribution (MIT, BSD-2/3-Clause, Apache-2.0, ISC, MPL-2.0, Zlib, BSL-1.0, LGPL, GPL, Unicode-DFS-2016, etc. — i.e., everything except true public domain). Public-domain / CC0-1.0 packages SHOULD still be listed for transparency
 3. **Verbatim NOTICE / COPYING / LICENSE preservation** — preserve upstream notice files verbatim whenever the upstream license requires it. Common triggers: (a) packages that vendor C code — preserve the upstream C project's NOTICE / COPYING / LICENSE alongside the package's own license; (b) Apache-2.0 dependencies that ship a NOTICE file — preserve verbatim
 4. **Embedded asset notices** — fonts, icons, theme data, sample data, locale catalogs etc. that are embedded in the binary; each shipped asset's license/attribution as required by its source
 5. **Generation banner** — a header comment recording which tool generated the third-party section and from which `go.sum` revision, so reviewers can tell at a glance whether the file is current
 
-**Rule:** `LICENSE.md` is generated, not hand-written, for the third-party section (see "License Compliance" below). The project license text and upstream NOTICE preservation pieces are hand-written and MUST be merged with the generated section, not overwritten by it.
+**Rule:** `LICENSE.md` is generated, not hand-written, for the third-party section (see "License Compliance" below). The source and binary license parts and the upstream NOTICE preservation pieces are hand-written and MUST be merged with the generated section, not overwritten by it.
 
 ## License Compliance
 
@@ -45794,7 +45790,7 @@ go 1.23
 ```
 
 And `README.md` / `LICENSE.md` MUST include:
-- project license (SPDX expression or full text)
+- the source and binary licenses (SPDX expression or full text)
 - module path
 - maintainer info
 
