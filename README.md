@@ -1,8 +1,24 @@
-## 👋 Welcome to casai 🚀  
+# casai
 
-casai README  
-  
-  
-## Author  
+casai is a general-purpose AI coding assistant for developers who want Claude Code-compatible workflows and the freedom to use local models, self-hosted services, or other model providers.
 
-🤖 casjay: [Github](https://github.com/casjay) 🤖  
+The current binary provides its shared CLI entry point and version metadata. GUI, TUI, and server workflows are still being implemented.
+
+## Command line
+
+```text
+casai [flags]
+```
+
+Global flags:
+
+- `-h`, `--help`: show help and exit.
+- `-v`, `--version`: show version and exit.
+- `--debug`: enable debug output. The `DEBUG` environment variable sets the default when the flag is omitted.
+- `--color auto|on|off`: choose ANSI color output. Any value from the documented truthy/falsy boolean vocabulary is also accepted. Color requires terminal output, and a non-empty `NO_COLOR` always disables it.
+
+The `completion` command generates shell completions for Bash, Zsh, Fish, and PowerShell.
+
+## License
+
+casai is licensed under the [MIT License](LICENSE.md).
