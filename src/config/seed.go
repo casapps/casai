@@ -94,6 +94,8 @@ func SeedInitOnlyEnvironment(configDir string, getenv func(string) string, warn 
 		seedDatabaseURL(baseValues, secretValues, databaseURL, &ignored)
 		if driver := databaseDriverForURL(databaseURL); driver != "" {
 			setSeedValue(baseValues, "db.driver", driver)
+		} else {
+			ignored = append(ignored, "DATABASE_URL")
 		}
 		for _, name := range []string{"DB_TYPE", "DATABASE_DRIVER", "DB_HOST", "DB_TOKEN", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"} {
 			if getenv(name) != "" {
@@ -107,6 +109,8 @@ func SeedInitOnlyEnvironment(configDir string, getenv func(string) string, warn 
 		setSeedURL(baseValues, secretValues, "cache.url", cacheURL)
 		if cacheType := cacheTypeForURL(cacheURL); cacheType != "" {
 			setSeedValue(baseValues, "cache.type", cacheType)
+		} else {
+			ignored = append(ignored, "CACHE_URL")
 		}
 		for _, name := range []string{"CACHE_TYPE", "CACHE_HOST", "CACHE_PORT", "CACHE_DB", "CACHE_USER", "CACHE_PASSWORD"} {
 			if getenv(name) != "" {
@@ -195,6 +199,9 @@ func seedDatabaseURL(baseValues, secretValues map[string]any, value string, warn
 func databaseDriverForURL(value string) string {
 	scheme, _, ok := strings.Cut(strings.ToLower(value), ":")
 	if !ok {
+		if !strings.Contains(value, "=") {
+			return "sqlite"
+		}
 		return ""
 	}
 	switch scheme {

@@ -145,6 +145,23 @@ func TestConnectionURLWithMalformedEscapeStillStaysSecret(t *testing.T) {
 	}
 }
 
+func TestConnectionURLDriverSelection(t *testing.T) {
+	for _, test := range []struct {
+		url  string
+		want string
+	}{
+		{url: "/data/db/server.db", want: "sqlite"},
+		{url: "file:///data/db/server.db", want: "sqlite"},
+		{url: "libsql://db.example.test", want: "libsql"},
+		{url: "https://127.0.0.1/db", want: "libsql"},
+		{url: "Server=database;Password=secret", want: ""},
+	} {
+		if got := databaseDriverForURL(test.url); got != test.want {
+			t.Errorf("databaseDriverForURL(%q) = %q, want %q", test.url, got, test.want)
+		}
+	}
+}
+
 func TestSeedInitOnlyEnvironmentSeedsSeparateDatabaseSettings(t *testing.T) {
 	configDir := t.TempDir()
 	values := map[string]string{"DB_TYPE": "libsql", "DB_HOST": "db.example.test", "DB_TOKEN": "db-secret"}
