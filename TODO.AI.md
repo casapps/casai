@@ -1,7 +1,7 @@
 # Outstanding Work
 
 - Implement native GUI and TUI, the complete shared application core, OS-aware paths, privilege and service behavior, and the instance registry under PARTS 0–5.
-- Finish PART 5 runtime integration: init-only seeding, complete environment-variable classes, selected-source writes, reload behavior, secrets handling, and wiring effective configuration into every mode.
+- Finish PART 5 runtime integration: init-only seeding, complete environment-variable classes, writes to the winning source file using loader source metadata, reload behavior, secrets handling, and wiring effective configuration into every mode.
 - Add the required server endpoints, middleware, maintenance behavior, and configuration lifecycle tests specified by PARTS 0–5.
 - Implement Let's Encrypt certificate issuance, renewal, and HTTP-01 challenge handling required by the TLS configuration when enabled.
 - Reconcile project files and documentation with the complete PART 0–5 behavior, including the README, help output, man page, completions, and required governance files.

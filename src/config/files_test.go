@@ -214,6 +214,50 @@ func TestLoadEffectiveAppliesEnvironmentThenFlag(t *testing.T) {
 	}
 }
 
+func TestLoadEffectiveWithSourcesReportsWinningLayer(t *testing.T) {
+	configDir := t.TempDir()
+	dropInDir := filepath.Join(configDir, "server.d")
+	if err := os.Mkdir(dropInDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	basePath := filepath.Join(configDir, "server.yml")
+	dropInPath := filepath.Join(dropInDir, "10-overrides.yml")
+	secretsPath := filepath.Join(configDir, "secrets.yml")
+	writeConfigFile(t, basePath, "server:\n  mode: development\n  port: 64001\n")
+	writeConfigFile(t, dropInPath, "server:\n  mode: debug\n  port: 64002\nweb:\n  cors: https://drop-in.example.test\n")
+	writeConfigFile(t, secretsPath, "server:\n  token: saved-secret\n")
+	defaults := map[string]any{
+		"server": map[string]any{"mode": "production", "port": "{random}", "token": "", "address": "[::]"},
+		"web":    map[string]any{"cors": "*"},
+	}
+	values, sources, err := LoadEffectiveWithSources(
+		configDir,
+		defaults,
+		ExplicitEmptyKeys(),
+		map[string]any{"server": map[string]any{"port": "64003"}},
+		map[string]any{"server": map[string]any{"mode": "production"}},
+		func(string) {},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if valueAtPath(values, "server.mode") != "production" || valueAtPath(values, "server.port") != "64003" || valueAtPath(values, "server.token") != "saved-secret" || valueAtPath(values, "web.cors") != "https://drop-in.example.test" {
+		t.Fatalf("effective values = %#v", values)
+	}
+	wants := map[string]ConfigSource{
+		"server.mode":    {Kind: "flag"},
+		"server.port":    {Kind: "environment"},
+		"server.token":   {Kind: "secrets", Name: secretsPath},
+		"server.address": {Kind: "default"},
+		"web.cors":       {Kind: "file", Name: dropInPath},
+	}
+	for key, want := range wants {
+		if got := sources[key]; got != want {
+			t.Errorf("source for %s = %#v, want %#v", key, got, want)
+		}
+	}
+}
+
 func TestLoadFilesSkipsInvalidAndUnknownSettings(t *testing.T) {
 	configDir := t.TempDir()
 	filePath := filepath.Join(configDir, "server.yml")

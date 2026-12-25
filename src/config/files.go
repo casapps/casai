@@ -16,24 +16,38 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// ConfigSource identifies the layer currently supplying a configuration key.
+type ConfigSource struct {
+	Kind string
+	Name string
+}
+
 // LoadFiles merges built-in defaults, server.yml, ordered drop-ins, and secrets.yml.
 func LoadFiles(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, warn func(string)) (map[string]any, error) {
+	values, _, err := LoadFilesWithSources(configDir, defaults, explicitEmpty, warn)
+	return values, err
+}
+
+// LoadFilesWithSources merges the file layers and reports each effective key's source.
+func LoadFilesWithSources(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, warn func(string)) (map[string]any, map[string]ConfigSource, error) {
 	merged := cloneMap(defaults)
+	sources := make(map[string]ConfigSource)
+	markConfigSources(defaults, "", sources, ConfigSource{Kind: "default"})
 	serverFile := filepath.Join(configDir, "server.yml")
-	if err := mergeConfigFile(&merged, defaults, serverFile, false, explicitEmpty, warn); err != nil {
-		return nil, err
+	if err := mergeConfigFile(&merged, defaults, serverFile, false, explicitEmpty, sources, warn); err != nil {
+		return nil, nil, err
 	}
 
 	dropInDir, err := resolveDropInDirectory(configDir, warn)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := enforcePrivatePath(dropInDir, 0o700, true, warn); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	entries, err := os.ReadDir(dropInDir)
 	if err != nil && !os.IsNotExist(err) {
-		return nil, fmt.Errorf("reading configuration drop-in directory: %w", err)
+		return nil, nil, fmt.Errorf("reading configuration drop-in directory: %w", err)
 	}
 	sort.Slice(entries, func(left, right int) bool {
 		return entries[left].Name() < entries[right].Name()
@@ -46,15 +60,16 @@ func LoadFiles(configDir string, defaults map[string]any, explicitEmpty map[stri
 		if filepath.Ext(name) != ".yml" && filepath.Ext(name) != ".yaml" {
 			continue
 		}
-		if err := mergeConfigFile(&merged, defaults, filepath.Join(dropInDir, name), false, explicitEmpty, warn); err != nil {
-			return nil, err
+		filePath := filepath.Join(dropInDir, name)
+		if err := mergeConfigFile(&merged, defaults, filePath, false, explicitEmpty, sources, warn); err != nil {
+			return nil, nil, err
 		}
 	}
 
-	if err := mergeConfigFile(&merged, defaults, filepath.Join(configDir, "secrets.yml"), true, explicitEmpty, warn); err != nil {
-		return nil, err
+	if err := mergeConfigFile(&merged, defaults, filepath.Join(configDir, "secrets.yml"), true, explicitEmpty, sources, warn); err != nil {
+		return nil, nil, err
 	}
-	return merged, nil
+	return merged, sources, nil
 }
 
 func resolveDropInDirectory(configDir string, warn func(string)) (string, error) {
@@ -136,16 +151,22 @@ func expandStringReferences(value string, lookup func(string) (string, bool)) st
 
 // LoadEffective applies the every-start environment and CLI layers above file configuration.
 func LoadEffective(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, environmentOverrides map[string]any, flagOverrides map[string]any, warn func(string)) (map[string]any, error) {
-	merged, err := LoadFiles(configDir, defaults, explicitEmpty, warn)
-	if err != nil {
-		return nil, err
-	}
-	mergeMap(merged, validateConfigLayer(defaults, environmentOverrides, "", nil, nil, "environment", explicitEmpty, warn), "", explicitEmpty)
-	mergeMap(merged, validateConfigLayer(defaults, flagOverrides, "", nil, nil, "command-line flags", explicitEmpty, warn), "", explicitEmpty)
-	return merged, nil
+	values, _, err := LoadEffectiveWithSources(configDir, defaults, explicitEmpty, environmentOverrides, flagOverrides, warn)
+	return values, err
 }
 
-func mergeConfigFile(target *map[string]any, schema map[string]any, filePath string, secretsOnly bool, explicitEmpty map[string]struct{}, warn func(string)) error {
+// LoadEffectiveWithSources merges every configuration layer and reports winning sources.
+func LoadEffectiveWithSources(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, environmentOverrides map[string]any, flagOverrides map[string]any, warn func(string)) (map[string]any, map[string]ConfigSource, error) {
+	merged, sources, err := LoadFilesWithSources(configDir, defaults, explicitEmpty, warn)
+	if err != nil {
+		return nil, nil, err
+	}
+	mergeMapWithSource(merged, validateConfigLayer(defaults, environmentOverrides, "", nil, nil, "environment", explicitEmpty, warn), "", explicitEmpty, sources, ConfigSource{Kind: "environment"})
+	mergeMapWithSource(merged, validateConfigLayer(defaults, flagOverrides, "", nil, nil, "command-line flags", explicitEmpty, warn), "", explicitEmpty, sources, ConfigSource{Kind: "flag"})
+	return merged, sources, nil
+}
+
+func mergeConfigFile(target *map[string]any, schema map[string]any, filePath string, secretsOnly bool, explicitEmpty map[string]struct{}, sources map[string]ConfigSource, warn func(string)) error {
 	if err := enforcePrivatePath(filePath, 0o600, false, warn); err != nil {
 		return err
 	}
@@ -179,7 +200,11 @@ func mergeConfigFile(target *map[string]any, schema map[string]any, filePath str
 	}
 	layer = expandEnvironmentReferences(layer, os.LookupEnv).(map[string]any)
 	validated := validateConfigLayer(schema, layer, "", lines, duplicates, filePath, explicitEmpty, warn)
-	mergeMap(*target, validated, "", explicitEmpty)
+	kind := "file"
+	if secretsOnly {
+		kind = "secrets"
+	}
+	mergeMapWithSource(*target, validated, "", explicitEmpty, sources, ConfigSource{Kind: kind, Name: filePath})
 	return nil
 }
 
@@ -230,7 +255,7 @@ func EnforceConfigPermissions(filePath string, directory bool, warn func(string)
 	return enforcePrivatePath(filePath, mode, directory, warn)
 }
 
-func mergeMap(target, incoming map[string]any, prefix string, explicitEmpty map[string]struct{}) {
+func mergeMapWithSource(target, incoming map[string]any, prefix string, explicitEmpty map[string]struct{}, sources map[string]ConfigSource, source ConfigSource) {
 	for key, value := range incoming {
 		fullKey := key
 		if prefix != "" {
@@ -243,17 +268,37 @@ func mergeMap(target, incoming map[string]any, prefix string, explicitEmpty map[
 		if isMap {
 			if len(incomingMap) == 0 {
 				target[key] = map[string]any{}
+				if sources != nil {
+					sources[fullKey] = source
+				}
 				continue
 			}
 			targetMap, ok := target[key].(map[string]any)
 			if !ok {
 				targetMap = make(map[string]any)
 			}
-			mergeMap(targetMap, incomingMap, fullKey, explicitEmpty)
+			mergeMapWithSource(targetMap, incomingMap, fullKey, explicitEmpty, sources, source)
 			target[key] = targetMap
 			continue
 		}
 		target[key] = cloneValue(value)
+		if sources != nil {
+			sources[fullKey] = source
+		}
+	}
+}
+
+func markConfigSources(values map[string]any, prefix string, sources map[string]ConfigSource, source ConfigSource) {
+	for key, value := range values {
+		fullKey := key
+		if prefix != "" {
+			fullKey = prefix + "." + key
+		}
+		if nested, ok := value.(map[string]any); ok && len(nested) > 0 {
+			markConfigSources(nested, fullKey, sources, source)
+			continue
+		}
+		sources[fullKey] = source
 	}
 }
 

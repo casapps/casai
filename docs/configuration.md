@@ -69,8 +69,10 @@ are not implemented yet.
 `WriteConfigValue` updates one dotted key in a YAML file. It preserves comments
 and other settings, creates missing parent directories with private
 permissions, and replaces the target file atomically with mode `0600`. The
-application does not yet select the file that supplies an effective value or
-connect this writer to a CLI command or server settings screen.
+source-aware loaders `LoadFilesWithSources` and `LoadEffectiveWithSources`
+return the winning layer and file path for each effective key. The application
+does not yet use that metadata to choose a write target or connect this writer
+to a CLI command or server settings screen.
 
 ## Environment overrides currently implemented
 
