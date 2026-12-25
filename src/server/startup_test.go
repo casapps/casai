@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/casapps/casai/src/config"
 )
 
 func TestParsePorts(t *testing.T) {
@@ -283,7 +285,7 @@ func TestInvalidAddressDoesNotDiscardValidPortFromSameLayer(t *testing.T) {
 
 func TestSaveSelectedPortPersistsAndCreatesPrivateConfig(t *testing.T) {
 	configDir := filepath.Join(t.TempDir(), "new-config")
-	if err := saveSelectedPort(configDir, 64015); err != nil {
+	if err := saveSelectedPort(configDir, 64015, config.ConfigSource{Kind: "default"}); err != nil {
 		t.Fatal(err)
 	}
 	_, ports, set, err := readConfigSettings(configDir)
@@ -323,6 +325,36 @@ func TestServerConfigEmptyPortSelectsAndPersistsRandomPort(t *testing.T) {
 	}
 	if len(settings.ports) != 0 || !settings.persist {
 		t.Fatalf("settings = %#v, want random port selection persisted", settings)
+	}
+}
+
+func TestRandomPortPersistsToTheEffectiveDropIn(t *testing.T) {
+	configDir := t.TempDir()
+	dropInDir := filepath.Join(configDir, "server.d")
+	if err := os.Mkdir(dropInDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dropInFile := filepath.Join(dropInDir, "10-listener.yml")
+	writeServerConfig(t, dropInFile, "server:\n  # Select a random port on startup.\n  port: ''\n")
+	settings, err := resolveSettings(startupOverrides{configDir: configDir}, "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !settings.persist || settings.portSource.Name != dropInFile {
+		t.Fatalf("port settings = %#v, want persistence to the effective drop-in", settings)
+	}
+	if err := saveSelectedPort(configDir, 64017, settings.portSource); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(dropInFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contents), "port: 64017") || !strings.Contains(string(contents), "# Select a random port on startup.") {
+		t.Fatalf("effective drop-in was not updated while preserving its comment: %s", contents)
+	}
+	if _, err := os.Stat(filepath.Join(configDir, "server.yml")); !os.IsNotExist(err) {
+		t.Fatalf("random port was written to server.yml instead of its source: %v", err)
 	}
 }
 

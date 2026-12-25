@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -40,9 +39,10 @@ type StartupOptions struct {
 }
 
 type serverSettings struct {
-	address string
-	ports   []int
-	persist bool
+	address    string
+	ports      []int
+	persist    bool
+	portSource config.ConfigSource
 }
 
 // Run starts the foreground server using PART 5 listener precedence and
@@ -134,7 +134,7 @@ func runWithOverrides(overrides startupOverrides) error {
 	}
 	defer closeListeners(listeners)
 	if settings.persist {
-		if err := saveSelectedPort(overrides.configDir, settings.ports[0]); err != nil {
+		if err := saveSelectedPort(overrides.configDir, settings.ports[0], settings.portSource); err != nil {
 			return fmt.Errorf("saving selected server port: %w", err)
 		}
 	}
@@ -150,8 +150,8 @@ func runWithOverrides(overrides startupOverrides) error {
 	return serveListenersUntilSignal(listeners, settings.ports, tlsConfig, tlsSettings)
 }
 
-func saveSelectedPort(configDir string, port int) error {
-	return config.WriteConfigValue(filepath.Join(configDir, "server.yml"), "server.port", port, "casai server configuration")
+func saveSelectedPort(configDir string, port int, source config.ConfigSource) error {
+	return config.WriteEffectiveConfigValue(configDir, "server.port", port, source)
 }
 
 func parseStartupArgs(args []string) (startupOverrides, error) {
@@ -268,7 +268,7 @@ func resolveSettings(overrides startupOverrides, listenEnv, portEnv string, appC
 			ports = nil
 		}
 	}
-	return serverSettings{address: address, ports: ports, persist: persist}, nil
+	return serverSettings{address: address, ports: ports, persist: persist, portSource: portSource}, nil
 }
 
 func readConfigSettings(configDir string) (string, []int, bool, error) {
