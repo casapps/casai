@@ -25,6 +25,8 @@ Choose ANSI color output. Values are auto, on, or off; the documented truthy and
 .SH SERVER
 Run \fBcasai server\fR or \fBcasai serve\fR to start the foreground server. Use \fB--config DIR\fR, \fB--address IP\fR, and \fB--port PORT\fR to override its configuration directory and listener. The port accepts one number or a comma-separated HTTP,HTTPS pair. Port 443 uses HTTPS, and \fBssl.enabled: true\fR enables HTTPS on a single port. TLS is available when a matching certificate is found.
 .PP
+Binding below port 1024 requires elevated privileges. If the process cannot bind, the error recommends using a port at or above 1024 or the required service privileges.
+.PP
 The top-level \fBmode\fR setting in \fBserver.yml\fR or a \fBserver.d/\fR drop-in selects server, gui, tui, or cli mode. \fBMODE=server\fR selects server mode when no config-file mode is set. \fBserver.mode\fR separately selects production, development, or debug posture.
 .SH ENVIRONMENT
 .TP

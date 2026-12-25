@@ -387,11 +387,18 @@ func openListeners(address string, ports []int) ([]net.Listener, error) {
 		listener, err := net.Listen("tcp", net.JoinHostPort(address, strconv.Itoa(port)))
 		if err != nil {
 			closeListeners(listeners)
-			return nil, fmt.Errorf("listening on %s:%d: %w", address, port, err)
+			return nil, listenerBindError(address, port, err)
 		}
 		listeners = append(listeners, listener)
 	}
 	return listeners, nil
+}
+
+func listenerBindError(address string, port int, err error) error {
+	if port < 1024 && (errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM)) {
+		return fmt.Errorf("listening on %s:%d requires elevated privileges; choose an explicit port >=1024 or run with the required service privileges: %w", address, port, err)
+	}
+	return fmt.Errorf("listening on %s:%d: %w", address, port, err)
 }
 
 func openRandomListener(address string) (net.Listener, int, error) {

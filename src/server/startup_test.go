@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -195,6 +196,19 @@ func TestOpenListenersReportsOccupiedPort(t *testing.T) {
 	_, err = openListeners("127.0.0.1", []int{port})
 	if err == nil || !strings.Contains(err.Error(), "listening on") {
 		t.Fatalf("openListeners() error = %v, want a clear bind error", err)
+	}
+}
+
+func TestListenerBindErrorExplainsPrivilegedPorts(t *testing.T) {
+	err := listenerBindError("::", 80, syscall.EACCES)
+	for _, expected := range []string{"requires elevated privileges", "explicit port >=1024", "service privileges"} {
+		if !strings.Contains(err.Error(), expected) {
+			t.Errorf("listenerBindError() = %q, missing %q", err, expected)
+		}
+	}
+	ordinary := listenerBindError("::", 64000, syscall.EACCES)
+	if strings.Contains(ordinary.Error(), "elevated privileges") {
+		t.Fatalf("ordinary port error was described as a privileged-port failure: %v", ordinary)
 	}
 }
 
