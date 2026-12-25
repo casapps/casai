@@ -1158,7 +1158,107 @@ Identify dependency licenses with `go-licenses` (run in-container). Use a compac
 
 ### Maintenance Requirements
 
-Update `LICENSE.md` attribution whenever a dependency is added, removed, or changes license. Automate verification with a CI workflow (SHA-pinned third-party actions per global rules) running a `scripts/verify-licenses.sh` check that fails the build on an unattributed or disallowed license.
+Update `LICENSE.md` attribution whenever a dependency is added, removed, or changes license. Automating the check in CI is recommended, not required ("Automated License Checking").
+
+### Automated License Checking
+
+**Projects SHOULD automate license verification (recommended, not required: a project without `licenses.yml` is compliant, and the license rules apply either way):**
+
+```yaml
+# .github/workflows/licenses.yml
+name: License Check
+
+on:
+  push:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.claude/**'
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.claude/**'
+  workflow_dispatch:
+
+jobs:
+  check-licenses:
+    runs-on: ubuntu-26.04
+    container:
+      image: casjaysdev/go:latest
+      options: "--user 0:0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Check licenses
+        run: |
+          # Verify no GPL/AGPL/LGPL licenses (go-licenses pre-installed in build image)
+          # Capture first — a scanner failure must fail the step, never read as "no match"
+          set -o pipefail
+          IGNORE=$(awk 'NF && $1 !~ /^#/ { printf " --ignore %s", $1 }' .github/license-overrides.txt 2>/dev/null || true)
+          licenses=$(go-licenses csv ./src/... $IGNORE)
+          licenses="$licenses"$'\n'"$(awk 'NF && $1 !~ /^#/ { print $1 "," $2 }' .github/license-overrides.txt 2>/dev/null || true)"
+          if echo "$licenses" | grep -iE 'GPL|AGPL|LGPL'; then
+            echo "ERROR: Copyleft license detected!" >&2
+            exit 1
+          fi
+
+      - name: Save license report
+        run: |
+          IGNORE=$(awk 'NF && $1 !~ /^#/ { printf " --ignore %s", $1 }' .github/license-overrides.txt 2>/dev/null || true)
+          go-licenses save ./src/... $IGNORE --save_path="${RUNNER_TEMP}/third_party_licenses"
+```
+
+### License Verification Script
+
+**Scan scope and reviewed overrides.** The scan covers the packages of the shipped binaries, `./src/...`; `tests/` and tooling are not shipped and are not scanned. A dependency whose license the scanner cannot classify (`Unknown`, for example a BSD-3-Clause text with a non-standard copyright line) is resolved by a reviewed override, never by skipping the check: `.github/license-overrides.txt` holds one line per module, `{module path} {SPDX id} {reviewer note}`, added only after a person read that module's LICENSE file. The scan ignores that one module and the override's SPDX id takes its place in the report, so the copyleft check still sees it; a module not listed, and any copyleft id, still fails the scan, and a missing file means no overrides. The file is whitespace-separated, never comma-separated: the `{module},{SPDX}` pairs in the examples are only the csv rows the verifier appends to the scanner's report. The scanner reads only the first two fields; everything after them is the reviewer note (free text: who read which file, and when), which stays in the committed file as the review record (the maintainer's handle who read the file, and the date; an AI is never named as reviewer, and an AI-assisted review is recorded as the maintainer's own), and a line starting with `#` is a comment. A module whose archive has NO LICENSE file gives a person nothing to read, so it is never overridden on a guess: either its repository states the license in another file (README, COPYING, NOTICE), which the note then names and the SPDX id is recorded the same way, or the license cannot be established and the dependency is replaced or removed.
+
+**Include in project repository:**
+
+```bash
+#!/bin/bash
+# scripts/verify-licenses.sh
+
+set -eo pipefail
+
+echo "Checking for incompatible licenses..."
+
+# Require go-licenses — it is pre-installed in casjaysdev/go:latest; never install inline.
+command -v go-licenses >/dev/null 2>&1 || {
+    echo "ERROR: go-licenses not found — run inside casjaysdev/go:latest" >&2
+    exit 69
+}
+
+# Check for copyleft licenses
+# Capture first — a scanner failure must abort (set -e), never read as "no match"
+echo "Scanning dependencies..."
+IGNORE=$(awk 'NF && $1 !~ /^#/ { printf " --ignore %s", $1 }' .github/license-overrides.txt 2>/dev/null || true)
+licenses=$(go-licenses csv ./src/... $IGNORE)
+licenses="$licenses"$'\n'"$(awk 'NF && $1 !~ /^#/ { print $1 "," $2 }' .github/license-overrides.txt 2>/dev/null || true)"
+if echo "$licenses" | grep -iE 'GPL|AGPL|LGPL'; then
+    echo "ERROR: Copyleft license detected!" >&2
+    echo "Remove the dependency or find an alternative." >&2
+    exit 1
+fi
+
+echo "✓ All licenses are compatible"
+
+# Generate license report
+echo "Generating license report..."
+# Reports are working files in the temp directory, removed on exit: never written into the repository (the root inventories are exhaustive)
+mkdir -p "${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs"
+LICDIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs/{internal_name}-XXXXXX")
+trap 'rm -rf "$LICDIR"' EXIT
+go-licenses csv ./src/... $IGNORE > "$LICDIR/licenses.csv"
+go-licenses save ./src/... $IGNORE --save_path="$LICDIR/third_party_licenses"
+
+echo "✓ License report generated:"
+cat "$LICDIR/licenses.csv"
+echo ""
+echo "Next steps:"
+echo "1. Review the report above"
+echo "2. Update LICENSE.md with any new dependencies (this report is deleted when the script exits)"
+```
 
 ### Embedded Datasets and Content (Provenance Before Embedding)
 
@@ -1472,6 +1572,7 @@ PROJECT_ORG=$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+
 ├── .github/                # GitHub Actions (if using GitHub)
 │   └── workflows/
 │       ├── release.yml     # Stable releases
+│       ├── licenses.yml    # License check (recommended)
 │       ├── beta.yml        # Beta releases
 │       ├── devel.yml       # Devel builds
 │       ├── docker.yml      # Docker images
@@ -1479,6 +1580,7 @@ PROJECT_ORG=$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+
 ├── .gitea/                 # Gitea Actions (if using Gitea)
 │   └── workflows/
 │       ├── release.yml     # Stable releases
+│       ├── licenses.yml    # License check (recommended)
 │       ├── beta.yml        # Beta releases
 │       ├── devel.yml       # Devel builds
 │       └── docker.yml      # Docker images
@@ -6781,7 +6883,7 @@ help:
 5. Tests all packages (`./...`)
 6. Container removed after completion (`--rm`)
 7. Then runs `./tests/run_tests.sh` (the basic tier of Phase 2): it builds the local-platform debug binaries and checks that the server starts without errors and that `--help`, `--version` and the CLI work
-8. A green `make test` proves the code-quality gates CI runs (vet, static analysis, vulnerability and shell checks, tests, coverage) for the same commit. The CI-only checks (the license check, which is its own workflow `licenses.yml` of "Automated License Checking" and not a job of `ci.yml`, secret scan, workflow policy, image scan, browser E2E) are not part of `make test`: each has its own local command (PART 28 and the testing part), and the pre-commit gate tests the tree being committed (uncommitted changes outside the commit are stashed, or a clean checkout of the commit is used), never a working tree that CI cannot see
+8. A green `make test` proves the code-quality gates CI runs (vet, static analysis, vulnerability and shell checks, tests, coverage) for the same commit. The CI-only checks (the license check, which, where the project automates it, is its own workflow `licenses.yml` of "Automated License Checking" and not a job of `ci.yml`, secret scan, workflow policy, image scan, browser E2E) are not part of `make test`: each has its own local command (PART 28 and the testing part), and the pre-commit gate tests the tree being committed (uncommitted changes outside the commit are stashed, or a clean checkout of the commit is used), never a working tree that CI cannot see
 
 **When to use (Local Development - NOT CI/CD):**
 
@@ -40751,7 +40853,7 @@ In addition to the workflows, every repository ships:
 
 **GitHub Actions job ordering (`needs:`):**
 - `ci.yml`: `lint` and `test` run in parallel → `build` needs: lint and test; coverage collection and the 60% enforcement are steps of the `test` job, never a separate job; security jobs (`secret-scan`, `workflow-policy`, `vuln-scan`, `image-scan`) run in parallel with each other
-- `licenses.yml`: the one `check-licenses` job, independent of `ci.yml` (on GitLab and Jenkins a project that automates the check runs the same `scripts/verify-licenses.sh` in the `security` stage and the `Security` stage); it is the GitHub, Gitea and Forgejo form of the check
+- `licenses.yml` (recommended, not required): the one `check-licenses` job, independent of `ci.yml` (on GitLab and Jenkins a project that automates the check runs the same `scripts/verify-licenses.sh` in the `security` stage and the `Security` stage); it is the GitHub, Gitea and Forgejo form of the check
 - `release.yml`: `build` → `release` (needs: build); release job always re-runs its own build inline
 - Cross-workflow ordering via branch protection; never `workflow_run`
 
@@ -41121,6 +41223,7 @@ If signing or attestation is required but keys/permissions are unavailable, stop
 | `devel.yml` | Daily at 3am UTC + eligible code-changing push to main (documentation-only pushes filtered) | Devel builds |
 | `docker.yml` | Eligible code-changing push to `main`, version tags, `*-beta` tags and the daily schedule | Docker images (`build-standard` + `build-devel` jobs) |
 | `docs.yml` | Push to `main` that changes `docs/**`, `mkdocs.yml` or the workflow itself, and `workflow_dispatch` (GitHub only) | MkDocs build; GitHub Pages deploy while the repository variable `DOCS_PAGES` is `true` (PART 25) |
+| `licenses.yml` | Code-changing push and pull request (documentation-only filtered), `workflow_dispatch` | Dependency license check (recommended, not required) |
 > **Note:** `ci.yml` and `release.yml` are required on every project. Go projects never have `build-toolchain.yml` — `casjaysdev/go:latest` is maintained externally. `beta.yml`, `devel.yml` and `docker.yml` are required on every project as well (all five providers ship the same set, PART 27): the table above is the one place that states each trigger: `beta.yml` runs only on the push of a `*-beta` tag, `devel.yml` only on the daily schedule and eligible code-changing pushes to `main`, and every workflow may also carry `workflow_dispatch` for a manual run, which changes none of its other triggers.
 
 **Branch push auto-cancel policy:** Any workflow triggered by pushes to `main` MUST use workflow concurrency to cancel older in-progress runs for the same ref. This applies to branch-based CI (for example `devel.yml`, `docker.yml`, and any project-specific branch-push workflow; `release.yml` and `beta.yml` run on tags and follow the tag policy below, not this one).
@@ -42391,6 +42494,7 @@ For self-hosted runners, change `runs-on: ubuntu-26.04` to your runner label.
 | `beta.yml` | Push of a `*-beta` tag | Beta releases |
 | `devel.yml` | Daily at 3am UTC + eligible code-changing push to main (documentation-only pushes filtered) | Devel builds |
 | `docker.yml` | Eligible code-changing push to `main`, version tags, `*-beta` tags and the daily schedule | Docker images (`build-standard` + `build-devel` jobs) |
+| `licenses.yml` | Code-changing push and pull request (documentation-only filtered), `workflow_dispatch` | Dependency license check (recommended, not required) |
 
 ## CI Workflow (Gitea/Forgejo Actions)
 

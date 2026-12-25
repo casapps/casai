@@ -1,10 +1,11 @@
 # Configuration
 
 This guide describes the configuration behavior implemented in the current
-`casai` source. The server runtime does not yet load this configuration at
-startup, so editing these files does not currently configure a running server.
-The configuration package is the implementation foundation; it is not yet
-wired into server startup or a live reload loop.
+`casai` source. At startup, the executable reads the top-level runtime `mode`
+and the `server.port` and `server.address` settings from `server.yml` and
+ordered drop-ins, plus the TLS settings used to configure HTTPS listeners.
+Other configuration keys are not yet wired into server startup, and there is
+no live reload loop.
 
 ## Configuration files
 
@@ -89,10 +90,11 @@ effective configuration layer:
 | `CASAI_OUTPUT_EMOJI` | `output.emoji` |
 
 Empty environment values are omitted. Invalid `MODE` values produce one warning
-and do not override the lower layer. `MODE=server` is treated as a runtime
-selection input in the platform detection helper and is not stored as
-`server.mode`; the executable does not yet dispatch that selection to a server
-listener.
+and do not override the lower layer. `MODE=server` is a runtime selection
+input and is not stored as `server.mode`. The top-level `mode` setting accepts
+`server`, `gui`, `tui`, or `cli`; the effective config file setting takes
+precedence over `MODE`. `server.mode` is a separate
+production/development/debug setting.
 
 The closed environment-variable lists, init-only variables, config-directory
 selection, and command-line directory overrides are not yet fully wired into
@@ -123,8 +125,10 @@ application does not yet provide the full PART 5 configuration behavior:
 - Runtime config-directory and database-directory resolution with the full
   flag/environment/file/default precedence.
 - File watching, live reload, and restart-required setting handling.
-- Integration of the effective configuration, path helpers, and atomic writer
-  into CLI and server startup.
+- Integration of the effective configuration and atomic writer into the full
+  server and CLI settings lifecycle. Server startup currently consumes only
+  the runtime mode, listener address/port, and TLS settings.
 
-Until those items are implemented, do not rely on these files to change the
-running application's behavior.
+Until those items are implemented, only the runtime mode, listener, and TLS
+settings described above affect startup behavior; do not rely on other keys to
+change the running application.
