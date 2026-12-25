@@ -1,0 +1,36 @@
+.TH CASAI 1 "2026-12-24" "casai" "User Commands"
+.SH NAME
+casai \- model-agnostic AI coding assistant
+.SH SYNOPSIS
+.B casai
+[B--debugR] [B--colorR IvalueR] [B--helpR] [B--versionR]
+.SH DESCRIPTION
+casai is a general-purpose AI coding assistant for Claude Code-compatible workflows and local or remote model providers.
+.SH OPTIONS
+.TP
+.BI -h , --help
+Show help and exit.
+.TP
+.BI -v , --version
+Show version and exit.
+.TP
+.B --debug
+Enable debug output. The DEBUG environment variable sets the default when this flag is omitted.
+.TP
+.BI --color " value"
+Choose ANSI color output. Values are auto, on, or off; the documented truthy and falsy boolean values are also accepted. Color requires terminal output, and a non-empty NO_COLOR always disables it. When the flag is omitted, CASAI_OUTPUT_COLOR sets its default.
+.SH ENVIRONMENT
+.TP
+.B DEBUG
+Enable debug output when the --debug flag is omitted. Values use the application's boolean vocabulary.
+.TP
+.B NO_COLOR
+When non-empty, disable ANSI color output even when --color requests it.
+.TP
+.B CASAI_OUTPUT_COLOR
+Set the default color choice when --color is omitted.
+.TP
+.B TERM
+The value dumb disables automatic color selection.
+.SH LICENSE
+MIT. See the LICENSE.md file distributed with the source.

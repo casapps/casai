@@ -25,10 +25,12 @@ func NewRootCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			debug = support.ResolveDebug(debug, cmd.Flags().Changed("debug"), os.Getenv("DEBUG"))
 			colorFlag, err := cmd.Flags().GetString("color")
 			if err != nil {
 				return err
 			}
+			colorFlag = resolveColorFlag(colorFlag, cmd.Flags().Changed("color"), os.Getenv("CASAI_OUTPUT_COLOR"))
 			support.Logger = support.NewLogger(debug)
 			support.ColorEnabled = support.ResolveColor(colorFlag)
 			return nil
@@ -36,7 +38,7 @@ func NewRootCommand() *cobra.Command {
 	}
 
 	root.PersistentFlags().Bool("debug", false, "Enable debug output")
-	root.PersistentFlags().String("color", "auto", "Color output: auto, yes, no")
+	root.PersistentFlags().String("color", "auto", "Color output: auto, on, off (truthy/falsy values also accepted)")
 	// Cobra only auto-creates a bare --version flag from Command.Version;
 	// AI.md PART 7 requires the -v shorthand too, so define it ourselves —
 	// cobra skips its own registration when a "version" flag already exists.
@@ -45,8 +47,14 @@ func NewRootCommand() *cobra.Command {
 	root.SetVersionTemplate(
 		fmt.Sprintf("casai %s (commit %s, built %s)\n", support.Version, support.CommitID, support.BuildDate),
 	)
-
 	return root
+}
+
+func resolveColorFlag(flagValue string, flagChanged bool, environmentValue string) string {
+	if !flagChanged && environmentValue != "" {
+		return environmentValue
+	}
+	return flagValue
 }
 
 // Run executes the CLI surface for the given args (excluding argv[0]).

@@ -4,28 +4,50 @@ import "testing"
 
 func TestResolveColor(t *testing.T) {
 	tests := []struct {
-		name    string
-		flag    string
-		noColor bool
-		wantYes bool
-		wantNo  bool
+		name      string
+		flag      string
+		stdout    bool
+		noColor   string
+		term      string
+		wantColor bool
 	}{
-		{"explicit yes wins even with NO_COLOR", "yes", true, true, false},
-		{"explicit no wins", "no", false, false, true},
-		{"auto with NO_COLOR set disables", "auto", true, false, true},
+		{"truthy value on a terminal", "yes", true, "", "xterm", true},
+		{"truthy value on a pipe", "on", false, "", "xterm", false},
+		{"falsy value", "off", true, "", "xterm", false},
+		{"NO_COLOR wins over an explicit value", "on", true, "1", "xterm", false},
+		{"auto with dumb terminal", "auto", true, "", "dumb", false},
+		{"auto with terminal", "auto", true, "", "xterm", true},
+		{"empty NO_COLOR does not disable", "on", true, "", "dumb", true},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.noColor {
-				t.Setenv("NO_COLOR", "1")
+			got := ResolveColorForTerminal(tc.flag, tc.stdout, tc.noColor, tc.term)
+			if got != tc.wantColor {
+				t.Errorf("ResolveColorForTerminal(%q) = %t, want %t", tc.flag, got, tc.wantColor)
 			}
-			got := ResolveColor(tc.flag)
-			if tc.wantYes && !got {
-				t.Errorf("ResolveColor(%q) = false, want true", tc.flag)
-			}
-			if tc.wantNo && got {
-				t.Errorf("ResolveColor(%q) = true, want false", tc.flag)
+		})
+	}
+}
+
+func TestResolveDebugUsesFlagThenEnvironment(t *testing.T) {
+	tests := []struct {
+		name    string
+		flag    bool
+		flagSet bool
+		env     string
+		want    bool
+	}{
+		{name: "truthy environment", env: "oui", want: true},
+		{name: "falsy environment", env: "never", want: false},
+		{name: "explicit false wins", flagSet: true, env: "true", want: false},
+		{name: "explicit true wins", flag: true, flagSet: true, env: "false", want: true},
+		{name: "invalid environment is off", env: "maybe", want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := ResolveDebug(test.flag, test.flagSet, test.env); got != test.want {
+				t.Errorf("ResolveDebug() = %t, want %t", got, test.want)
 			}
 		})
 	}

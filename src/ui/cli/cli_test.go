@@ -16,6 +16,15 @@ func TestNewRootCommand(t *testing.T) {
 	}
 }
 
+func TestResolveColorFlagUsesCommandLineBeforeEnvironment(t *testing.T) {
+	if got := resolveColorFlag("auto", false, "off"); got != "off" {
+		t.Fatalf("resolveColorFlag() = %q, want environment value", got)
+	}
+	if got := resolveColorFlag("on", true, "off"); got != "on" {
+		t.Fatalf("resolveColorFlag() = %q, want explicit flag value", got)
+	}
+}
+
 func TestRunReturnsZeroOnSuccess(t *testing.T) {
 	if code := Run([]string{"--help"}); code != 0 {
 		t.Errorf("Run([--help]) = %d, want 0", code)

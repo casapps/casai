@@ -15,9 +15,7 @@ Global flags:
 - `-h`, `--help`: show help and exit.
 - `-v`, `--version`: show version and exit.
 - `--debug`: enable debug output. The `DEBUG` environment variable sets the default when the flag is omitted.
-- `--color auto|on|off`: choose ANSI color output. Any value from the documented truthy/falsy boolean vocabulary is also accepted. Color requires terminal output, and a non-empty `NO_COLOR` always disables it.
-
-The `completion` command generates shell completions for Bash, Zsh, Fish, and PowerShell.
+- `--color auto|on|off`: choose ANSI color output. Any value from the documented truthy/falsy boolean vocabulary is also accepted. Color requires terminal output, and a non-empty `NO_COLOR` always disables it. When the flag is omitted, `CASAI_OUTPUT_COLOR` sets its default.
 
 ## License
 
