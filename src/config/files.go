@@ -30,10 +30,13 @@ func LoadFiles(configDir string, defaults map[string]any, explicitEmpty map[stri
 
 // LoadFilesWithSources merges the file layers and reports each effective key's source.
 func LoadFilesWithSources(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, warn func(string)) (map[string]any, map[string]ConfigSource, error) {
+	serverFile, err := migrateLegacyServerFile(configDir, warn)
+	if err != nil {
+		return nil, nil, err
+	}
 	merged := cloneMap(defaults)
 	sources := make(map[string]ConfigSource)
 	markConfigSources(defaults, "", sources, ConfigSource{Kind: "default"})
-	serverFile := filepath.Join(configDir, "server.yml")
 	if err := mergeConfigFile(&merged, defaults, serverFile, false, explicitEmpty, sources, warn); err != nil {
 		return nil, nil, err
 	}
@@ -70,6 +73,27 @@ func LoadFilesWithSources(configDir string, defaults map[string]any, explicitEmp
 		return nil, nil, err
 	}
 	return merged, sources, nil
+}
+
+func migrateLegacyServerFile(configDir string, warn func(string)) (string, error) {
+	legacy := filepath.Join(configDir, "server.yaml")
+	current := filepath.Join(configDir, "server.yml")
+	if _, err := os.Lstat(legacy); os.IsNotExist(err) {
+		return current, nil
+	} else if err != nil {
+		return "", fmt.Errorf("checking legacy configuration file %q: %w", legacy, err)
+	}
+	if _, err := os.Lstat(current); err == nil {
+		warnConfig(warn, fmt.Sprintf("ignoring legacy configuration file %q because %q exists", legacy, current))
+		return current, nil
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("checking configuration file %q: %w", current, err)
+	}
+	if err := os.Rename(legacy, current); err != nil {
+		warnConfig(warn, fmt.Sprintf("using legacy configuration file %q because it cannot be renamed: %v", legacy, err))
+		return legacy, nil
+	}
+	return current, nil
 }
 
 func resolveDropInDirectory(configDir string, warn func(string)) (string, error) {
@@ -1110,7 +1134,7 @@ func isSecretConfigKey(key string, value any) bool {
 		}
 		parsed, err := url.Parse(text)
 		if err != nil {
-			return false
+			return strings.Contains(text, "@") || hasCredentialQueryName(text)
 		}
 		if parsed.User != nil {
 			return true
@@ -1118,7 +1142,7 @@ func isSecretConfigKey(key string, value any) bool {
 		query := parsed.Query()
 		for name := range query {
 			switch strings.ToLower(name) {
-			case "token", "access_token", "auth", "auth_token", "password", "api_key", "apikey", "secret":
+			case "token", "access_token", "auth", "auth_token", "authtoken", "jwt", "password", "pwd", "api_key", "apikey", "secret":
 				return true
 			}
 		}
@@ -1129,4 +1153,20 @@ func isSecretConfigKey(key string, value any) bool {
 		last = key[separator+1:]
 	}
 	return last == "token" || last == "password" || last == "api_key" || last == "secret" || strings.HasSuffix(last, "_secret_key") || strings.HasSuffix(last, "_password") || strings.HasSuffix(last, "_token") || strings.HasSuffix(last, "_secret")
+}
+
+func hasCredentialQueryName(value string) bool {
+	queryIndex := strings.IndexByte(value, '?')
+	if queryIndex < 0 {
+		return false
+	}
+	query := value[queryIndex+1:]
+	for _, parameter := range strings.Split(query, "&") {
+		name, _, _ := strings.Cut(parameter, "=")
+		switch strings.ToLower(name) {
+		case "token", "access_token", "auth", "auth_token", "authtoken", "jwt", "password", "pwd", "api_key", "apikey", "secret":
+			return true
+		}
+	}
+	return false
 }

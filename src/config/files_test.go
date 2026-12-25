@@ -55,6 +55,44 @@ func TestLoadFilesMergesOrderedLayers(t *testing.T) {
 	}
 }
 
+func TestLoadFilesMigratesLegacyServerFile(t *testing.T) {
+	configDir := t.TempDir()
+	legacy := filepath.Join(configDir, "server.yaml")
+	writeConfigFile(t, legacy, "server:\n  port: 64569\n")
+	got, err := LoadFiles(configDir, map[string]any{"server": map[string]any{"port": 64000}}, nil, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["server"].(map[string]any)["port"] != 64569 {
+		t.Fatalf("merged server port = %#v, want legacy value", got["server"].(map[string]any)["port"])
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatalf("legacy file remains after migration: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(configDir, "server.yml")); err != nil {
+		t.Fatalf("migrated server.yml missing: %v", err)
+	}
+}
+
+func TestLoadFilesPrefersServerYMLWhenLegacyFileAlsoExists(t *testing.T) {
+	configDir := t.TempDir()
+	writeConfigFile(t, filepath.Join(configDir, "server.yaml"), "server:\n  port: 64569\n")
+	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "server:\n  port: 64570\n")
+	var warnings []string
+	got, err := LoadFiles(configDir, map[string]any{"server": map[string]any{"port": 64000}}, nil, func(message string) {
+		warnings = append(warnings, message)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["server"].(map[string]any)["port"] != 64570 {
+		t.Fatalf("merged server port = %#v, want server.yml value", got["server"].(map[string]any)["port"])
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "server.yaml") {
+		t.Fatalf("warnings = %#v, want one server.yaml warning", warnings)
+	}
+}
+
 func TestExpandEnvironmentReferencesRecursively(t *testing.T) {
 	values := map[string]any{
 		"url":  "https://${HOST}/db?token=${TOKEN}",

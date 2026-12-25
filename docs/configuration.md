@@ -17,6 +17,10 @@ The loader accepts three locations under a configuration directory:
   ignored.
 - `secrets.yml` is applied after the base file and drop-ins.
 
+If `server.yaml` exists and `server.yml` does not, startup renames it to
+`server.yml`. If both exist, `server.yml` is used and one warning names the
+ignored legacy file.
+
 Built-in defaults are the lowest layer. File layers merge maps recursively.
 A scalar or list replaces the lower layer's value; lists are never appended.
 The effective order is:
@@ -35,8 +39,10 @@ PART 5 defaults and explicit-empty keys, and validates supported enums, ranges,
 types, and dynamic branding content.
 
 A malformed YAML file is skipped with a warning. A missing file is allowed.
-The loader does not yet create the initial configuration files or seed
-init-only environment variables. When `yaml.d/` exists without `server.d/`,
+On a first run, the init-only branding, I2P, SMTP, database, and cache
+environment variables seed `server.yml` or `secrets.yml`; credentials and
+URLs that contain credentials go to `secrets.yml`. Later environment changes
+do not overwrite those files. When `yaml.d/` exists without `server.d/`,
 the loader renames the old directory to `server.d/`; when both exist, it uses
 `server.d/` and warns once.
 

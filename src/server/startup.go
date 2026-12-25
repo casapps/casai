@@ -108,6 +108,11 @@ func runWithOverrides(overrides startupOverrides) error {
 		}
 		overrides.configDir = directories.Config
 	}
+	if err := config.SeedInitOnlyEnvironment(overrides.configDir, os.Getenv, func(message string) {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", message)
+	}); err != nil {
+		return fmt.Errorf("seeding first-run configuration: %w", err)
+	}
 	settings, err := resolveSettings(overrides, os.Getenv("LISTEN"), os.Getenv("PORT"), isAppContainer())
 	if err != nil {
 		return err
