@@ -47,6 +47,9 @@ func TestRunReturnsZeroOnSuccess(t *testing.T) {
 	if code := Run([]string{"--help"}); code != 0 {
 		t.Errorf("Run([--help]) = %d, want 0", code)
 	}
+	if code := Run([]string{"--ui", "tui", "--help"}); code != 0 {
+		t.Errorf("Run([--ui tui --help]) = %d, want 0", code)
+	}
 }
 
 func TestRunReturnsNonZeroOnUnknownFlag(t *testing.T) {
@@ -69,5 +72,26 @@ func TestPersistentPreRunEResolvesDebugAndColor(t *testing.T) {
 	}
 	if support.ColorEnabled {
 		t.Error("support.ColorEnabled = true, want false with --color=no")
+	}
+}
+
+func TestPersistentPreRunEValidatesUISelection(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		valid bool
+	}{
+		{value: "gui", valid: true},
+		{value: "tui", valid: true},
+		{value: "cli", valid: true},
+		{value: "other"},
+	} {
+		root := NewRootCommand()
+		if err := root.ParseFlags([]string{"--ui", test.value}); err != nil {
+			t.Fatalf("ParseFlags(--ui %s): %v", test.value, err)
+		}
+		err := root.PersistentPreRunE(root, nil)
+		if (err == nil) != test.valid {
+			t.Errorf("PersistentPreRunE(--ui %s) error = %v, valid = %v", test.value, err, test.valid)
+		}
 	}
 }

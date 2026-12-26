@@ -6,6 +6,7 @@ package cli
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -22,6 +23,15 @@ func NewRootCommand() *cobra.Command {
 		SilenceErrors: true,
 		Version:       support.Version,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			uiMode, err := cmd.Flags().GetString("ui")
+			if err != nil {
+				return err
+			}
+			switch strings.ToLower(strings.TrimSpace(uiMode)) {
+			case "", "gui", "tui", "cli":
+			default:
+				return fmt.Errorf("invalid interface %q: choose gui, tui, or cli", uiMode)
+			}
 			debug, err := cmd.Flags().GetBool("debug")
 			if err != nil {
 				return err
@@ -40,6 +50,7 @@ func NewRootCommand() *cobra.Command {
 
 	root.PersistentFlags().Bool("debug", false, "Enable debug output")
 	root.PersistentFlags().String("color", "auto", "Color output: auto, on, off (truthy/falsy values also accepted)")
+	root.PersistentFlags().String("ui", "", "Select the interface: gui, tui, or cli")
 	// Cobra only auto-creates a bare --version flag from Command.Version;
 	// AI.md PART 7 requires the -v shorthand too, so define it ourselves —
 	// cobra skips its own registration when a "version" flag already exists.

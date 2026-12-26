@@ -3,13 +3,16 @@
 casai \- model-agnostic AI coding assistant
 .SH SYNOPSIS
 .B casai
-[\fB--debug\fR] [\fB--color\fR \fIvalue\fR] [\fB--help\fR] [\fB--version\fR]
+[\fB--ui\fR \fImode\fR] [\fB--debug\fR] [\fB--color\fR \fIvalue\fR] [\fB--help\fR] [\fB--version\fR]
 .PP
 .B casai server
 [\fB--config\fR \fIDIR\fR] [\fB--address\fR \fIIP\fR] [\fB--port\fR \fIPORT\fR]
 .SH DESCRIPTION
 casai is a general-purpose AI coding assistant for Claude Code-compatible workflows and local or remote model providers. The current binary also starts an initial foreground server. Its product APIs and web UI are still being implemented.
 .SH OPTIONS
+.TP
+.BI --ui " mode"
+Request the gui, tui, or cli interface. GUI and TUI requests use the CLI fallback until those surfaces are available.
 .TP
 .BI -h , --help
 Show help and exit.
