@@ -28,6 +28,38 @@ func TestExtractUIFlag(t *testing.T) {
 	}
 }
 
+func TestExtractUIModeCommand(t *testing.T) {
+	tests := []struct {
+		name     string
+		args     []string
+		wantArgs []string
+		wantMode string
+	}{
+		{name: "gui", args: []string{"gui", "--help"}, wantArgs: []string{"--help"}, wantMode: "gui"},
+		{name: "tui", args: []string{"tui"}, wantMode: "tui"},
+		{name: "cli", args: []string{"cli", "status"}, wantArgs: []string{"status"}, wantMode: "cli"},
+		{name: "ordinary command", args: []string{"server"}, wantArgs: []string{"server"}},
+		{name: "empty", wantArgs: nil},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			gotArgs, gotMode := extractUIModeCommand(test.args)
+			if gotMode != test.wantMode {
+				t.Errorf("mode = %q, want %q", gotMode, test.wantMode)
+			}
+			if len(gotArgs) != len(test.wantArgs) {
+				t.Fatalf("args = %#v, want %#v", gotArgs, test.wantArgs)
+			}
+			for index := range gotArgs {
+				if gotArgs[index] != test.wantArgs[index] {
+					t.Errorf("args = %#v, want %#v", gotArgs, test.wantArgs)
+					break
+				}
+			}
+		})
+	}
+}
+
 func TestExtractServerDirective(t *testing.T) {
 	tests := []struct {
 		name string
@@ -70,6 +102,12 @@ func TestExtractConfigDir(t *testing.T) {
 func TestRunFallsBackToCLI(t *testing.T) {
 	if code := run([]string{"--help"}); code != 0 {
 		t.Errorf("run([--help]) = %d, want 0", code)
+	}
+	if code := run([]string{"tui", "--help"}); code != 0 {
+		t.Errorf("run([tui --help]) = %d, want 0", code)
+	}
+	if code := run([]string{"gui", "--ui=cli", "--help"}); code != 2 {
+		t.Errorf("run([gui --ui=cli --help]) = %d, want 2", code)
 	}
 }
 

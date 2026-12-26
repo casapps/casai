@@ -42,10 +42,18 @@ func main() {
 // not yet implemented (see TODO.AI.md); until they land, any GUI/TUI
 // selection falls back to the CLI surface, which is the required baseline.
 func run(args []string) int {
+	args, modeCommand := extractUIModeCommand(args)
+	uiFlag := extractUIFlag(args)
+	if modeCommand != "" {
+		if uiFlag != "" && uiFlag != modeCommand {
+			fmt.Fprintf(os.Stderr, "error: interface subcommand %q conflicts with --ui %q\n", modeCommand, uiFlag)
+			return 2
+		}
+		uiFlag = modeCommand
+	}
 	if exitsWithoutStartup(args) {
 		return cli.Run(args)
 	}
-	uiFlag := extractUIFlag(args)
 	if extractServerDirective(args) {
 		uiFlag = "server"
 	} else if uiFlag == "" {
@@ -82,6 +90,18 @@ func run(args []string) int {
 		return cli.Run(args)
 	default:
 		return cli.Run(args)
+	}
+}
+
+func extractUIModeCommand(args []string) ([]string, string) {
+	if len(args) == 0 {
+		return args, ""
+	}
+	switch args[0] {
+	case "gui", "tui", "cli":
+		return args[1:], args[0]
+	default:
+		return args, ""
 	}
 }
 
