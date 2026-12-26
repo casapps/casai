@@ -94,14 +94,44 @@ func TestDirectoriesForPlatformAndContainer(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			programData, appData, localAppData := `C:\ProgramData`, `C:\Users\alice\AppData\Roaming`, `C:\Users\alice\AppData\Local`
+			if test.container {
+				programData, appData, localAppData = "", "", ""
+			}
 			got, err := DirectoriesFor(test.goos, `/Users/alice`, test.privileged, test.container,
-				`C:\ProgramData`, `C:\Users\alice\AppData\Roaming`, `C:\Users\alice\AppData\Local`,
+				programData, appData, localAppData,
 				"casapps", "casai", "casai")
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(got, test.want) {
 				t.Fatalf("directories = %#v, want %#v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestDirectoriesForRejectsMissingPlatformBasePaths(t *testing.T) {
+	tests := []struct {
+		name       string
+		goos       string
+		privileged bool
+		home       string
+		program    string
+		app        string
+		local      string
+	}{
+		{name: "Linux user home", goos: "linux", home: "relative"},
+		{name: "macOS user home", goos: "darwin"},
+		{name: "Windows system ProgramData", goos: "windows", privileged: true, program: "relative"},
+		{name: "Windows user AppData", goos: "windows", app: "", local: `C:\Users\alice\AppData\Local`},
+		{name: "Windows user LocalAppData", goos: "windows", app: `C:\Users\alice\AppData\Roaming`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := DirectoriesFor(test.goos, test.home, test.privileged, false,
+				test.program, test.app, test.local, "casapps", "casai", "casai"); err == nil {
+				t.Fatal("missing or relative platform base path was accepted")
 			}
 		})
 	}

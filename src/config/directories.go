@@ -24,6 +24,10 @@ func DefaultDirectories(internalOrg, internalName string) (Directories, error) {
 	if !validPathSegment.MatchString(internalOrg) || !validPathSegment.MatchString(internalName) {
 		return Directories{}, errors.New("invalid internal application path")
 	}
+	container := isContainer()
+	if container {
+		return DirectoriesFor(runtime.GOOS, "", false, true, "", "", "", internalOrg, internalName, internalName)
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return Directories{}, err
@@ -32,7 +36,6 @@ func DefaultDirectories(internalOrg, internalName string) (Directories, error) {
 	if err != nil {
 		return Directories{}, err
 	}
-	container := isContainer()
 	privileged := currentUser.Uid == "0" || runtime.GOOS == "windows" && currentUser.Uid == "S-1-5-18"
 	return DirectoriesFor(runtime.GOOS, home, privileged, container,
 		os.Getenv("ProgramData"), os.Getenv("APPDATA"), os.Getenv("LOCALAPPDATA"), internalOrg, internalName, internalName)
@@ -82,6 +85,9 @@ func DirectoriesFor(goos, home string, privileged, container bool, programData, 
 				Backup: joinFrom(backupRoot, internalOrg, internalName),
 			}, nil
 		}
+		if !isAbsoluteDirectory(goos, home) {
+			return Directories{}, errors.New("home directory must be absolute for user paths")
+		}
 		return Directories{
 			Config: joinFrom(home, ".config", internalOrg, internalName),
 			Data:   joinFrom(home, ".local", "share", internalOrg, internalName),
@@ -97,6 +103,8 @@ func DirectoriesFor(goos, home string, privileged, container bool, programData, 
 			base = join("/Library", "Application Support", internalOrg, internalName)
 			dataDir = join(base, "data")
 			cacheRoot, logRoot, backupRoot = "/Library/Caches", "/Library/Logs", "/Library/Backups"
+		} else if !isAbsoluteDirectory(goos, home) {
+			return Directories{}, errors.New("home directory must be absolute for user paths")
 		}
 		return Directories{
 			Config: base,
@@ -107,6 +115,9 @@ func DirectoriesFor(goos, home string, privileged, container bool, programData, 
 		}, nil
 	case "windows":
 		if privileged {
+			if !isAbsoluteDirectory(goos, programData) {
+				return Directories{}, errors.New("ProgramData must be an absolute directory")
+			}
 			base := join(programData, internalOrg, internalName)
 			return Directories{
 				Config: base,
@@ -115,6 +126,9 @@ func DirectoriesFor(goos, home string, privileged, container bool, programData, 
 				Log:    join(base, "logs"),
 				Backup: joinFrom(programData, "Backups", internalOrg, internalName),
 			}, nil
+		}
+		if !isAbsoluteDirectory(goos, appData) || !isAbsoluteDirectory(goos, localAppData) {
+			return Directories{}, errors.New("AppData and LocalAppData must be absolute directories")
 		}
 		base := join(localAppData, internalOrg, internalName)
 		return Directories{
@@ -127,6 +141,21 @@ func DirectoriesFor(goos, home string, privileged, container bool, programData, 
 	default:
 		return Directories{}, errors.New("unsupported operating system")
 	}
+}
+
+func isAbsoluteDirectory(goos, value string) bool {
+	if goos != "windows" {
+		return path.IsAbs(value)
+	}
+	cleaned := strings.ReplaceAll(value, "/", `\`)
+	if len(cleaned) >= 3 && ((cleaned[0] >= 'A' && cleaned[0] <= 'Z') || (cleaned[0] >= 'a' && cleaned[0] <= 'z')) && cleaned[1] == ':' && cleaned[2] == '\\' {
+		return true
+	}
+	if !strings.HasPrefix(cleaned, `\\`) {
+		return false
+	}
+	parts := strings.FieldsFunc(strings.TrimPrefix(cleaned, `\\`), func(character rune) bool { return character == '\\' })
+	return len(parts) >= 2
 }
 
 func isContainer() bool {
