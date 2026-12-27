@@ -2787,7 +2787,7 @@ func DetectUIMode(explicitServerFlag bool, env Env, caps Capabilities) UIMode {
 
 | Mode | Primary UX | Good For | Avoid |
 |------|------------|----------|-------|
-| Server | HTTP server: web frontend + backend (see PART 2, 8, 12-15) | daemon/service deployments, reverse-proxied hosting | interactive one-off invocations without an explicit flag |
+| Server | HTTP server: web frontend + backend (see PART 2, 8, 12-15) | service-manager launches, explicit `--server`, or the exact headless condition in "Selection Priority" | auto-selected only for those service-manager/headless conditions; otherwise select it with `--server` |
 | GUI | native windows/dialogs/desktop integration | local desktop use | headless/SSH automation |
 | TUI | structured terminal app | interactive terminal workflows | `TERM=dumb`, plain-output contexts |
 | CLI | plain commands/text/json | automation, scripts, CI, pipes | none |
