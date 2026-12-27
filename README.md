@@ -1,54 +1,108 @@
 # casai
 
-[![License](https://img.shields.io/github/license/casapps/casai)](LICENSE.md)
+[![CI](https://github.com/casapps/casai/actions/workflows/ci.yml/badge.svg)](https://github.com/casapps/casai/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/casapps/casai)](https://github.com/casapps/casai/releases)
+[![License](https://img.shields.io/badge/license-MIT%20source%20%7C%20GPL--3.0%20binaries-blue.svg)](LICENSE.md)
+[![Docs](https://img.shields.io/badge/docs-repository-blue)](https://github.com/casapps/casai/tree/main/docs)
 
-casai is a general-purpose AI coding assistant for developers who want Claude Code-compatible workflows and the freedom to use local models, self-hosted services, or other model providers.
+casai is a general-purpose AI coding assistant for developers who want
+Claude Code-compatible workflows and the freedom to use local models,
+self-hosted services, or other model providers. One Go binary provides native
+CLI, TUI, and optional GUI surfaces alongside the web frontend and JSON API.
 
-The CLI and initial foreground server startup are available. The native GUI,
-TUI, full agent workflow, and the server's product APIs and web UI are still
-being implemented.
+## Features
 
-See the [configuration guide](docs/configuration.md) for the configuration package's supported behavior and current implementation limits.
+- OpenAI-compatible and Anthropic-compatible provider connections.
+- Automatic GUI/TUI selection and a non-interactive `ask` command.
+- A server with server-rendered pages, API discovery, and health endpoints.
+- Configuration separated between user CLI preferences and server settings.
 
-## Command line
+## Installation
+
+Download a platform binary from [Releases](https://github.com/casapps/casai/releases)
+or build from source using the Docker toolchain described below. The release
+includes static CLI/server binaries for Linux, macOS, Windows, and FreeBSD;
+the optional GUI artifact is available for Linux, macOS, and Windows.
+
+The repository also includes Docker image definitions and compose files under
+`docker/`.
+
+## Usage
 
 ```text
 casai [flags]
+casai ask <prompt>
+casai --server {user|system|agent} [server flags]
 ```
 
-Global flags:
+Help and version are flags: `casai --help` and `casai --version`. Use
+`casai --shell completions bash` or `casai --shell init bash` to configure
+shell integration. The legacy `casai completion SHELL` command remains
+available.
 
-- `-h`, `--help`: show help and exit.
-- `-v`, `--version`: show version and exit.
-- `--ui gui|tui|cli`: request an interface. GUI and TUI requests use the CLI fallback until those surfaces are available.
-- `--debug`: enable debug output. The `DEBUG` environment variable sets the default when the flag is omitted.
-- `--color auto|on|off`: choose ANSI color output. Any value from the documented truthy/falsy boolean vocabulary is also accepted. Color requires terminal output, and a non-empty `NO_COLOR` always disables it. When the flag is omitted, `CASAI_OUTPUT_COLOR` sets its default.
+Set `provider.model` in the user's `cli.yml` and provide credentials through
+`CASAI_PROVIDER_API_KEY`. `provider.type` accepts `openai-compatible` or
+`anthropic-compatible`. An empty `provider.base_url` selects the protocol's
+public endpoint; set it to use a local or hosted endpoint. `provider.timeout`
+defaults to `2m` and must be greater than zero and no more than `10m`. The key
+is never written to `cli.yml` or a project being worked on.
 
-Request a surface with `casai gui`, `casai tui`, or `casai cli`, or use
-`--ui gui|tui|cli`. GUI and TUI requests currently fall back to the CLI.
+When no command is supplied, casai selects GUI when a supported display is
+available, otherwise TUI when a suitable terminal is available, and server
+mode when neither interactive surface is available. `display.mode` in
+`cli.yml` can select `auto`, `gui`, or `tui`. GUI builds support X11 and
+Wayland.
 
-Generate shell completions with `casai completion bash`, `casai completion zsh`, `casai completion fish`, or `casai completion powershell`.
+Run the server with `casai --server user` or `casai --server system`. The
+`agent` scope requires an agent component declared in IDEA.md; this project
+does not declare one. Server options include `--config`, `--data`, `--cache`,
+`--log`, `--backup`, `--address`, and `--port`. The canonical health pages are
+`/server/healthz` and `/api/v1/server/healthz`; `/healthz` is an optional direct
+alias controlled by `healthz.root.enabled`.
 
-## Server
+## Configuration
 
-Start the foreground server with `casai server` or `casai serve`. Use
-`--config DIR`, `--address IP`, and `--port PORT` to override its config
-directory and listener. A single port serves HTTP, except port `443`, which
-uses HTTPS when a matching certificate is available. `ssl.enabled: true` also
-enables HTTPS on a single non-443 port. A comma-separated pair such as
-`8080,8443` starts an HTTP listener and an HTTPS listener when a matching
-certificate is available. Listener settings also come from `LISTEN`, `PORT`,
-and the `server.address` and `server.port` configuration keys.
+Native preferences live in the user's `cli.yml`. Server settings use
+`server.yml`, ordered `server.d/` drop-ins, and `secrets.yml`. See the
+[configuration guide](docs/configuration.md) for precedence, permissions,
+provider settings, and environment variables.
 
-The top-level `mode` setting in `server.yml` or a `server.d/` drop-in can select
-`server`, `gui`, `tui`, or `cli`. `MODE=server` selects server mode when a
-config-file mode is not set. `server.mode` is a separate
-production/development/debug setting.
+## Development
 
-The health routes are `/server/healthz` and `/api/v1/server/healthz`. The root
-`/healthz` alias is disabled by default and can be enabled with
-`healthz.root.enabled: true` in `server.yml` or a drop-in.
+Builds and Go toolchains run inside the `casjaysdev/go:latest` Docker image.
+Do not run Go commands on the host. Docker and Make are required:
+
+```bash
+make build
+```
+
+See the [development guide](docs/development.md) for repository workflow and
+the [Docker guide](docker/README.md) for container operations.
+
+## Testing
+
+Run the project quality gate in Docker:
+
+```bash
+make test
+```
+
+The gate includes Go tests and static checks. Run the operating-system server
+integration tier with `./tests/incus.sh`, browser tests with `./tests/e2e.sh`,
+and GUI smoke checks against both backends with `./tests/gui_smoke.sh x11` and
+`./tests/gui_smoke.sh wayland` when the corresponding display sockets are
+available.
+
+## Documentation
+
+- [Configuration](docs/configuration.md)
+- [API reference](docs/api.md)
+- [Security](docs/security.md)
+- [Integrations](docs/integrations.md)
+- [Development](docs/development.md)
+- [Translation guide](docs/translating.md)
 
 ## License
 
-casai is licensed under the [MIT License](LICENSE.md).
+Source code is MIT licensed. Built binaries are GPL-3.0-or-later. See
+[LICENSE.md](LICENSE.md) for third-party attributions and license texts.

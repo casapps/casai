@@ -1,10 +1,10 @@
 # Docker
 
-casai ships as a single static binary; Docker is used to build, test, and
-optionally run it in a container. There is no network listener in v1 (no
-daemon/IPC mode — see `IDEA.md` → "App surfaces in scope"), so the
-production compose service runs on demand rather than staying up as an
-exposed service.
+casai ships as one static binary with native and server modes. Docker is used
+to build, test, and run the server. The compose service binds to loopback on
+host port `64580` by default and forwards it to container port `80`; set
+`CASAI_BIND_ADDRESS` and `CASAI_PORT` to change the published host endpoint.
+Configuration and data use named Docker volumes.
 
 ## Build
 
@@ -18,19 +18,13 @@ exposed service.
 
 ## Run
 
-    docker compose -f docker/docker-compose.yml run --rm casai --version
+    docker compose -f docker/docker-compose.yml up -d casai
+    curl -q -LSsf http://127.0.0.1:64580/api/v1/server/healthz
 
 ## GUI smoke test (X11 / Wayland)
 
-    # X11
-    xhost +SI:localuser:$(id -un)
-    DISPLAY=$DISPLAY XAUTHORITY=$XAUTHORITY \
-      docker compose -f docker/docker-compose.yml --profile gui run --rm gui
-    xhost -SI:localuser:$(id -un)
-
-    # Wayland
-    WAYLAND_DISPLAY=$WAYLAND_DISPLAY XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR \
-      docker compose -f docker/docker-compose.yml --profile gui run --rm gui
+    ./tests/gui_smoke.sh x11
+    ./tests/gui_smoke.sh wayland
 
 Both backends must be exercised per AI.md PART 0 → "X11 AND Wayland Are
 Both Required".

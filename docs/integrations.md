@@ -1,0 +1,26 @@
+# Integrations
+
+## Model providers
+
+Native sessions support OpenAI-compatible and Anthropic-compatible HTTP APIs.
+Select the protocol with `provider.type`, the model with `provider.model`,
+and an optional local or hosted endpoint with `provider.base_url`. Provider
+credentials come from `CASAI_PROVIDER_API_KEY`. The server configuration
+accepts `provider.api_key` in `secrets.yml`.
+
+Prompts and conversation context are sent to the selected provider. The
+provider's network, authentication, or response failure fails the current
+request without applying repository changes.
+
+## API discovery
+
+`GET /api/autodiscover` returns the project name, application version,
+versioned API root, and public URLs resolved for the current request. The
+versioned API root is `/api/v1`.
+
+## Protocol status
+
+The server currently includes an MCP help page at `/server/help/mcp`, but it
+does not expose an MCP transport endpoint. OpenAPI and GraphQL transports are
+also not mounted. No federation, inbound webhooks, or external identity
+provider is enabled by this project.

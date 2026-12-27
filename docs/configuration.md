@@ -1,12 +1,8 @@
 # Configuration
 
-This guide describes the configuration behavior implemented in the current
-`casai` source. At startup, the executable reads the top-level runtime `mode`
-and loads `server.port`, `server.address`, TLS, and HSTS settings through the
-shared configuration loader from `server.yml`, ordered drop-ins, and the
-secrets layer.
-Other configuration keys are not yet wired into server startup, and there is
-no live reload loop.
+This guide covers native provider preferences and the server's file-backed
+configuration. Native preferences are stored in the user's `cli.yml`; server
+settings are stored in `server.yml`, ordered drop-ins, and `secrets.yml`.
 
 ## Configuration files
 
@@ -16,6 +12,24 @@ value leaves the runtime mode on automatic detection.
 The server exposes `/server/healthz` and `/api/v1/server/healthz`. The root
 `/healthz` alias is disabled by default; set `healthz.root.enabled: true` in
 `server.yml` or a drop-in to enable it.
+
+## Native provider settings
+
+The user's `cli.yml` accepts `provider.type`, `provider.base_url`,
+`provider.model`, and `provider.timeout`. The first-run file comments every
+setting out, so built-in defaults remain active until a user edits a value.
+Provider type defaults to `openai-compatible` and also accepts
+`anthropic-compatible`. An empty base URL uses that protocol's public endpoint.
+The model must be set before starting a native interactive session or running
+`casai ask <prompt>`. Timeout defaults to `2m` and must be greater than zero
+and no more than `10m`.
+
+Native surfaces read the API key from `CASAI_PROVIDER_API_KEY`; it is never
+written to `cli.yml` or a project being worked on. The server configuration
+accepts `provider.api_key` in `secrets.yml`, with the same environment variable
+as a higher-precedence override. A configured provider receives submitted
+prompts and conversation context. Provider failures return a generic error;
+response bodies and credentials are not logged.
 
 The loader accepts three locations under a configuration directory:
 
@@ -114,6 +128,7 @@ the effective configuration layer:
 | `LOG_DIR` | `log.dir` |
 | `CACHE_DIR` | `cache.dir` |
 | `BACKUP_DIR` | `backup.dir` |
+| `CASAI_PROVIDER_API_KEY` | `provider.api_key` |
 | `CASAI_OUTPUT_COLOR` | `output.color` |
 | `CASAI_OUTPUT_EMOJI` | `output.emoji` |
 
