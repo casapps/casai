@@ -400,7 +400,7 @@ If this project's GUI surface is in scope, it MUST support **both** X11 and Wayl
 
 ### CRITICAL: Single Static Binary
 
-One statically linked binary embeds both the native app surface and the full server. Cross-compiled for:
+One statically linked binary embeds both the native app surface (CLI and TUI; the GUI is the exception below) and the full server. Cross-compiled for:
 
 | GOOS | GOARCH | Linkage |
 |---|---|---|
@@ -414,6 +414,8 @@ One statically linked binary embeds both the native app surface and the full ser
 | freebsd | arm64 | static |
 
 No dynamic runtime dependencies (no libc requirement beyond what static linking provides, no JVM, no Node, no Python).
+
+The one exception is the optional `gui` build (PART 8 "GUI build separation"): an additional artifact for Linux, macOS and Windows that depends on the system loader. It is never one of the required static binaries, and a release is complete without it.
 
 ### CRITICAL: Self-Contained Assets (with a Scoped Runtime-Data Exception)
 
@@ -2659,6 +2661,8 @@ Before proceeding, confirm you understand:
 4. **CLI**
 
 **Override priority is:**
+A service manager always runs headless ("Headless"); nothing overrides that. Otherwise:
+
 1. `display.mode` in `cli.yml` (`auto`, `gui` or `tui`; the global file, then the user's; "CLI Display Mode Hierarchy")
 2. automatic detection using the priority above
 
@@ -2681,6 +2685,7 @@ Choose GUI when **all** are true:
 - the process is **not** running in SSH/MOSH/remote-shell style contexts
 - a desktop/session display stack is available
 - the invocation is interactive enough for windowed UX
+- `TERM` is not `dumb`: a dumb terminal gets no automatic GUI (`display.mode: gui` in `cli.yml` still forces it)
 
 **Treat these as remote-shell / non-local GUI blockers:**
 - `SSH_CONNECTION`, `SSH_CLIENT`, `SSH_TTY`
@@ -2711,7 +2716,7 @@ Choose TUI when GUI is not selected and **all** are true:
 - `TERM=dumb`
 - stdout or stdin is not a TTY
 - `CI=true` or similar automation context
-- `NO_COLOR=1` or another plain-output requirement **when the TUI depends on color/alternate-screen/cursor control**
+- a non-empty `NO_COLOR` or another plain-output requirement **when the TUI depends on color/alternate-screen/cursor control**
 - explicit `--plain`, `--json`, `--quiet`, or script-oriented modes
 
 ### CLI
@@ -2752,13 +2757,18 @@ func DetectUIMode(env Env, caps Capabilities) UIMode {
     displayAvail := env.Has("WAYLAND_DISPLAY") || env.Has("DISPLAY") ||
         caps.LocalWindowsSession || caps.LocalMacOSSession
 
-    if caps.GUISupported && !remoteShell && displayAvail && caps.InteractiveLaunch {
+    // No terminal, no display and no command: headless (see "Headless")
+    if !caps.StdinTTY && !caps.StdoutTTY && !displayAvail && !caps.CommandGiven {
+        return UIModeServer
+    }
+
+    if caps.GUISupported && !env.Is("TERM", "dumb") && !remoteShell && displayAvail && caps.InteractiveLaunch {
         return UIModeGUI
     }
 
     plainOrNoninteractive := !caps.StdinTTY || !caps.StdoutTTY ||
         env.Is("TERM", "dumb") || env.Truthy("CI") ||
-        (env.Truthy("NO_COLOR") && caps.TUIRequiresFormatting) ||
+        (env.NonEmpty("NO_COLOR") && caps.TUIRequiresFormatting) ||
         caps.MachineOutputRequested
 
     if caps.TUISupported && !plainOrNoninteractive {
@@ -6488,7 +6498,7 @@ When `NO_COLOR` is set and non-empty, disable ANSI color output. If the TUI depe
 | local desktop with display | allowed | fallback | fallback |
 | SSH with TTY | no auto-GUI | allowed if terminal capable | fallback |
 | `TERM=dumb` | no auto-GUI | avoid | use CLI |
-| `NO_COLOR=1` | GUI unaffected unless project says otherwise | avoid color-dependent TUI | prefer CLI/plain |
+| `NO_COLOR` non-empty | GUI unaffected unless project says otherwise | avoid color-dependent TUI | prefer CLI/plain |
 | stdout piped | avoid GUI | avoid TUI | use CLI |
 
 ---
@@ -6609,7 +6619,7 @@ Bare `go …` invocations on the host are forbidden by PART 0 → "No Host Toolc
 - **Pure Go by default** — `CGO_ENABLED=0` always; every dependency is pure Go unless a specific exception is documented in `IDEA.md` (PART 0 → "Go-Only Application")
 - Release builds use `go build` with `-ldflags="-s -w"` to strip symbols, reducing binary size
 - Use `-ldflags="-X main.Version=…"` (and similar `-X` flags) to inject version, commit ID, build date, and official site at compile time — see PART 7 for the full metadata contract
-- The final artifact MUST be a single statically linked binary per target (PART 0 → "Single Static Binary"); the same binary embeds GUI/TUI/CLI and the server — there is no separate "server build"
+- The final artifact MUST be a single statically linked binary per target (PART 0 → "Single Static Binary"); the same binary embeds TUI, CLI and the server — there is no separate "server build"; the GUI is compiled only into the optional `gui` build
 - Set `GOOS`, `GOARCH`, and `CGO_ENABLED=0` as environment variables when cross-compiling inside the Docker image
 - All runtime assets (fonts, icons, default themes, schemas, locales, default config, embedded web frontend) are embedded at compile time via `//go:embed`; the repo's `assets/` (and web frontend source) directory is build-time input only (PART 0 → "Self-Contained Assets")
 - A static-binary self-check runs as part of CI (`ldd` on Linux artifacts must show "not a dynamic executable" or only kernel-vDSO; `otool -L` on macOS must show only Apple-provided frameworks; `dumpbin /dependents` on Windows must show no unexpected DLLs)
