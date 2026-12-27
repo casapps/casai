@@ -13,6 +13,10 @@ no live reload loop.
 The top-level `mode` setting may be `server`, `gui`, `tui`, or `cli`; an unset
 value leaves the runtime mode on automatic detection.
 
+The server exposes `/server/healthz` and `/api/v1/server/healthz`. The root
+`/healthz` alias is disabled by default; set `healthz.root.enabled: true` in
+`server.yml` or a drop-in to enable it.
+
 The loader accepts three locations under a configuration directory:
 
 - `server.yml` is the base file.
@@ -43,7 +47,7 @@ PART 5 defaults and explicit-empty keys, and validates supported enums, ranges,
 types, and dynamic branding content.
 
 A malformed YAML file is skipped with a warning. A missing file is allowed.
-On a first run, the init-only branding, I2P, SMTP, database, and cache
+On a first run, the init-only branding, SMTP, database, and cache
 environment variables seed `server.yml` or `secrets.yml`; credentials and
 URLs that contain credentials go to `secrets.yml`. Later environment changes
 do not overwrite those files. The first server start creates `server.yml` even
@@ -52,11 +56,18 @@ exists without `server.d/`,
 the loader renames the old directory to `server.d/`; when both exist, it uses
 `server.d/` and warns once.
 
-Validation rejects unknown keys and invalid values and reports the file, line,
-and dotted key. Boolean values also accept the application's truthy and falsy
-vocabulary. `${NAME}` and `${NAME:-default}` references in string values are
+Unknown keys and invalid values are ignored with a warning naming the source,
+line, and dotted key, leaving the lower-precedence value in effect. Boolean
+values accept the full truthy and falsy vocabulary defined in PART 5.
+`${NAME}` and `${NAME:-default}` references in string values are
 expanded from the environment during configuration loading; an unset reference
 without a default becomes an empty string.
+
+`WatchFiles` in the configuration package polls `server.yml`, `server.d/`,
+`secrets.yml`, and `{data_dir}/assets/`, then supplies a newly merged file
+snapshot and changed paths to its callback. The foreground server does not yet
+connect that callback to live application settings; listener, directory,
+database, and process-level settings require restart as defined by PART 5.
 
 ## File permissions and secrets
 
@@ -72,10 +83,9 @@ Keep credentials in `secrets.yml`, using the same YAML key structure as
 `server.yml`. The loader reads this file after drop-ins, filters non-credential
 keys, and checks its permissions like other configuration files. The
 `DNSUPDATE_TSIG_FILE` path is not a credential and does not belong in
-`secrets.yml`. Do not put credentials in `server.yml`, drop-ins, command
-history, or source control. Credential migration and generated secret setup
-on startup are not implemented yet; `WriteEffectiveConfigValue` moves a
-credential to `secrets.yml` when a setting is saved through the writer.
+`secrets.yml`. Credentials found in `server.yml` or a drop-in are moved to
+`secrets.yml` during an explicit source-aware write. Do not put credentials in
+command history or source control.
 
 ## Editing a setting
 
@@ -114,39 +124,31 @@ input and is not stored as `server.mode`. The top-level `mode` setting accepts
 precedence over `MODE`. `server.mode` is a separate
 production/development/debug setting.
 
-The closed environment-variable lists, init-only variables, config-directory
-selection, and command-line directory overrides are not yet fully wired into
-the application. `CONFIG_DIR` and `DATABASE_DIR` are not entries in the merged
-configuration map: they locate files or data directly. The runtime does not
-yet expose the complete environment-variable behavior specified for casai.
+`CONFIG_DIR` and `DATABASE_DIR` are not entries in the merged configuration
+map: they locate files or data directly. The foreground server accepts
+`--config`, `--data`, `--cache`, `--log`, and `--backup`; directory precedence
+is flag, environment, matching config key, then the platform default.
+`DATABASE_DIR` overrides the SQLite directory, with `{data_dir}/db` as its
+default. Relative directory overrides resolve against the startup working
+directory. Directory values are resolved into startup settings, although the
+current server subsystems do not all consume those settings yet.
 
 ## Path helpers
 
 The configuration package provides validators for URL-style identifiers,
 resource paths, filesystem directory overrides, and file paths constrained to
 a base directory. It also has a platform directory resolver for Linux, BSD,
-macOS, Windows, and containers. These helpers are not yet connected to the
-runtime's directory selection.
+macOS, Windows, and containers. Server startup validates an explicit `--config`
+or `CONFIG_DIR` path and uses the user-scope directory resolver when neither is
+set. This remains user scope when the process runs as root; the privileged
+system-scope resolver is not yet connected to a `--server system` mode.
 
-## Not yet supported
+## Runtime integration
 
-The configuration implementation is incomplete. In particular, the running
-application does not yet provide the full PART 5 configuration behavior:
-
-- The complete key schema, defaults, type checks, ranges, and per-key
-  validation rules.
-- The complete PART 5 key schema, enum/range checks, and application wiring for
-  unknown-key handling and file-and-line diagnostics.
-- First-run file creation, generated values, and init-only environment
-  seeding.
-- The complete every-start and command-scoped environment-variable lists.
-- Runtime config-directory and database-directory resolution with the full
-  flag/environment/file/default precedence.
-- File watching, live reload, and restart-required setting handling.
-- Integration of the effective configuration and atomic writer into the full
-  server and CLI settings lifecycle. Server startup currently consumes only
-  the runtime mode, listener address/port, and TLS settings.
-
-Until those items are implemented, only the runtime mode, listener, and TLS
-settings described above affect startup behavior; do not rely on other keys to
-change the running application.
+The config package owns the PART 5 key schema, built-in defaults, validation,
+file layering, first-run seeding, source-aware writes, and file change watcher.
+The current foreground server consumes runtime mode, listener address and
+port, the root health alias, and TLS settings. It does not yet apply the rest
+of the merged settings to server subsystems or connect file watcher events to
+live subsystem reloads. Do not assume an unconsumed key changes server
+behavior until the relevant subsystem is wired to the effective snapshot.

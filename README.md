@@ -45,6 +45,10 @@ The top-level `mode` setting in `server.yml` or a `server.d/` drop-in can select
 config-file mode is not set. `server.mode` is a separate
 production/development/debug setting.
 
+The health routes are `/server/healthz` and `/api/v1/server/healthz`. The root
+`/healthz` alias is disabled by default and can be enabled with
+`healthz.root.enabled: true` in `server.yml` or a drop-in.
+
 ## License
 
 casai is licensed under the [MIT License](LICENSE.md).
