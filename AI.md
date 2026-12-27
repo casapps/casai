@@ -1491,7 +1491,7 @@ A HYBRID project's application persona may implement one, two, or all three of G
 | Persona | Interactive UI? | Behavior |
 |---|---|---|
 | Server (frontend + backend) | No | Foreground process with a status banner and structured logs; not interactive; the only way to configure it is `server.yml` and CLI flags/env (PART 5), never an in-process prompt |
-| CLI | Yes | Full interactive application; falls back to a clear error (not a hang) when invoked in a headless context that requires interactivity it doesn't have |
+| CLI | Yes | Full interactive application; an explicit CLI command that requires unavailable interactivity returns a clear error (not a hang). Automatic no-TTY/no-display/no-command startup selects the headless server persona |
 | TUI | Yes (when a suitable terminal is attached) | Full interactive application per PART 4's terminal-capability detection |
 | GUI | Yes (when a display is attached) | Full interactive application per PART 4's display detection |
 
@@ -12200,7 +12200,8 @@ if env.IsAutoDetectDisplayModeGUI() {
 } else if env.IsAutoDetectDisplayModeCLI() {
     // Text output; ANSI and emojis follow stdout TTY and PART 8 policy
 } else {
-    // DisplayModeHeadless (no display, no TTY, no command given) - usage error, exit 2: the interactive app cannot run
+    // DisplayModeHeadless (no display, no TTY, no command given) selects the server persona.
+    return UIModeServer
 }
 ```
 
@@ -14031,7 +14032,7 @@ type APIResponse struct {
     Data    any             `json:"data,omitempty"`
     Error   string          `json:"error,omitempty"`
     Message string          `json:"message,omitempty"`
-    // The canonical error object carries "details" (PART 14); empty when the error has none
+    // The canonical error object carries structured "details" only when present (PART 14)
     Details map[string]any  `json:"details,omitempty"`
 }
 
@@ -20015,7 +20016,7 @@ GET /api/{api_version}/items?status=active            ✓ Filtering
 | **Trailing newline** | Every JSON response ends with exactly one `\n` |
 | **No bare arrays at root** | Never emit a top-level JSON array — always wrap: `{ "data": [...] }`. Bare arrays cannot grow new sibling fields (pagination, metadata) without a breaking change, and some older clients reject them as JSON. |
 | **Success shape** | `{ "ok": true, "data": { ... } }` — `ok` is the discriminator; `data` carries the payload (object or array); list responses add a sibling `pagination` object (see "Standard Response Formats"). Exception: health endpoints return the bare health object (see PART 12). |
-| **Error shape** | `{ "ok": false, "error": "CODE", "message": "...", "details": {} }` — see PART 13 |
+| **Error shape** | `{ "ok": false, "error": "CODE", "message": "..." }` with optional `details` only when structured context exists; omit it when unnecessary — see PART 13 |
 
 ```go
 // ALL JSON responses MUST be indented and end with newline
