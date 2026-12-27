@@ -14,7 +14,8 @@ CLI, TUI, and optional GUI surfaces alongside the web frontend and JSON API.
 
 - OpenAI-compatible and Anthropic-compatible provider connections.
 - Automatic GUI/TUI selection and a non-interactive `ask` command.
-- A server with server-rendered pages, API discovery, and health endpoints.
+- A server with server-rendered pages, API discovery, health endpoints, and a
+  generated OpenAPI document at `/api/v1/server/swagger`.
 - Configuration separated between user CLI preferences and server settings.
 
 ## Installation

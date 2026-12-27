@@ -20,7 +20,10 @@ versioned API root is `/api/v1`.
 
 ## Protocol status
 
-The server currently includes an MCP help page at `/server/help/mcp`, but it
-does not expose an MCP transport endpoint. OpenAPI and GraphQL transports are
-also not mounted. No federation, inbound webhooks, or external identity
-provider is enabled by this project.
+The server includes an MCP help page at `/server/help/mcp`, a Swagger reference
+page at `/server/docs/swagger`, and a GraphQL information page at
+`/server/docs/graphql`. The OpenAPI document is served at
+`/api/v1/server/swagger`, with `/api/swagger` as its direct alias. The
+interactive Swagger UI assets, GraphQL transport, and MCP transport are not
+available yet. No federation, inbound webhooks, or external identity provider
+is enabled by this project.

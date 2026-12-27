@@ -6,8 +6,10 @@ settings are stored in `server.yml`, ordered drop-ins, and `secrets.yml`.
 
 ## Configuration files
 
-The top-level `mode` setting may be `server`, `gui`, `tui`, or `cli`; an unset
-value leaves the runtime mode on automatic detection.
+The application posture is `server.mode` (`production`, `development`, or
+`debug`). `MODE` overrides that value at every start. The top-level `mode` key
+does not select a runtime persona; the server persona is selected by an
+explicit `--server` argument, service-manager launch, or headless detection.
 
 The server exposes `/server/healthz` and `/api/v1/server/healthz`. The root
 `/healthz` alias is disabled by default; set `healthz.root.enabled: true` in
@@ -133,11 +135,11 @@ the effective configuration layer:
 | `CASAI_OUTPUT_EMOJI` | `output.emoji` |
 
 Empty environment values are omitted. Invalid `MODE` values produce one warning
-and do not override the lower layer. `MODE=server` is a runtime selection
-input and is not stored as `server.mode`. The top-level `mode` setting accepts
-`server`, `gui`, `tui`, or `cli`; the effective config file setting takes
-precedence over `MODE`. `server.mode` is a separate
-production/development/debug setting.
+and do not override the lower layer. `MODE` maps to `server.mode` and accepts
+`production` (`prod`), `development` (`dev`, `devel`), or `debug`. Server
+persona selection comes from `--server {user|system|agent}`, a service manager,
+or headless detection; it is not selected through `MODE` or a `server.yml`
+setting. Native GUI/TUI preference comes from `display.mode` in `cli.yml`.
 
 `CONFIG_DIR` and `DATABASE_DIR` are not entries in the merged configuration
 map: they locate files or data directly. The foreground server accepts

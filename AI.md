@@ -304,6 +304,8 @@ permission rules, business invariants. The HOW lives in AI.md PARTS 0-30; PART 3
 
 Every rule in this document is mandatory unless `SPEC.md` explicitly overrides it for `{project_name}` (`IDEA.md` never overrides a rule; it states the WHAT). "Guideline," "suggestion," and "best practice" language elsewhere in this file does not weaken a rule marked CRITICAL — those are hard requirements.
 
+**If a requirement is clear but seems suboptimal, follow it and flag the concern for review. If it remains ambiguous or contradictory after reading its owning PART and applicable IDEA.md/SPEC.md sections, follow "If the Spec Seems Wrong": stop the affected work, tell the user what conflicts and ask how to proceed. Never invent an interpretation or silently deviate.**
+
 ### CRITICAL: Align the Form, Keep the Function
 
 **Bringing a project in line with this spec changes HOW a feature is built, never WHAT it does.**
@@ -374,10 +376,10 @@ All paths in this document are relative to `{project_dir}` (the git repository r
 
 This specification defines **one Go application** with a single set of shared core business logic and multiple presentation/operation layers:
 
-- A native **GUI/TUI/CLI** application surface (per PART 2's Application Model and PART 4's Runtime Mode Selection), and
-- A **full server** — frontend (web UI) and backend (JSON API) together, never referred to as an "API server" or "API-only service" — that this same binary can run.
+- Native **CLI/TUI** surfaces in the default static binary and a separate optional **GUI** artifact when IDEA.md declares GUI (per PART 2's Application Model and PART 4's Runtime Mode Selection), and
+- A **full server** — frontend (web UI) and backend (JSON API) together, never referred to as an "API server" or "API-only service" — that both artifacts can run.
 
-Single-process, single binary. Where APPLICATION-style specifications state the app "does not host any [remote services]," that statement does NOT apply to HYBRID projects: a HYBRID binary explicitly DOES host a full server (see PART 2). What still holds unmodified: there is exactly one binary, one build, one release artifact per platform — never a split "client binary" + "server binary" pair unless `IDEA.md` explicitly says otherwise.
+One product uses one shared core and runs as one process. The default static binary contains the CLI/TUI surfaces declared in IDEA.md and the full server. When IDEA.md declares a GUI, the optional GUI artifact is a separate build of the same product and also contains the full server; it is not a split client/server product. Both artifacts use the same CI pipeline.
 
 ### CRITICAL: No Host Toolchain or Binary Execution
 
@@ -400,7 +402,7 @@ If this project's GUI surface is in scope, it MUST support **both** X11 and Wayl
 
 ### CRITICAL: Single Static Binary
 
-One statically linked binary embeds both the native app surface (CLI and TUI; the GUI is the exception below) and the full server. Cross-compiled for:
+One required statically linked default binary per supported target embeds the declared CLI/TUI surfaces and the full server. When IDEA.md declares a GUI, the separate GUI artifact in PART 8 is an additional build of the same product and also contains the full server. Cross-compiled for:
 
 | GOOS | GOARCH | Linkage |
 |---|---|---|
@@ -419,7 +421,7 @@ The one exception is the optional `gui` build (PART 8 "GUI build separation"): a
 
 ### CRITICAL: Self-Contained Assets (with a Scoped Runtime-Data Exception)
 
-Core application assets — UI templates, static web assets, fonts, icons, themes, JSON schemas, i18n locale files, default config — are embedded via `//go:embed` at build time. A new install on an air-gapped machine MUST work end-to-end (native UI AND server mode) with only the binary present: no CDN or network fetch is required to render a page, start the server, or use the CLI/TUI/GUI.
+Core application assets — UI templates, static web assets, fonts, icons, themes, JSON schemas, i18n locale files, default config — are embedded via `//go:embed` at build time. A new install on an air-gapped machine MUST work end-to-end (native UI AND server mode) with the default static binary present, plus the separate GUI artifact when IDEA.md declares GUI: no CDN or network fetch is required to render a page, start the server, or use the CLI/TUI/GUI.
 
 **Scoped exception — operational security/threat-intelligence data:** GeoIP databases, IP/domain blocklists, CVE feeds, and vulnerability-scanner databases (e.g., Trivy DB) are explicitly NOT embedded and NOT required for first-run functionality. They are externally sourced, frequently changing datasets downloaded on first run and kept current by the built-in scheduler (see PART 17 and PART 18). This is not a violation of the self-contained-assets rule: GeoIP remains always active, but country lookup is unavailable until its dataset is fetched; other threat-intelligence checks report unavailable or degraded until their data is available. The air-gapped guarantee applies to *core product function*, not to live threat intelligence. Document any such exception in `IDEA.md` under a "Runtime Data Sources" note.
 
@@ -1387,14 +1389,14 @@ For linked or copied code dependencies, follow "Licensing Policy"; AGPL integrat
 
 # PART 2: APPLICATION & SERVER MODEL
 
-This is the most important reconciliation in the HYBRID specification: the project is not "an app that happens to also serve HTTP," and it is not "a server that happens to also have a CLI." It is one Go binary, one set of shared core logic, with two coexisting operational personas.
+This is the most important reconciliation in the HYBRID specification: the project is not "an app that happens to also serve HTTP," and it is not "a server that happens to also have a CLI." It is one Go product with one set of shared core logic and two coexisting operational personas. The default static binary contains CLI/TUI plus the server; a declared GUI is a separate artifact of the same product.
 
 ## Product Model
 
-`{project_name}` ships as a single statically linked Go binary that is simultaneously:
+`{project_name}` ships with a default statically linked Go binary that contains the declared CLI/TUI surfaces and can run the full server. When IDEA.md declares a GUI, a separate GUI artifact built from the same code can run the same full server:
 
-1. **A native application** — GUI, TUI, and/or CLI presentation layers over the project's core logic, exactly as described by the application model (this section) and selected at runtime per PART 4's Runtime Mode Selection rules; and
-2. **A full server** — frontend (web UI) and backend (JSON API under `/api/{api_version}/...`) together, sharing the same config, auth, database, and business logic as the native application. Never call this persona "an API server" or "an API" in isolation — it is "the server," and it always includes both the web frontend and the API backend (PART 0 § Full Web Application Architecture).
+1. **A native application** — the declared CLI/TUI presentation layers in the default static binary, plus the GUI in the separate optional GUI artifact when IDEA.md declares it; all use the project's shared core logic and PART 4's Runtime Mode Selection rules; and
+2. **A full server** — frontend (web UI) and backend (JSON API under `/api/{api_version}/...`) together, sharing the same config, auth, database, and business logic as the native application. Both artifacts can run this server. Never call this persona "an API server" or "an API" in isolation — it is "the server," and it always includes both the web frontend and the API backend (PART 0 § Full Web Application Architecture).
 
 Both personas may make outbound network calls to remote services they consume (as an application would); the server persona additionally *hosts* — it accepts inbound connections and serves both browsers and API clients.
 
@@ -1406,7 +1408,7 @@ Both personas may make outbound network calls to remote services they consume (a
 
 ## How the Two Personas Coexist
 
-They are the same binary and the same compiled `internal`/`src` package tree — not a client binary and a server binary shipped separately. Runtime mode selection (fully specified in PART 4) decides, per-invocation, which persona is active:
+They use the same compiled `internal`/`src` package tree — not separate client and server products. The default static artifact contains CLI/TUI plus the full server; the optional GUI artifact contains the GUI plus that same server. Runtime mode selection (fully specified in PART 4) decides, per-invocation, which persona is active:
 
 - **Interactive start** (a terminal or desktop session is attached) → the binary behaves as the native application: it auto-detects GUI vs. TUI vs. CLI per PART 4's detection rules. A long-running instance also holds `{internal_name}_server.sock` when no instance does, and the holder runs the web UI while `web.enabled` is truthy.
 - **Headless start** (a service manager, or no TTY, no display and no command) → the binary presents no GUI/TUI/CLI session: it holds `{internal_name}_server.sock`, runs the web UI while `web.enabled` is truthy, and shows the status banner/log stream of a long-running service (see Binary-Specific Behavior below). There is no `serve` command; `--server {user|system|agent}` chooses the server (PART 4 → "`--server {user|system|agent}`").
@@ -1788,7 +1790,7 @@ PROJECT_ORG=$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+
 └── site.txt                # Official site URL (optional)
 ```
 
-**One binary, one `src/` tree:** the GUI/TUI/CLI entrypoints under `src/ui/` and the server package under `src/server/` are compiled into the SAME static binary — they are not separate build targets. `src/app/` holds logic shared by both capability sets (see PART 2 for the application/server model).
+**One shared `src/` tree:** the declared CLI/TUI entrypoints under `src/ui/` and the server package under `src/server/` are compiled into the default static binary. When IDEA.md declares GUI, the separate GUI artifact uses the same tree and shared `src/app/` logic; neither artifact is a separate client/server product (see PART 2).
 
 **`assets/` (repo, build-time only):** holds source files — fonts, icons, default themes, schemas, locales, default config — embedded into the binary at compile time via `//go:embed`. This directory is **never** shipped or installed alongside the binary on a user's machine. Do not confuse it with `src/server/static/` (also embedded, but served over HTTP by the web frontend) or the runtime `{data_dir}`/`{config_dir}` (written at runtime, never committed).
 
@@ -2663,10 +2665,11 @@ Before proceeding, confirm you understand:
 **Override priority is:**
 A service manager always runs headless ("Headless"); nothing overrides that. Otherwise:
 
-1. `display.mode` in `cli.yml` (`auto`, `gui` or `tui`; the global file, then the user's; "CLI Display Mode Hierarchy")
-2. automatic detection using the priority above
+1. An explicit `--server {user|system|agent}` selects the server persona
+2. `display.mode` in `cli.yml` (`auto`, `gui` or `tui`; the global file, then the user's; "CLI Display Mode Hierarchy")
+3. automatic detection using the priority above
 
-There is no UI flag, subcommand or environment variable ("Automatic Mode Detection"), and `server.yml` has no UI setting. A command, piped output or a machine-readable flag gives CLI by detection.
+There are no GUI/TUI-specific flags, subcommands or environment variables; `--server` is the explicit server-persona selector. `--mode`, `MODE` and `server.mode` select only `production`, `development` or `debug`, never a UI or server persona. A command, piped output or a machine-readable flag gives CLI by detection when server selection does not apply.
 
 ## Smart Detect Rules
 
@@ -2732,6 +2735,8 @@ CLI is the **required** fallback and the default for non-interactive work.
 
 ## Reference Detection Logic
 
+Server-persona selection has three inputs: an explicit `--server {user|system|agent}` CLI flag, launch by a detected service manager, or headless detection (no TTY, no display and no command). There is no server-persona environment variable or config key. The separate application mode uses `--mode` / `MODE` or `server.mode` and only selects `production`, `development` or `debug`; it never selects the server persona.
+
 ```go
 type UIMode int
 
@@ -2742,10 +2747,9 @@ const (
     UIModeServer
 )
 
-func DetectUIMode(env Env, caps Capabilities) UIMode {
-    // Server mode requires an explicit trigger — never inferred from
-    // environment heuristics alone (see "Server" under Smart Detect Rules).
-    if env.ExplicitServerMode() || caps.LaunchedByServiceManager {
+func DetectUIMode(explicitServerFlag bool, env Env, caps Capabilities) UIMode {
+    // The flag value comes only from a parsed --server CLI option.
+    if explicitServerFlag || caps.LaunchedByServiceManager {
         return UIModeServer
     }
 
@@ -2970,6 +2974,8 @@ ON --service --disable:
 ```
 
 ## Service Help Output
+
+The output blocks in this section are the English default-locale renderings. At runtime, every human-readable heading, description, status label and explanatory phrase in service, maintenance, shell and update help is resolved through the `cli.*` translation keys in PART 31. Command syntax, flags, subcommands, paths, configuration keys and exit codes stay literal.
 
 ```bash
 $ {project_name} --service --help
@@ -3608,7 +3614,38 @@ Two kinds of socket, with two jobs:
 | Access | Accepts its owner only, checked by peer credential. Root and the service are refused like anyone else |
 | Methods | `instance.attach`, `instance.input`, `instance.resize`, `instance.detach`, `instance.close`, plus the project's own, each under its own prefix; output arrives as `instance.output` notifications |
 
-Every socket speaks JSON-RPC 2.0, one message per line (UTF-8, newline-delimited; at most 1 MiB a message on `{name}.sock`). It is not HTTP and is separate from the web API.
+Every socket speaks JSON-RPC 2.0 protocol version `1`, one object per line (UTF-8, newline-delimited; at most 1 MiB per message on `{name}.sock`). Batch arrays are rejected. Request IDs are non-empty strings, `params` is always an object, and every method validates a closed field list. This is not HTTP and is separate from the web API.
+
+#### Instance Socket Protocol, Version 1
+
+The local socket and the Agent Channel use the same versioned method schemas. A TUI/CLI surface and its relay use the local socket; an agent forwards the same messages as WebSocket text frames. The browser's server API remains HTTP and never speaks this socket protocol directly.
+
+| Method | Parameters | Result or notification | Lifecycle |
+|---|---|---|---|
+| `instance.attach` | `{ "name": string, "rows": integer, "cols": integer }`; dimensions are `1`–`1000` | `{ "stream_id": string, "rows": integer, "cols": integer }` | Creates an attachment to a live instance. Each attachment has its own stream ID; output is sent to every attached stream, and input from attached streams is processed in receive order |
+| `instance.input` | `{ "name": string, "stream_id": string, "data": string }`; `data` is standard base64 for up to 48 KiB of raw terminal bytes | `{ "accepted_bytes": integer }` | Writes decoded bytes to the instance PTY; empty data is a no-op |
+| `instance.resize` | `{ "name": string, "stream_id": string, "rows": integer, "cols": integer }`; dimensions are `1`–`1000` | `{ "rows": integer, "cols": integer }` | Resizes the instance PTY and reports its effective size |
+| `instance.detach` | `{ "name": string, "stream_id": string }` | `{ "detached": true }` | Ends only that attachment; the instance keeps running. A dropped local or WebSocket connection detaches its streams |
+| `instance.close` | `{ "name": string }` | `{ "closed": true }` | Ends the instance and all its streams; the socket registration is removed after the instance exits |
+| `instance.output` | Notification params: `{ "name": string, "stream_id": string, "sequence": integer, "data": string, "eof": boolean }` | Notification, no JSON-RPC response | `data` is standard base64 raw PTY output of at most 48 KiB decoded per notification, `sequence` starts at 1 and increases by one per stream, and the final notification has `eof: true` and empty `data`; it includes `exit_code` when the process exited |
+
+An unknown instance returns JSON-RPC error `-32001`; an unknown or detached stream returns `-32002`; invalid params use `-32602`. Standard JSON-RPC errors retain their standard codes. The 48 KiB decoded input limit keeps the base64 JSON message below the 1 MiB frame limit.
+
+**TUI/CLI example:** attach to `Build` at 80 columns by 24 rows, send the terminal bytes `hello\r\n`, receive output, then detach without stopping the process:
+
+```json
+{"jsonrpc":"2.0","id":"1","method":"instance.attach","params":{"name":"Build","rows":24,"cols":80}}
+{"jsonrpc":"2.0","id":"1","result":{"stream_id":"stream-01","rows":24,"cols":80}}
+{"jsonrpc":"2.0","id":"2","method":"instance.input","params":{"name":"Build","stream_id":"stream-01","data":"aGVsbG8NCg=="}}
+{"jsonrpc":"2.0","id":"2","result":{"accepted_bytes":7}}
+{"jsonrpc":"2.0","method":"instance.output","params":{"name":"Build","stream_id":"stream-01","sequence":1,"data":"SGVsbG8NCg==","eof":false}}
+{"jsonrpc":"2.0","id":"3","method":"instance.resize","params":{"name":"Build","stream_id":"stream-01","rows":40,"cols":120}}
+{"jsonrpc":"2.0","id":"3","result":{"rows":40,"cols":120}}
+{"jsonrpc":"2.0","id":"4","method":"instance.detach","params":{"name":"Build","stream_id":"stream-01"}}
+{"jsonrpc":"2.0","id":"4","result":{"detached":true}}
+```
+
+**GUI example:** GUI actions that are not terminal bytes use the project's IDEA-defined, namespaced JSON-RPC methods on the same socket; `instance.input` is reserved for PTY bytes. A web-only API call remains an HTTP request to `/api/{api_version}/...`.
 
 ### Web UI and the Per-User Relay
 
@@ -3660,10 +3697,22 @@ The channel carries the JSON-RPC messages of the local sockets, one per WebSocke
 | Step | Message |
 |---|---|
 | Open | `GET /api/{api_version}/agents/channel` with the agent token; the central server asks its broker to resolve it |
-| Hello | The agent sends `agent.hello` with `protocol`, `name`, `version` and `os`; an unsupported `protocol` closes the channel with its number named |
-| Inventory | `socket.list`, then a `socket.changed` notification on every change |
-| Work | The central server sends `instance.*` and project methods with the socket `name`; `instance.attach` answers a `stream` id that `instance.input` and `instance.output` carry |
+| Hello | The agent sends JSON-RPC `agent.hello` with `{ "protocol": 1, "name": string, "version": string, "os": string }`; the server answers `{ "accepted": true, "protocol": 1 }`. An unsupported protocol closes the channel and names the received version |
+| Inventory | `socket.list` returns `{ "sockets": [{ "name", "surface", "pid", "title", "version", "protocol", "boot_id", "started_at", "state" }] }`; fields and state values match the socket registry record, scoped to the token's user. Each change sends `socket.changed` with the same complete snapshot in its `params.sockets` field |
+| Work | The central server sends the version 1 `instance.*` and IDEA-defined project methods with `name` in `params`; attach, input, resize, detach, close and output use the schemas in "Instance Socket Protocol, Version 1" |
 | Keepalive | A ping every 30 seconds; the agent reconnects forever (1 s, doubling to 30 s) |
+
+**Agent Channel example:** the agent identifies protocol 1, the central server asks for the socket inventory, and then attaches to a terminal. The `id` on each response matches its request; output is a notification with no `id`.
+
+```json
+{"jsonrpc":"2.0","id":"hello-1","method":"agent.hello","params":{"protocol":1,"name":"build-node","version":"1.2.3","os":"linux/amd64"}}
+{"jsonrpc":"2.0","id":"hello-1","result":{"accepted":true,"protocol":1}}
+{"jsonrpc":"2.0","id":"list-1","method":"socket.list","params":{}}
+{"jsonrpc":"2.0","id":"list-1","result":{"sockets":[{"name":"Build","surface":"tui","pid":412,"title":"Build","version":"1.2.3","protocol":1,"boot_id":"boot-7","started_at":"2026-12-27T14:00:00Z","state":"live"}]}}
+{"jsonrpc":"2.0","id":"attach-1","method":"instance.attach","params":{"name":"Build","rows":24,"cols":80}}
+{"jsonrpc":"2.0","id":"attach-1","result":{"stream_id":"stream-01","rows":24,"cols":80}}
+{"jsonrpc":"2.0","method":"instance.output","params":{"name":"Build","stream_id":"stream-01","sequence":1,"data":"SGVsbG8NCg==","eof":false}}
+```
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
@@ -6619,7 +6668,7 @@ Bare `go …` invocations on the host are forbidden by PART 0 → "No Host Toolc
 - **Pure Go by default** — `CGO_ENABLED=0` always; every dependency is pure Go unless a specific exception is documented in `IDEA.md` (PART 0 → "Go-Only Application")
 - Release builds use `go build` with `-ldflags="-s -w"` to strip symbols, reducing binary size
 - Use `-ldflags="-X main.Version=…"` (and similar `-X` flags) to inject version, commit ID, build date, and official site at compile time — see PART 7 for the full metadata contract
-- The final artifact MUST be a single statically linked binary per target (PART 0 → "Single Static Binary"); the same binary embeds TUI, CLI and the server — there is no separate "server build"; the GUI is compiled only into the optional `gui` build
+- The default artifact MUST be a single statically linked binary per target (PART 0 → "Single Static Binary"); it embeds the declared TUI/CLI surfaces and the server — there is no separate "server build". When IDEA.md declares a GUI, it is compiled into the optional `gui` artifact.
 - Set `GOOS`, `GOARCH`, and `CGO_ENABLED=0` as environment variables when cross-compiling inside the Docker image
 - All runtime assets (fonts, icons, default themes, schemas, locales, default config, embedded web frontend) are embedded at compile time via `//go:embed`; the repo's `assets/` (and web frontend source) directory is build-time input only (PART 0 → "Self-Contained Assets")
 - A static-binary self-check runs as part of CI (`ldd` on Linux artifacts must show "not a dynamic executable" or only kernel-vDSO; `otool -L` on macOS must show only Apple-provided frameworks; `dumpbin /dependents` on Windows must show no unexpected DLLs)
@@ -7126,7 +7175,7 @@ make release
 - Include two aggregate checksum manifests covering every release asset except the two manifests themselves — `sha256.txt` (SHA-256) and `sha512.txt` (SHA-512), standard `{hash}  {filename}` format — uploaded as release assets, never per-artifact sidecar files; computed LAST, after `version.txt`/source archive/SBOM are added to the binaries directory, over the same pre-captured file list for both manifests
 - Include release notes that describe actual changes
 - Include an SBOM (always — generated via `cyclonedx-gomod`; see PART 24 for the invocation). Include provenance/attestation via `actions/attest-build-provenance` when the release platform supports it; always set `provenance: false` on `docker/build-push-action` steps
-- If GUI packaging exists (MSI, DMG, AppImage, deb, rpm, etc.), the package wraps the same single static binary plus desktop integration metadata; package metadata lives in `packaging/`
+- If GUI packaging exists (MSI, DMG, AppImage, deb, rpm, etc.), the package wraps the separate GUI artifact; without GUI, packages wrap the default static binary. Desktop integration metadata lives in `packaging/`
 
 ### Server Binaries (Always)
 
@@ -11642,7 +11691,7 @@ func RequestIDMiddleware(next http.Handler) http.Handler {
 
 ## CLI, TUI and GUI
 
-**CLI, TUI and GUI are the one `{project_name}` binary. There is no separate client binary, no `src/client/`, and no connection to a server URL.** They always run as the invoking user and reach other instances only over the local sockets (PART 4 → "Instance Registry & Sockets"): no HTTP, no token, no web API. The web UI is their extension in a browser.
+**CLI/TUI run in the default static `{project_name}` binary; GUI runs in the separate optional GUI artifact when IDEA.md declares it.** There is no separate client/server product, no `src/client/`, and no connection to a server URL. They always run as the invoking user and reach other instances only over the local sockets (PART 4 → "Instance Registry & Sockets"): no HTTP, no token, no web API. The web UI is their extension in a browser.
 
 | Surface | Starts when |
 |---|---|
@@ -12794,6 +12843,7 @@ When launched with no arguments in an interactive terminal:
 | `tui.unicode` | `true` | - | - | `false` draws ASCII only |
 | `tui.theme` | `dark` | - | - | `dark`, `light` or `system`; `system` follows the terminal's background by the `COLORFGBG` rule ("System Theme Detection") and an invalid value uses `dark`; the one theme key, there is no `theme.mode` |
 | `display.mode` | `auto` | - | - | `auto`, `gui` or `tui`; config only, no flag ("CLI Display Mode Hierarchy") |
+| `multiplexer.restore_sessions` | `always` | - | - | Include only when IDEA.md declares persisted terminal or multiplexer session restore; `always` restores, `ask` prompts once, and `none` or a falsey value disables it |
 | `log.level` | `warn` | - | - | `debug`, `info`, `warn` or `error` |
 | `log.file` | `""` | - | - | Log file; empty is `{cli_log_dir}/cli.log` |
 | `log.rotate` | `weekly,50MB` | - | - | Rotation policy, the server's default for every non-access log |
@@ -12851,6 +12901,11 @@ tui:
 display:
   # auto, gui, tui
   mode: auto
+
+# Only when IDEA.md declares persisted terminal or multiplexer session restore
+multiplexer:
+  # always, ask, none (or a falsey value to disable)
+  restore_sessions: always
 
 # Logging
 log:
@@ -22740,7 +22795,7 @@ Startup (for configured FQDN)
 
 ## Single-Binary Embedding
 
-**This is not an optional add-on frontend bolted onto an API — the frontend below IS part of the single static server binary.** There is no separate deploy step, no separate web server, no separate build artifact to ship: every template, stylesheet, script, image, font, and manifest file described in this PART is embedded into the same binary as the server (via `go:embed`, see "Embedding Templates" below) and served by the same process that answers `/api/*`. One binary, one process, one deployment — frontend and server are inseparable at build and runtime.
+**This is not an optional add-on frontend bolted onto an API — the frontend below is embedded into the default static server binary and the separate GUI artifact when IDEA.md declares GUI.** There is no separate frontend deployment or web server: every template, stylesheet, script, image, font, and manifest file described in this PART is embedded into the same binary as the server (via `go:embed`, see "Embedding Templates" below) and served by the same process that answers `/api/*`. One binary, one process, one deployment — frontend and server are inseparable at build and runtime.
 
 ## Optional-Feature Gating
 
@@ -23113,7 +23168,7 @@ fi
 |------|--------|
 | **Written literally** | A media query cannot read a custom property, so the four widths are written literally, always as `min-width` in `px`, in this order inside a file (`sm` before `md` before `lg` before `xl`). The name appears in a comment on the line above each query (`/* md */`), never on the same line, and in the tests |
 | **Container queries first for components** | A component adapts to the width of its container, not of the viewport: the card or section that holds it declares `container-type: inline-size` and the component answers with `@container`. Named container widths: `cq-sm` 20 rem, `cq-md` 30 rem, `cq-lg` 40 rem, `cq-xl` 60 rem. A tile grid in a narrow card and in a wide card therefore both look right without a page rule |
-| **Page layout uses viewport queries** | Only page-level layout (the header drawer, the number of columns of the page grid, the container width) answers to `sm`, `md`, `lg` and `xl`; everything inside a card answers to its container |
+| **Page layout uses viewport queries** | Page-level layout (the header drawer, page-grid columns and container width) answers to `sm`, `md`, `lg` and `xl`; components inside a card answer to their container. The one viewport-size exception is the `-sm` interactive-control rule in "Size Scale": it stays at the 44 px `md` touch target below `md` and uses `--size-sm` from `md` up |
 | **Tested at the edges** | The layout tests run at 320 px and at both sides of every name (639 and 640, 767 and 768, 1023 and 1024, 1279 and 1280) plus 1920 px, in both themes |
 
 ### Size Scale (sm, md, lg, xl)
@@ -24005,6 +24060,7 @@ The `.btn-sm`, `.btn-lg`, `.btn-xl` sizes, the busy state and the print and forc
 | `<dialog>` open, backdrop click, confirm | "Modals" |
 | Service worker registration and the update banner | "Update and Restart Behavior (Frontend)" |
 | Install prompt and offline indicator | Progressive enhancement |
+| Client watchdog | Boot timer, one service-worker/cache recovery attempt and the translated recovery panel ("Client watchdog") |
 | Navigation overflow (`.nav-collapsed`) | The drawer itself is CSS |
 | Consent banner enhancement | Optional: submits the banner and preferences forms in the background (the same POST, CSRF field included) and opens the preferences `<dialog>`; every form works without it, and the server alone sets `cookie_consent` ("Cookie Consent") |
 | Theme switch without a reload | An optional enhancement of the theme form: it sends the SAME form POST in the background and sets the class from the server's answer ("Theme Toggle"); the no-JS path is the form itself |
@@ -28924,7 +28980,7 @@ the hex values from `ThemePaletteDark`/`ThemePaletteLight`.
 | **Windows** | Registry `AppsUseLightTheme` | 0 = dark, 1 = light |
 | **Terminal** | Parse the final semicolon-delimited decimal `COLORFGBG` field as the background index: `0`–`6` means dark, `7`–`15` means light; missing, malformed, or out-of-range values fall back to dark | Terminal-specific |
 
-**See PART 2 for the native GUI/TUI/CLI surfaces of this same binary.**
+**See PART 2 for the native GUI/TUI/CLI surfaces of this same product:** CLI/TUI in the default static binary and GUI in the separate artifact when IDEA.md declares it.
 
 For terminal theme selection, an explicit `tui.theme: dark` or `light` wins. `tui.theme: system` uses the `COLORFGBG` rule above; invalid or missing values use dark. The CLI accepts `dark`, `light`, or `system` for `tui.theme`; there is no separate `theme.mode` key.
 
@@ -38558,19 +38614,20 @@ Before running any `rm -rf`:
 
 # PART 24: CI/CD, RELEASES & AUTOMATION
 
-> Merged from APPLICATION.md PART 10 (CI/CD rules, workflow permissions, action pinning, minimum workflows, post-push verification, suggested Docker-wrapped CI steps, release integrity) and SERVER.md (full per-provider workflow YAML: GitHub Actions, Gitea/Forgejo Actions, GitLab CI). Since this is one binary that is both the native application and the server, the merged pipeline builds and publishes BOTH the native-app artifacts (per-platform binaries, per APPLICATION.md) and the server-mode artifacts (server binary, CLI client, Docker image, per SERVER.md) from the SAME workflow run — there is no separate server-only CI pipeline versus application-only CI; every job below produces the one artifact set for the one binary.
+> Merged from APPLICATION.md PART 10 (CI/CD rules, workflow permissions, action pinning, minimum workflows, post-push verification, suggested Docker-wrapped CI steps, release integrity) and SERVER.md (full per-provider workflow YAML: GitHub Actions, Gitea/Forgejo Actions, GitLab CI). The merged pipeline builds the default static application/server binaries, optional GUI binaries when IDEA.md declares GUI, and the server-mode Docker image from the default binary in the SAME workflow run — there is no separate server-only CI pipeline versus application-only CI.
 
 ## Single Pipeline, Dual Artifact Class
 
-This binary is one deliverable with two consumption modes (PART 2 → "Application & Server Model"): a native per-platform application artifact (GUI/TUI/CLI) and a server artifact that runs the same binary in server mode. Both classes are produced, tested, and released from the **same** CI pipeline — there is no separate "server CI" and "app CI". Concretely:
+This product has a default static application/server binary and, when IDEA.md declares a GUI, a separate GUI artifact; both use the same core and the same server persona (PART 2 → "Application & Server Model"). The server-mode Docker image is built from the default static artifact. All artifacts are produced, tested, and released from the **same** CI pipeline — there is no separate "server CI" and "app CI". Concretely:
 
 | Artifact class | Produced by | Where |
 |---|---|---|
-| Native per-platform binaries (8-target matrix: linux/darwin/windows/freebsd × amd64/arm64) | `go build` with `CGO_ENABLED=0` + `GOOS`/`GOARCH` (see "Suggested CI Steps" below) | `release.yml` / `beta.yml` / `devel.yml` build job |
+| Default static binaries (8-target matrix: linux/darwin/windows/freebsd × amd64/arm64) | `go build` with `CGO_ENABLED=0` + `GOOS`/`GOARCH` (see "Suggested CI Steps" below) | `release.yml` / `beta.yml` / `devel.yml` build job |
+| Optional GUI binaries (when IDEA.md declares GUI; Linux, macOS and Windows) | `go build -tags gui` with `CGO_ENABLED=0`; dynamically linked to the platform graphics loader | The same release build job |
 | Server-mode Docker image | `docker buildx build` against `docker/Dockerfile` | `docker.yml` |
 | Database migration check | Run migrations against a throwaway DB container before the image is tagged/pushed; fail the job on migration error (PART 10 → "Database") | `docker.yml` or a dedicated `migrate-check` job gating `build-standard` |
 
-The release job MUST NOT publish the Docker image (server-mode artifact) unless the corresponding platform binaries (native-app artifacts) from the same commit/tag have already passed `test` and `build`. A commit that breaks server-mode startup or migrations is exactly as release-blocking as one that breaks the CLI/GUI build — never gate one artifact class and skip the other.
+The release job MUST NOT publish the Docker image (server-mode artifact) unless the default static binaries from the same commit/tag have passed `test` and `build`; when IDEA.md declares GUI, the GUI artifacts must pass those same gates. A commit that breaks server-mode startup or migrations is exactly as release-blocking as one that breaks the CLI/TUI or declared GUI build.
 
 ## CI/CD Rules
 
@@ -43174,10 +43231,10 @@ Before proceeding, confirm you understand:
 - Features
 - Installation
 - Usage
-- GUI/TUI/CLI mode behavior (GUI section MUST cover both X11 and Wayland)
+- Mode behavior for the surfaces declared in IDEA.md; include a GUI section only when GUI is declared, and that section MUST cover both X11 and Wayland
 - Configuration
 - Development (MUST document the Docker-based workflow — no host `go` invocations)
-- Testing (MUST show Docker-wrapped commands; GUI tests show X11 and Wayland forwarding)
+- Testing (MUST show Docker-wrapped commands; GUI tests show X11 and Wayland forwarding when GUI is declared)
 - License
 
 ### Badges
@@ -47879,7 +47936,7 @@ SSL `GET` and `PATCH` use the schema above (writable `enabled`, `letsencrypt.*` 
 
 - [ ] `ci.yml` and `release.yml` use `container: image: casjaysdev/go:latest` — no `ensure-build-image` pre-flight, no `build-toolchain.yml`
 - [ ] Core logic is shared across GUI/TUI/CLI/server surfaces
-- [ ] Runtime mode auto-detect follows GUI → TUI → CLI → server priority (per PART 3/PART 4)
+- [ ] Service-manager launch, explicit `--server`, and headless conditions select the server persona first; otherwise automatic app-surface detection follows GUI → TUI → CLI (PART 4)
 - [ ] GUI is not auto-selected in SSH/MOSH/remote-shell contexts
 - [ ] If GUI is in scope, both X11 and Wayland backends are supported and runtime-selected by the GUI toolkit
 - [ ] TUI is avoided for `TERM=dumb`, non-TTY, and plain-output contexts
@@ -47992,13 +48049,13 @@ All gates run inside the project Docker image — never on the host.
 A compliant Go hybrid application+server project following this specification:
 - is driven by `IDEA.md` project variables while `AI.md` stays read-only
 - preserves this specification's governance/documentation discipline
-- models a single-binary, fully self-contained Go application built around GUI / TUI / CLI surfaces, and/or a full server (web frontend + API), per what IDEA.md declares in scope
+- models a fully self-contained Go application with a default static CLI/TUI/server binary and a separate GUI artifact when IDEA.md declares GUI
 - ships exclusively Go source code (small Docker shell helpers excepted)
-- produces one statically linked binary per target with all assets — including the web frontend and the schema bootstrap — embedded
+- produces one default statically linked binary per target with all assets — including the web frontend and schema bootstrap — embedded, plus a separate GUI artifact when IDEA.md declares GUI
 - runs end-to-end from the binary alone on an air-gapped machine, including as a standalone server with its embedded database
 - supports both X11 and Wayland on Linux/BSD when GUI is in scope (via the chosen pure-Go GUI toolkit)
 - builds, tests, and runs only inside the project's Docker image — never on the host
-- auto-selects GUI, then TUI, then CLI, then server mode using environment-aware detection
+- selects server mode for a service-manager launch, explicit `--server`, or headless detection; otherwise auto-selects GUI, then TUI, then CLI
 - uses optional explicit privilege escalation only when requested
 - uses Go tooling (via `make` targets and Docker) consistently across development, testing, and CI/CD
 - maintains `CGO_ENABLED=0` across every build target without exception
