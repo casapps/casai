@@ -106,4 +106,4 @@ template routes.
     commands:
       - id: ask
         lang: bash
-        command: casai ask "Explain this repository"
+        command: casai ask "Write a concise greeting"
