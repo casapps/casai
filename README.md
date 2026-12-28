@@ -71,6 +71,12 @@ does not declare one. Server options include `--config`, `--data`, `--cache`,
 `/server/healthz` and `/api/v1/server/healthz`; `/healthz` is an optional direct
 alias controlled by `healthz.root.enabled`.
 
+Security-report keys use the offline maintenance commands. For example,
+`casai --maintenance pgp generate` creates the project keypair, and
+`casai --maintenance pgp rotate` rotates it while re-encrypting stored PGP
+reports. See the [CLI reference](docs/cli.md) for import, export, publish, and
+delete commands.
+
 ## Configuration
 
 Native preferences live in the user's `cli.yml`. Server settings use

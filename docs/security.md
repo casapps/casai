@@ -67,6 +67,21 @@ or owner token for MCP clients; the operator token grants operator access and
 should not be shared with an MCP client. The endpoint checks request origins
 against configured public origins.
 
+## Security-report PGP keys
+
+The project keypair encrypts security reports at rest. Its public key is
+served at `/.well-known/pgp-key.asc`; private key material stays under the
+server configuration directory and is encrypted with the installation secret.
+Use `casai --maintenance pgp generate`, `rotate`, `publish`, `export`,
+`import`, or `delete` to manage it. Rotation re-encrypts stored PGP reports
+and updates the key fingerprint in one database transaction. Startup recovery
+uses that fingerprint to finish or discard staged key files after a crash.
+
+Private-key export, import, and deletion require a fresh operator-token check
+or root authorization, typed confirmation, a reason, and persisted rate
+limiting. Deleting a key makes retained PGP-encrypted report bodies unreadable.
+See the [CLI reference](cli.md) for command syntax.
+
 ## Public routes
 
 Public routes include `/server/healthz`, the public information and security
