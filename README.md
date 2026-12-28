@@ -3,7 +3,9 @@
 [![CI](https://github.com/casapps/casai/actions/workflows/ci.yml/badge.svg)](https://github.com/casapps/casai/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/casapps/casai)](https://github.com/casapps/casai/releases)
 [![License](https://img.shields.io/badge/license-MIT%20source%20%7C%20GPL--3.0%20binaries-blue.svg)](LICENSE.md)
-[![Docs](https://img.shields.io/badge/docs-repository-blue)](https://github.com/casapps/casai/tree/main/docs)
+[![Docs](https://readthedocs.org/projects/casapps-casai/badge/?version=latest)](https://casapps-casai.readthedocs.io)
+
+## About
 
 casai is a general-purpose AI coding assistant for developers who want
 Claude Code-compatible workflows and the freedom to use local models,
@@ -16,6 +18,8 @@ CLI, TUI, and optional GUI surfaces alongside the web frontend and JSON API.
 - Automatic GUI/TUI selection and a non-interactive `ask` command.
 - A server with server-rendered pages, API discovery, health endpoints, and a
   generated OpenAPI document at `/api/v1/server/swagger`.
+- A bearer-protected MCP Streamable HTTP endpoint at `/api/v1/server/mcp`,
+  with `/api/mcp` and `/mcp` aliases.
 - Configuration separated between user CLI preferences and server settings.
 
 ## Installation
@@ -33,7 +37,7 @@ The repository also includes Docker image definitions and compose files under
 ```text
 casai [flags]
 casai ask <prompt>
-casai --server {user|system|agent} [server flags]
+casai --server {user|system} [server flags]
 ```
 
 Help and version are flags: `casai --help` and `casai --version`. Use
@@ -51,8 +55,14 @@ is never written to `cli.yml` or a project being worked on.
 When no command is supplied, casai selects GUI when a supported display is
 available, otherwise TUI when a suitable terminal is available, and server
 mode when neither interactive surface is available. `display.mode` in
-`cli.yml` can select `auto`, `gui`, or `tui`. GUI builds support X11 and
-Wayland.
+`cli.yml` can select `auto`, `gui`, or `tui`.
+
+### GUI
+
+The optional native GUI build supports X11 and Wayland on Linux. For an X11
+session, pass the X socket and `DISPLAY` into the container. For Wayland, pass
+the Wayland socket, `WAYLAND_DISPLAY`, and `XDG_RUNTIME_DIR`. The GUI can also
+run on macOS and Windows using their native display systems.
 
 Run the server with `casai --server user` or `casai --server system`. The
 `agent` scope requires an agent component declared in IDEA.md; this project
@@ -71,7 +81,9 @@ provider settings, and environment variables.
 ## Development
 
 Builds and Go toolchains run inside the `casjaysdev/go:latest` Docker image.
-Do not run Go commands on the host. Docker and Make are required:
+Do not run Go commands on the host. Docker and Make are required. The docs
+site is built with the dependencies in `docs/requirements.txt` by Read the
+Docs and the documentation workflow:
 
 ```bash
 make build
@@ -107,3 +119,5 @@ available.
 
 Source code is MIT licensed. Built binaries are GPL-3.0-or-later. See
 [LICENSE.md](LICENSE.md) for third-party attributions and license texts.
+
+Go module: `github.com/casapps/casai`. Maintained by the casapps project.

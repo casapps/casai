@@ -27,6 +27,7 @@ uses a configured OpenAI-compatible or Anthropic-compatible model and supports
 interactive sessions and one-shot prompts. It is not a hosted multi-tenant
 account service, organization manager, or clustered server. The operating
 system user and the server's operator are the security principals.
+The instance relay's default interactive instance runs the TUI.
 
 ### Roles & permissions
 
@@ -107,3 +108,9 @@ template routes.
       - id: ask
         lang: bash
         command: casai ask "Write a concise greeting"
+
+### JavaScript features
+
+| Feature | File | Page or component | User action | Why HTML and CSS cannot do it |
+|---|---|---|---|---|
+| Live instance switcher and terminal | `static/js/components/instance-switcher.js` | Authenticated instance switcher and attached terminal | Select, create, attach to, detach from, or close an instance; send terminal input and receive live output | The terminal must send input and render ordered server-pushed output while keeping the page usable without JavaScript |

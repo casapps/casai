@@ -18,7 +18,15 @@
 | --- | --- |
 | `casai ask <prompt>` | Send a one-shot prompt to the configured model. |
 | `casai completion <shell>` | Generate completions for bash, zsh, fish, or PowerShell. |
-| `casai --server {user\|system\|agent}` | Start the server persona. The `agent` scope is unavailable unless IDEA.md declares an agent component. |
+| `casai --server {user\|system}` | Start the server persona. |
+| `casai --server {user\|system} --service --install` | Install, enable, and start the service. |
+| `casai --server {user\|system} --service {start\|stop\|restart\|reload\|status}` | Manage or inspect the installed service. |
+| `casai --server {user\|system} --service --disable` | Stop and disable the service while keeping its data. |
+| `casai --server {user\|system} --service --uninstall` | Remove the service and its data after confirmation. |
+
+Run `casai --service --help` for service-manager availability and exit codes.
+System service operations require root or Administrator privileges. User
+service operations use the current account's service manager.
 
 The TUI or GUI starts automatically when no command is supplied and the
 corresponding terminal or display is available. In a headless context, the

@@ -3,6 +3,29 @@
 casai is a general-purpose AI coding assistant with native CLI, TUI, and
 optional GUI surfaces, plus a server that serves a web frontend and JSON API.
 
+## Quick start
+
+Configure `provider.model` in the user's `cli.yml`, then set
+`CASAI_PROVIDER_API_KEY` when the selected provider requires a key. Start an
+interactive session with `casai`, or send a one-shot prompt with:
+
+```sh
+casai ask "Write a concise greeting"
+```
+
+Run the remote server as `casai --server user`. See the [installation
+guide](installation.md) for release binaries and containers.
+
+## Features
+
+- Use OpenAI-compatible or Anthropic-compatible model APIs, including a local
+  or self-hosted endpoint.
+- Work from the CLI, TUI, optional native GUI, or remote server web pages.
+- Discover public API operations through OpenAPI and query-only GraphQL.
+- Connect MCP clients through the authenticated Streamable HTTP transport.
+- Keep native preferences, server settings, and credentials in their distinct
+  configuration locations.
+
 ## Start here
 
 - [Installation](installation.md): binaries, containers, and server startup.

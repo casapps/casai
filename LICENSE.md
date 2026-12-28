@@ -27,10 +27,29 @@ SOFTWARE.
 | github.com/spf13/cobra | Apache-2.0 |
 | github.com/spf13/pflag | BSD-3-Clause |
 | github.com/inconshreveable/mousetrap | Apache-2.0 |
+| github.com/oschwald/maxminddb-golang | ISC |
 | gopkg.in/yaml.v3 | MIT |
 
 Regenerate this table with `go-licenses` (AI.md PART 5 → "Toolchain Image")
 whenever the dependency set changes.
+
+### github.com/oschwald/maxminddb-golang — ISC
+
+ISC License
+
+Copyright (c) 2015, Gregory J. Oschwald <oschwald@gmail.com>
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
 
 ### github.com/spf13/cobra — Apache-2.0
 
@@ -504,3 +523,13 @@ github.com/spf13/cobra,https://github.com/spf13/cobra/blob/v1.10.2/LICENSE.txt,A
 github.com/spf13/pflag,https://github.com/spf13/pflag/blob/v1.0.9/LICENSE,BSD-3-Clause
 gopkg.in/yaml.v3,https://github.com/go-yaml/yaml/blob/v3.0.1/LICENSE,MIT
 <!-- END GENERATED: third-party module attributions -->
+
+## Third-Party Data Attributions
+
+| Dataset | Source | License |
+|---------|--------|---------|
+| ASN | [ip-location-db origin-asn](https://github.com/sapics/ip-location-db) | PDDL |
+| Country | [ip-location-db user-country](https://github.com/sapics/ip-location-db) | PDDL |
+| City (IPv4 and IPv6) | [DB-IP](https://db-ip.com/) via [ip-location-db dbip-city](https://github.com/sapics/ip-location-db) | CC BY 4.0 |
+
+City database attribution: <a href="https://db-ip.com/">IP Geolocation by DB-IP</a>
