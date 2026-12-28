@@ -374,12 +374,13 @@ Project root is `{project_dir}`: the Git top-level from `git rev-parse --show-to
 
 ### CRITICAL: One Coherent Product
 
-This specification defines **one Go application** with a single set of shared core business logic and multiple presentation/operation layers:
+This specification defines **one Go product** with one shared core and distinct executable roles:
 
-- Native **CLI/TUI** surfaces in the default static binary and a separate optional **GUI** artifact when IDEA.md declares GUI (per PART 2's Application Model and PART 4's Runtime Mode Selection), and
-- A **full server** — frontend (web UI) and backend (JSON API) together, never referred to as an "API server" or "API-only service" — that both artifacts can run.
+- `{project_name}` is the required full server binary: frontend (web UI) and backend (JSON API) run together in one server process.
+- `{project_name}-cli` is the required static native client binary. It provides CLI/TUI surfaces; if IDEA.md declares GUI, a separate `{project_name}-cli-gui` artifact provides GUI/TUI/CLI together. Both client artifacts communicate with the server through the defined local IPC and web protocols.
+- `{project_name}-agent` is a separate optional agent binary, built only when IDEA.md declares the agent component.
 
-One product uses one shared core and runs as one process. The default static binary contains the CLI/TUI surfaces declared in IDEA.md and the full server. When IDEA.md declares a GUI, the optional GUI artifact is a separate build of the same product and also contains the full server; it is not a split client/server product. Both artifacts use the same CI pipeline.
+The server, client and optional agent use shared core packages but are separate processes and artifacts. A declared GUI is part of the client program and may use the separate GUI build artifact specified in PART 8; it does not cause the server binary to contain native UI surfaces. All applicable artifacts use the same CI pipeline.
 
 ### CRITICAL: No Host Toolchain or Binary Execution
 
@@ -400,9 +401,9 @@ If this project's GUI surface is in scope, it MUST support **both** X11 and Wayl
 
 `CGO_ENABLED=0` always. Pure Go implementations are strongly preferred over cgo bindings for every subsystem — including any GUI toolkit — unless `IDEA.md` documents a specific, unavoidable exception (and even then the release binary must remain statically linked).
 
-### CRITICAL: Single Static Binary
+### CRITICAL: Statically Linked Artifacts
 
-One required statically linked default binary per supported target embeds the declared CLI/TUI surfaces and the full server. When IDEA.md declares a GUI, the separate GUI artifact in PART 8 is an additional build of the same product and also contains the full server. Cross-compiled for:
+The required server and client binaries are statically linked per supported target. The server embeds its web frontend and backend; the client embeds the declared CLI/TUI surfaces. When IDEA.md declares a GUI, the separate client GUI artifact in PART 8 is an additional build of the client program. A declared agent is a separate artifact. Cross-compile each applicable artifact for:
 
 | GOOS | GOARCH | Linkage |
 |---|---|---|
@@ -417,11 +418,11 @@ One required statically linked default binary per supported target embeds the de
 
 No dynamic runtime dependencies (no libc requirement beyond what static linking provides, no JVM, no Node, no Python).
 
-The one exception is the optional `gui` build (PART 8 "GUI build separation"): an additional artifact for Linux, macOS and Windows that depends on the system loader. It is never one of the required static binaries, and a release is complete without it.
+The one exception is the optional `gui` client build (PART 8 "GUI build separation"): an additional artifact for Linux, macOS and Windows that depends on the system loader. It is never one of the required static binaries, and a release is complete without it when IDEA.md does not declare GUI. The required client artifact remains `{project_name}-cli`.
 
 ### CRITICAL: Self-Contained Assets (with a Scoped Runtime-Data Exception)
 
-Core application assets — UI templates, static web assets, fonts, icons, themes, JSON schemas, i18n locale files, default config — are embedded via `//go:embed` at build time. A new install on an air-gapped machine MUST work end-to-end (native UI AND server mode) with the default static binary present, plus the separate GUI artifact when IDEA.md declares GUI: no CDN or network fetch is required to render a page, start the server, or use the CLI/TUI/GUI.
+Core application assets — UI templates, static web assets, fonts, icons, themes, JSON schemas, i18n locale files, default config — are embedded via `//go:embed` at build time. A new install on an air-gapped machine MUST work end-to-end with the required server and client binaries present, plus the separate GUI client artifact when IDEA.md declares GUI: no CDN or network fetch is required to render a page, start the server, or use the CLI/TUI/GUI.
 
 **Scoped exception — operational security/threat-intelligence data:** GeoIP databases, IP/domain blocklists, CVE feeds, and vulnerability-scanner databases (e.g., Trivy DB) are explicitly NOT embedded and NOT required for first-run functionality. They are externally sourced, frequently changing datasets downloaded on first run and kept current by the built-in scheduler (see PART 17 and PART 18). This is not a violation of the self-contained-assets rule: GeoIP remains always active, but country lookup is unavailable until its dataset is fetched; other threat-intelligence checks report unavailable or degraded until their data is available. The air-gapped guarantee applies to *core product function*, not to live threat intelligence. Document any such exception in `IDEA.md` under a "Runtime Data Sources" note.
 
@@ -435,7 +436,7 @@ Core application assets — UI templates, static web assets, fonts, icons, theme
 
 ## Full Web Application Architecture
 
-A HYBRID project's server persona is a FULL web application — frontend AND backend together, in the same binary, sharing the same process, config, and auth. It is never "an API" in isolation.
+A HYBRID project's server persona is a FULL web application — frontend AND backend together, in the `{project_name}` server binary and process, sharing the same config and auth. It is never "an API" in isolation.
 
 | Client type | Access path |
 |---|---|
@@ -501,8 +502,8 @@ Every change is verified against ground truth before being reported as done — 
 |---|---|
 | Library/business logic | Run the relevant unit tests in-container; add a test if none covers it |
 | Behavior-preserving refactor | Run full test suite before and after; outputs must match |
-| CLI/TUI/GUI binary | Run the binary in-container (Incus) exercising the affected surface; GUI changes are verified against both X11 and Wayland backends |
-| Single static binary requirement | `file` the produced binary; confirm no dynamic deps (`ldd` reports "not a dynamic executable" on Linux) |
+| HYBRID executable surfaces | Exercise server behavior with `{project_name}`, CLI/TUI behavior with `{project_name}-cli`, GUI behavior with `{project_name}-cli-gui` when declared, and agent behavior with `{project_name}-agent` when declared; run in-container (Incus), and verify GUI changes against both X11 and Wayland backends |
+| Required static binary artifacts | Inspect each applicable server, client, and agent artifact with `file`; confirm no dynamic deps (`ldd` reports "not a dynamic executable" on Linux) |
 | Asset embedding | Confirm the binary runs with no external asset directory present |
 | Server routes (web + API) | Exercise both the web page and the JSON endpoint for the changed feature |
 | Performance change | Benchmark before/after in-container |
@@ -1391,16 +1392,18 @@ For linked or copied code dependencies, follow "Licensing Policy"; AGPL integrat
 
 # PART 2: APPLICATION & SERVER MODEL
 
-This is the most important reconciliation in the HYBRID specification: the project is not "an app that happens to also serve HTTP," and it is not "a server that happens to also have a CLI." It is one Go product with one set of shared core logic and two coexisting operational personas. The default static binary contains CLI/TUI plus the server; a declared GUI is a separate artifact of the same product.
+This is the defining HYBRID contract: the project is one Go product with one shared core and distinct server, client and optional agent executables. `{project_name}` is the required server binary; `{project_name}-cli` is the required client binary; `{project_name}-agent` is a separate optional agent artifact only when IDEA.md declares it. A declared GUI is a client artifact, not part of the server executable.
 
 ## Product Model
 
-`{project_name}` ships with a default statically linked Go binary that contains the declared CLI/TUI surfaces and can run the full server. When IDEA.md declares a GUI, a separate GUI artifact built from the same code can run the same full server:
+`{project_name}` ships as a required server binary and `{project_name}-cli` as a required native client binary, built from shared Go core packages. When IDEA.md declares a GUI, a separate GUI client artifact is built. A separately named `{project_name}-agent` artifact is built only when IDEA.md declares the agent component:
 
-1. **A native application** — the declared CLI/TUI presentation layers in the default static binary, plus the GUI in the separate optional GUI artifact when IDEA.md declares it; all use the project's shared core logic and PART 4's Runtime Mode Selection rules; and
-2. **A full server** — frontend (web UI) and backend (JSON API under `/api/{api_version}/...`) together, sharing the same config, auth, database, and business logic as the native application. Both artifacts can run this server. Never call this persona "an API server" or "an API" in isolation — it is "the server," and it always includes both the web frontend and the API backend (PART 0 § Full Web Application Architecture).
+1. **A native client** — the required static `{project_name}-cli` executable provides CLI/TUI surfaces using PART 4's Runtime Mode Selection rules. When IDEA.md declares GUI, the separate `{project_name}-cli-gui` executable provides GUI/TUI/CLI surfaces together; and
+2. **A full server** — `{project_name}` runs the frontend (web UI) and backend (JSON API under `/api/{api_version}/...`) together, sharing core business logic with the client. Never call this "an API server" or "an API-only service": it always includes both the web frontend and API backend (PART 0 § Full Web Application Architecture).
 
-Both personas may make outbound network calls to remote services they consume (as an application would); the server persona additionally *hosts* — it accepts inbound connections and serves both browsers and API clients.
+When IDEA.md declares an agent component, `{project_name}-agent` is a distinct executable with its own lifecycle. It does not change the required server/client pair.
+
+The client and agent may make outbound network calls to remote services they consume; the server additionally hosts and accepts inbound connections from browsers and API clients.
 
 **The mental model is VS Code and code-server as ONE product** (or a native SSH client and its web twin): the server persona serves the application's own UI over the web — the same workspace reached through a browser, not a separate website bolted onto an app. A user who starts the native GUI, a TUI in a terminal, and the web UI is looking at one product three ways. Three core mechanisms make that real:
 
@@ -1408,12 +1411,13 @@ Both personas may make outbound network calls to remote services they consume (a
 2. **Instance switcher** — the web UI lists the authenticated user's instances and switches, creates and closes them, the same things CLI, TUI and GUI do (PART 15 → "Instance Switcher")
 3. **Per-system-user tokens** — web access is authenticated per OS user (PART 8 → "Per-System-User Tokens"); logging in with a user's token lands in that user's instances and context only
 
-## How the Two Personas Coexist
+## How the Server, Client and Agent Coexist
 
-They use the same compiled `internal`/`src` package tree — not separate client and server products. The default static artifact contains CLI/TUI plus the full server; the optional GUI artifact contains the GUI plus that same server. Runtime mode selection (fully specified in PART 4) decides, per-invocation, which persona is active:
+They use the same compiled `internal` package tree but run as separate executables. `{project_name}` starts the server; `{project_name}-cli` provides CLI/TUI and connects to local server instances using the IPC contracts in PART 4; when GUI is declared, `{project_name}-cli-gui` provides GUI/TUI/CLI together. `{project_name}-agent` runs only when IDEA.md declares it:
 
-- **Interactive start** (a terminal or desktop session is attached) → the binary behaves as the native application: it auto-detects GUI vs. TUI vs. CLI per PART 4's detection rules. A long-running instance also holds `{internal_name}_server.sock` when no instance does, and the holder runs the web UI while `web.enabled` is truthy.
-- **Headless start** (a service manager, or no TTY, no display and no command) → the binary presents no GUI/TUI/CLI session: it holds `{internal_name}_server.sock`, runs the web UI while `web.enabled` is truthy, and shows the status banner/log stream of a long-running service (see Binary-Specific Behavior below). There is no `serve` command; `--server {user|system|agent}` chooses the server (PART 4 → "`--server {user|system|agent}`").
+- **Server start** → `{project_name}` selects `user` or `system` server mode and runs the full server, with no native UI selection.
+- **Interactive start** → `{project_name}-cli` auto-detects CLI/TUI; if GUI is declared, `{project_name}-cli-gui` auto-detects GUI/TUI/CLI. Both connect to the user's local server through the existing IPC protocol.
+- **Agent start** → `{project_name}-agent` runs its separate user-scoped service and connects outbound to the central server; it never becomes a server mode.
 
 PART 4 owns the authoritative detection priority, override rules (flag > config > env > auto-detect) and exact flag/subcommand names. The web UI is not a separate program or mode to start: it is part of whichever instance holds `{internal_name}_server.sock`, and every surface, the web UI included, reaches the other instances through the sockets.
 
@@ -1470,32 +1474,39 @@ internal/
 
 ## Binary Model
 
-Released binaries are named `{project_name}-{GOOS}-{GOARCH}{.ext}` (e.g. `{project_name}-linux-amd64`, `{project_name}-windows-amd64.exe`, `{project_name}-darwin-arm64`) across all eight targets in PART 0's target table. The in-tree/local build name is the bare `{project_name}`.
+| Binary | Status | In-tree name | Release name |
+|---|---|---|---|
+| Server | REQUIRED | `{project_name}` | `{project_name}-{GOOS}-{GOARCH}{.ext}` |
+| Client | REQUIRED | `{project_name}-cli` | `{project_name}-cli-{GOOS}-{GOARCH}{.ext}` |
+| Agent | OPTIONAL, only when IDEA.md declares it | `{project_name}-agent` | `{project_name}-agent-{GOOS}-{GOARCH}{.ext}` |
+| GUI client | OPTIONAL, only when IDEA.md declares GUI | `{project_name}-cli-gui` | `{project_name}-cli-gui-{GOOS}-{GOARCH}{.ext}` |
+
+The server and client are separate required executables. The agent and GUI client artifact are separate conditional executables; neither replaces the required client. `{GOOS}`, `{GOARCH}` and `{.ext}` use the language-specific normalized values in PART 0. The shipped default names use `{project_name}`. If the user renames an executable, help/version output, process identity and user-facing instructions reflect its actual runtime name; canonical internal identifiers remain `{project_name}` or `{internal_name}` as each rule specifies.
 
 ## GUI/TUI/CLI Capability Rule
 
-A HYBRID project's application persona may implement one, two, or all three of GUI/TUI/CLI — `IDEA.md` declares which surfaces are in scope. Regardless of which application surfaces exist, the server persona (frontend + backend) is present whenever `IDEA.md` scopes the project as a HYBRID project — that is what distinguishes a HYBRID project from a plain APPLICATION-only project.
+The server persona (frontend + backend) is always present in a HYBRID project and runs as `{project_name}`. The required static native client `{project_name}-cli` provides CLI/TUI and reports `gui_unavailable` if GUI is forced. When IDEA.md declares GUI, the separate `{project_name}-cli-gui` artifact provides GUI/TUI/CLI together. The optional agent runs as `{project_name}-agent` only when IDEA.md declares that component.
 
 ## Binary Requirements Summary
 
 | Requirement | Rule |
 |---|---|
-| Linkage | `CGO_ENABLED=0`, statically linked, no runtime dependencies |
-| Default behavior (no args, interactive session) | Runtime mode auto-detection selects GUI/TUI/CLI per PART 4 |
-| Default behavior (service or headless start) | Holds `{internal_name}_server.sock` and runs the web UI (`web.enabled`, on by default); auto-creates `server.yml` and required directories on first run; prints a startup banner; PID file on by default; handles standard signals for graceful shutdown |
-| Windows double-click | Opens a console window showing server/app status as appropriate to the persona started |
-| Embedded assets | Templates, static web assets, fonts, icons, i18n locales, default config — embedded via `//go:embed` (PART 0) |
+| Linkage | Server and client are statically linked per PART 0; GUI client artifact may load only its documented platform libraries |
+| Server startup | `{project_name}` starts the server persona, holds `{internal_name}_server.sock`, and runs the web UI (`web.enabled`, on by default); auto-creates `server.yml` and required directories on first run; prints a startup banner; PID file on by default; handles standard signals for graceful shutdown |
+| Client startup | `{project_name}-cli` auto-detects CLI/TUI per PART 4; when GUI is declared, `{project_name}-cli-gui` auto-detects GUI/TUI/CLI. Both connect through the defined local IPC or web protocol |
+| Agent startup | `{project_name}-agent` runs only when IDEA.md declares the agent component and never serves the web UI |
+| Windows double-click | Starts the server binary as a server; the client binary selects its declared interactive surface |
+| Embedded assets | Server embeds web templates/static assets; client embeds native UI assets; both use `//go:embed` (PART 0) |
 | External runtime data | GeoIP/blocklist/CVE/Trivy databases — explicitly excluded from embedding, scheduler-downloaded on first run (PART 0, PART 17, PART 18) |
-| First run | No surface asks for a server: the binary creates its defaults and works over the local sockets. When the project implements server admin, the web server serves the one-time token-based web setup wizard (PART 28) |
+| First run | The server creates its defaults and serves the one-time token-based setup wizard when server admin is declared (PART 28); the client discovers/connects according to the existing IPC and web rules |
 
 ## Binary-Specific Behavior
 
 | Persona | Interactive UI? | Behavior |
 |---|---|---|
-| Server (frontend + backend) | No | Foreground process with a status banner and structured logs; not interactive; the only way to configure it is `server.yml` and CLI flags/env (PART 5), never an in-process prompt |
-| CLI | Yes | Full interactive application; an explicit CLI command that requires unavailable interactivity returns a clear error (not a hang). Automatic no-TTY/no-display/no-command startup selects the headless server persona |
-| TUI | Yes (when a suitable terminal is attached) | Full interactive application per PART 4's terminal-capability detection |
-| GUI | Yes (when a display is attached) | Full interactive application per PART 4's display detection |
+| Server `{project_name}` | No | Foreground process with a status banner and structured logs; not interactive; configured through `server.yml` and server flags/env (PART 5) |
+| Client `{project_name}-cli` | Yes | Required static client provides CLI/TUI; forcing GUI returns `gui_unavailable`. When declared, `{project_name}-cli-gui` provides GUI/TUI/CLI together; commands that require unavailable interactivity return a clear error |
+| Agent `{project_name}-agent` | No | Runs the optional declared agent component as a separate process |
 
 See PART 4 for the complete Runtime Mode Selection specification — detection priority, override mechanism, display/terminal capability detection, and the exact flag/subcommand conventions this section's persona-selection description depends on.
 
@@ -1792,7 +1803,7 @@ PROJECT_ORG=$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+
 └── site.txt                # Official site URL (optional)
 ```
 
-**One shared `src/` tree:** the declared CLI/TUI entrypoints under `src/ui/` and the server package under `src/server/` are compiled into the default static binary. When IDEA.md declares GUI, the separate GUI artifact uses the same tree and shared `src/app/` logic; neither artifact is a separate client/server product (see PART 2).
+**One shared `src/` tree:** the server package under `src/server/` builds `{project_name}`; the client entrypoint builds `{project_name}-cli`; and the optional agent entrypoint builds `{project_name}-agent` only when IDEA.md declares it. These separate executables share the `src/app/` core. When IDEA.md declares GUI, the separate GUI artifact uses the client entrypoint and shared core (see PART 2).
 
 **`assets/` (repo, build-time only):** holds source files — fonts, icons, default themes, schemas, locales, default config — embedded into the binary at compile time via `//go:embed`. This directory is **never** shipped or installed alongside the binary on a user's machine. Do not confuse it with `src/server/static/` (also embedded, but served over HTTP by the web frontend) or the runtime `{data_dir}`/`{config_dir}` (written at runtime, never committed).
 
@@ -2137,7 +2148,7 @@ cd /path/to/project && docker build -f docker/Dockerfile .
 | Rule | Description |
 |------|-------------|
 | **Always Latest Stable** | Use latest stable Go version (NEVER hardcode specific versions) |
-| **Build Only** | Go is only for building, not runtime (single static binary) |
+| **Build Only** | Go is used for building, not as a runtime dependency; the server and client ship as separate static binaries, with a separate optional agent binary when declared |
 | **go.mod** | Set to current latest stable version |
 | **Docker** | Use `casjaysdev/go:latest` for builds (always use this exact unpinned image) |
 | **CI/CD** | Build/test inside the `casjaysdev/go:latest` job container (Jenkins alone runs it with `docker run` on its labeled agents; never `setup-go`, never pinned tags) |
@@ -2272,7 +2283,7 @@ require modernc.org/sqlite {version}
 | **Turso Cloud** | Managed service at turso.tech |
 | **Self-hosted sqld** | Run your own libSQL server |
 
-**libSQL requires a server URL - it does NOT support embedded/local mode with CGO_ENABLED=0.** The driver has no embedded replica and no local file mode, so the local mirror (PART 8 -> `db.cache`) is not a libSQL feature: it is a second, separate handle opened with the SQLite driver on `cache.path`, and the remote database is the source of truth: in normal operation and for every conflict (remote wins). The one exception is an outage, when the writes the mirror has acknowledged are authoritative locally until the replay delivers them (PART 8 → "Local SQLite Mirror"). Restore seeding uses two handles the same way, for every remote driver (PART 21): the restored `server.db` is read with the SQLite driver and its rows are written to the empty remote database through the configured remote driver (libSQL, PostgreSQL, MySQL/MariaDB or MSSQL).
+**libSQL requires a server URL - it does NOT support embedded/local mode with CGO_ENABLED=0.** The driver has no embedded replica and no local file mode, so the local mirror (PART 8 -> `db.cache`) is not a libSQL feature: it is a second, separate handle opened with the SQLite driver on `db.cache.path`, and the remote database is the source of truth: in normal operation and for every conflict (remote wins). The one exception is an outage, when the writes the mirror has acknowledged are authoritative locally until the replay delivers them (PART 8 → "Local SQLite Mirror"). Restore seeding uses two handles the same way, for every remote driver (PART 21): the restored `server.db` is read with the SQLite driver and its rows are written to the empty remote database through the configured remote driver (libSQL, PostgreSQL, MySQL/MariaDB or MSSQL).
 
 **Upstream status:** `libsql-client-go` is marked deprecated upstream. Its suggested replacement `go-libsql` needs `CGO_ENABLED=1` and ships native libraries for linux and darwin on amd64 and arm64 only, and `turso-go` is archived and targets the new Turso Database engine, not libSQL servers. This specification requires `CGO_ENABLED=0` and every supported platform, so `libsql-client-go` stays the required remote driver and `go-libsql` is forbidden. A project may replace `libsql-client-go` only with a pure-Go driver that works on every platform and passes the `govulncheck` gate.
 
@@ -2618,7 +2629,7 @@ volumes:
 
 **The server and the CLI (CLI, TUI, GUI and the signed-in web UI) never share a configuration file, data directory, cache or log.** Server means whatever serves `{internal_name}_server.sock` and the web UI, whichever process that is.
 
-In every path of this specification, `{config_dir}`, `{data_dir}`, `{cache_dir}` and `{log_dir}` are the directories of the side the text is about. For the server, `--server system` uses the privileged tables above (Docker: the Docker table), and `--server user` and `--server agent` use a `server/` folder inside the user's directories (the User tables above). CLI-side paths are written `{cli_config_dir}`, `{cli_data_dir}`, `{cli_log_dir}` and `{socket_dir}`. The CLI side always uses the user's directories, root and Administrator included, and never writes a system path.
+In every path of this specification, `{config_dir}`, `{data_dir}`, `{cache_dir}` and `{log_dir}` are the directories of the executable or service the text is about. The server's `--server system` mode uses the privileged tables above (Docker: the Docker table), and `--server user` uses a `server/` folder inside the user's directories (the User tables above). Client paths are written `{cli_config_dir}`, `{cli_data_dir}`, `{cli_log_dir}` and `{socket_dir}`. The client always uses the user's directories, root and Administrator included, and never writes a system path. The separate agent uses its own user-scope configuration and data paths.
 
 | Name | Linux and BSD | macOS | Windows |
 |------|---------------|-------|---------|
@@ -2656,7 +2667,7 @@ Before proceeding, confirm you understand:
 
 ## Selection Priority
 
-**This binary is both a native application and a server (see PART 2). At startup it picks exactly one runtime mode.**
+`{project_name}` is the server executable. `{project_name}-cli` is the required static client executable and selects CLI/TUI; when GUI is declared, `{project_name}-cli-gui` selects GUI/TUI/CLI. `{project_name}-agent`, when declared, is its own process.
 
 **Automatic runtime selection priority is:**
 1. **Headless** (a service manager, or no TTY, no display and no command; see Headless below)
@@ -2667,11 +2678,11 @@ Before proceeding, confirm you understand:
 **Override priority is:**
 A service manager always runs headless ("Headless"); nothing overrides that. Otherwise:
 
-1. An explicit `--server {user|system}` selects the server persona; `--server agent` selects it only when `IDEA.md` declares `Component: agent` (PART 4 → "Agent")
+1. `{project_name}` accepts `--server {user|system}` to select the server's user/system deployment; the client `{project_name}-cli` selects only its native UI surface, and the separate `{project_name}-agent` executable runs the optional agent component
 2. `display.mode` in `cli.yml` (`auto`, `gui` or `tui`; the global file, then the user's; "CLI Display Mode Hierarchy")
 3. automatic detection using the priority above
 
-There are no GUI/TUI-specific flags, subcommands or environment variables; `--server` is the explicit server-persona selector. `--mode`, `MODE` and `server.mode` select only `production`, `development` or `debug`, never a UI or server persona. A command, piped output or a machine-readable flag gives CLI by detection when server selection does not apply.
+There are no GUI/TUI-specific flags, subcommands or environment variables; runtime UI detection belongs to `{project_name}-cli`. The server binary's `--server` flag selects only `user` or `system`; `--mode`, `MODE` and `server.mode` select only `production`, `development` or `debug`. A command, piped output or a machine-readable flag gives the client its CLI surface.
 
 ## Smart Detect Rules
 
@@ -2681,7 +2692,7 @@ Run headless when **any** are true:
 - running under a service manager (systemd, launchd, Windows Service, OpenRC, SysVinit, runit, rc.d — see PART 4 → Service Support): a service unit ALWAYS runs headless
 - stdin and stdout are not TTYs, no display is available and no command was given
 
-A headless instance presents no GUI/TUI/CLI session. It holds `{internal_name}_server.sock` (or joins the holder), runs the web UI while `web.enabled` is truthy (PART 8, 12, 13) and, unless `--headless`/`--no-console` is given, logs startup/status to stdout/stderr following the Output Rules below.
+The `{project_name}` server runs headless regardless of TTY/display state. It holds `{internal_name}_server.sock` (or joins the holder), runs the web UI while `web.enabled` is truthy (PART 8, 12, 13) and, unless `--headless`/`--no-console` is given, logs startup/status to stdout/stderr following the Output Rules below. Interactive surface detection applies only to `{project_name}-cli`.
 
 ### GUI
 
@@ -2737,7 +2748,7 @@ CLI is the **required** fallback and the default for non-interactive work.
 
 ## Reference Detection Logic
 
-Server-persona selection has three inputs: an explicit `--server {user|system}` CLI flag, plus `--server agent` only when `IDEA.md` declares `Component: agent`; launch by a detected service manager; or headless detection (no TTY, no display and no command). There is no server-persona environment variable or config key. The separate application mode uses `--mode` / `MODE` or `server.mode` and only selects `production`, `development` or `debug`; it never selects the server persona.
+Server-persona selection belongs to `{project_name}`: the explicit `--server {user|system}` flag or a detected service-manager/headless launch selects the server process. The optional agent is a separate `{project_name}-agent` executable, not a server persona. There is no server-persona environment variable or config key. `--mode` / `MODE` or `server.mode` selects only `production`, `development` or `debug`.
 
 ```go
 type UIMode int
@@ -2796,7 +2807,7 @@ func DetectUIMode(explicitServerFlag bool, env Env, caps Capabilities) UIMode {
 
 ---
 
-**The following covers privilege escalation and system integration for the binary as a whole (installer, both native-app and server capability sets).**
+**The following covers privilege escalation and system integration for every applicable executable and installer across the native-client and server capability sets.**
 
 ## Core Rule
 
@@ -3082,7 +3093,7 @@ Exit Codes (0 success, 1 error, 2 usage; the codes above 2 this command can retu
 ## Shell Help Output
 
 ```bash
-$ {project_name} --shell --help
+$ {project_name}-cli --shell --help
 Shell integration commands:
 
   completions [SHELL]   Print shell completion script
@@ -3095,17 +3106,17 @@ Shell integration commands:
 Usage:
   # Add to shell profile for persistent completions
   # bash
-  {project_name} --shell init >> ~/.bashrc
+  {project_name}-cli --shell init >> ~/.bashrc
   # zsh
-  {project_name} --shell init >> ~/.zshrc
+  {project_name}-cli --shell init >> ~/.zshrc
   # fish
-  {project_name} --shell init >> ~/.config/fish/config.fish
+  {project_name}-cli --shell init >> ~/.config/fish/config.fish
 
   # Or eval directly for current session
-  eval "$({project_name} --shell init)"
+  eval "$({project_name}-cli --shell init)"
 
   # Generate completion script only
-  {project_name} --shell completions bash > /etc/bash_completion.d/{project_name}
+  {project_name}-cli --shell completions bash > /etc/bash_completion.d/{project_name}-cli
 
 Exit Codes (0 success, 1 error, 2 usage; the codes above 2 this command can return):
 74  I/O error (the output could not be written)
@@ -3543,7 +3554,7 @@ func installWindowsService() error {
 
 ## Instance Registry & Sockets
 
-**Core to every HYBRID project.** CLI, TUI, GUI and the web UI are four views of the same instances. CLI, TUI and GUI always run as a user; root or Administrator running them is that one user, never "the system". The web UI is an extension of those three: from it a user lists, switches between, creates and closes their own instances. CLI, TUI and GUI never talk to the web UI, never use HTTP and never need a token; HTTP exists only between a browser and the web UI.
+**Core to every HYBRID project.** CLI, TUI, GUI and the web UI are views of the same product and instances. Native client surfaces always run as a user; root or Administrator running them is that one user, never "the system". Local instance operations use the user's sockets. When IDEA.md declares remote client operations, `{project_name}-cli` uses the server's documented API and authentication; browser operations use the web UI. The server remains the inbound service process.
 
 Two kinds of socket, with two jobs:
 
@@ -3671,13 +3682,13 @@ An unknown instance returns JSON-RPC error `-32001`; an unknown or detached stre
 
 Accounts are the system's own user accounts; there are no application accounts. A web session authenticates with a `sys_` token (PART 8 → "Per-System-User Tokens"), which resolves to exactly one system user.
 
-To reach that user's sockets the holder starts a **relay**: the same binary, running as that user (in the user scope it is already that user and connects directly). The relay is the only thing that opens `{name}.sock`, connects only to sockets owned by its own user, creates a new instance when the user asks, and exits with the session. It takes no command line, path or environment from the browser. A session never reaches another user's relay.
+To reach that user's sockets the holder starts a **relay**: the `{project_name}` server binary running as that user (in the user scope it is already that user and connects directly). The relay is the only thing that opens `{name}.sock`, connects only to sockets owned by its own user, creates a new instance when the user asks, and exits with the session. It takes no command line, path or environment from the browser. A session never reaches another user's relay.
 
 **No user reaches another user's instances or web UI, root included.** The app has no administrator view of other users, no impersonation and no "log in as". This is the app's behavior, not a defense against the machine's administrator, who can become any user or read process memory.
 
 ## Agent (only when IDEA.md declares `Component: agent`)
 
-**The agent is the server without the web UI and the API.** It runs on another machine as one user, does for that user's sockets what the server does locally (track, create, attach, close), and opens one outbound connection to a central web server, so that one web UI reaches every enrolled machine. It listens on nothing and serves no HTTP. It is the same `{project_name}` binary, run as `--server agent`. A project that does not declare the component has no agent command, route, page or token scope.
+**The agent is a separate optional `{project_name}-agent` binary, not a mode of the server.** It runs on another machine as one user, does for that user's sockets what the server does locally (track, create, attach, close), and opens one outbound connection to a central web server, so that one web UI reaches every enrolled machine. It listens on nothing and serves no HTTP. A project that does not declare the component does not build the agent binary and has no agent routes, pages or token scope.
 
 | Rule | Detail |
 |---|---|
@@ -3694,17 +3705,17 @@ To reach that user's sockets the holder starts a **relay**: the same binary, run
 
 | Command (on the remote machine) | Does |
 |---|---|
-| `{project_name} --server agent` | Runs the agent in the foreground |
-| `{project_name} --server agent enroll URL --token-file -` | Writes `agent.yml` and `agent.token` (0600) in the server's user-scope `{config_dir}`; the token comes on standard input, never as an argument |
-| `{project_name} --server agent status` | The central server and account, whether connected, and the local sockets |
-| `{project_name} --server agent remove` | Deletes the enrollment and its token |
-| `{project_name} --server agent --service --install` | Installs a USER service: systemd user unit, macOS LaunchAgent, Windows task at logon. Never a system service |
+| `{project_name}-agent` | Runs the agent in the foreground |
+| `{project_name}-agent enroll URL --token-file -` | Writes `agent.yml` and `agent.token` (0600) in the agent's user-scope `{config_dir}`; the token comes on standard input, never as an argument |
+| `{project_name}-agent status` | The central server and account, whether connected, and the local sockets |
+| `{project_name}-agent remove` | Deletes the enrollment and its token |
+| `{project_name}-agent --service --install` | Installs a USER service: systemd user unit, macOS LaunchAgent, Windows task at logon. Never a system service |
 
 | Command (on the central machine, as the user; also in the TUI and GUI) | Does |
 |---|---|
-| `{project_name} agent add NAME` | Creates the machine's token and prints it once with the enroll command. Warns when `web.enabled` is falsy, because agents connect to the web server |
-| `{project_name} agent list` | The user's machines: name, created, last connected |
-| `{project_name} agent revoke NAME` | Revokes the machine |
+| `{project_name}-cli agent add NAME` | Creates the machine's token and prints it once with the enroll command. Warns when `web.enabled` is falsy, because agents connect to the web server |
+| `{project_name}-cli agent list` | The user's machines: name, created, last connected |
+| `{project_name}-cli agent revoke NAME` | Revokes the machine |
 
 A user service runs only while its user has a session. `--service --install` and `enroll` say so: on Linux they check lingering and name `loginctl enable-linger` when it is off; on macOS and Windows the agent runs while the user is logged in, and no password is stored to get around that.
 
@@ -3750,21 +3761,21 @@ An agent's record (`name`, `created_at`, `last_seen_at`) lives with its token ha
 
 ## System Service Mode (Root Service, Single/Dual Port Bind)
 
-The server persona runs in one of two deployment modes, selected by `--server` ("`--server {user|system|agent}`" below); there is no config key for it:
+The server binary runs in one of two deployment modes, selected by its `--server` flag; there is no config key for it:
 
 | Mode | Who starts it | Network binding | Serves |
 |---|---|---|---|
 | **Per-user mode** (`--server user`) | A user's instance that holds the user `{internal_name}_server.sock` (interactive or user-level service) | That user's own port, on the addresses of `server.address` | Only that user's instances and `sys_` token |
 | **System service mode** (`--server system`) | The system service manager starts the binary as root per PART 22's service rules | ONE shared listener for the whole machine (a single port, or dual ports per PART 14) | Every enrolled system user |
 
-### `--server {user|system|agent}`
+### `--server {user|system}`
 
-`--server` says which server this process runs as or acts on. It never takes a URL. **Everything about running or administering a server belongs under it** (`--service`, `--maintenance`, `--update`, `--status`, `--daemon`, `--pid`, `--port`, `--address`, `--baseurl`, `--mode` and the directory flags, listed under `--server` in `--help`); without `--server` they act as `--server user`. A command without any of these is CLI, TUI or GUI.
+On `{project_name}`, `--server` selects only the server deployment mode and never takes a URL. Server process flags include `--service`, `--update`, `--daemon`, `--pid`, `--port`, `--address`, `--baseurl`, `--mode`, `--status`, `--maintenance` and server directory flags. Native UI selection and client-to-server operations belong to `{project_name}-cli`; maintenance and service operations remain on `{project_name}`.
 
 | Value | Meaning |
 |---|---|
 | `user` (default) | The invoking user's own configuration, data and directories, root and Administrator included: they are that user |
-| `agent` | The invoking user's agent ("Agent"), only when IDEA.md declares `Component: agent` |
+The agent is a separate `{project_name}-agent` executable and is never selected by this server flag.
 | `system` | Requires root or Administrator (otherwise exit `77` with the reason on stderr). Uses the system `{config_dir}`, data and log directories of PART 3, holds the system `{internal_name}_server.sock`, and runs the broker and the web server |
 
 **The system scope covers the server only:** `{internal_name}_server.sock`, the socket registry, the token store, the one web server and their own configuration, TLS certificates, logs and state. It never makes users' sockets, instances, data or `cli.yml` system level, and CLI, TUI and GUI stay user level.
@@ -5540,7 +5551,7 @@ contact:
     email: admin@example.com
 ```
 
-**Personal instance, one binary, nothing else:**
+**Personal server, no external server dependency:**
 
 ```yaml
 server:
@@ -6632,7 +6643,7 @@ Before proceeding, confirm you understand:
 
 ## Pure-Go Library Stack
 
-This is the recommended starting point for satisfying common HYBRID needs — GUI/TUI/CLI, plus the embedded server (routing, DB, TLS, email, scheduler) — with packages that do **not** drag in C dependencies. Pure-Go packages are what make a single static binary that works on Windows, macOS, Linux, and BSD achievable; every C-linked package becomes a portability tax across that target matrix.
+This is the recommended starting point for satisfying common HYBRID needs — GUI/TUI/CLI, plus the embedded server (routing, DB, TLS, email, scheduler) — with packages that do **not** drag in C dependencies. Pure-Go packages make the required server and client binaries, and the optional agent, statically portable across Windows, macOS, Linux, and BSD; every C-linked package becomes a portability tax across that target matrix.
 
 **Rule:** when a capability below is needed, prefer the pure-Go option. Only deviate when (a) the pure-Go option is not viable for the project's actual requirements, AND (b) the deviation is documented in `IDEA.md` and `LICENSE.md`. All deviations from pure Go require both an IDEA.md exception and LICENSE.md attribution.
 
@@ -6682,10 +6693,12 @@ This list is not exhaustive; treat it as the starting point. When introducing a 
 | `go test ./...` | Test suite |
 | `go build ./...` | Debug build (all packages) |
 | `go build -ldflags="-s -w" -o {project_name} ./src` | Optimized server build |
+| `go build -ldflags="-s -w" -o {project_name}-cli ./src/client` | Optimized client build |
 | `go build -ldflags="-s -w -X main.Version=…" …` | Release build with version injection |
 | `go vet ./...` | Vet checks |
 | `govulncheck ./...` | Vulnerability scanning |
-| `go run . -- [args]` | Execution (in container; with X11/Wayland forwarding if GUI) |
+| `go run ./src -- [args]` | Run the server in the container |
+| `go run ./src/client -- [args]` | Run the client in the container |
 
 **Examples of the actual wrapped form (using the `GO_DOCKER` macro from the Makefile):**
 
@@ -6718,7 +6731,7 @@ Bare `go …` invocations on the host are forbidden by PART 0 → "No Host Toolc
 - **Pure Go by default** — `CGO_ENABLED=0` always; every dependency is pure Go unless a specific exception is documented in `IDEA.md` (PART 0 → "Go-Only Application")
 - Release builds use `go build` with `-ldflags="-s -w"` to strip symbols, reducing binary size
 - Use `-ldflags="-X main.Version=…"` (and similar `-X` flags) to inject version, commit ID, build date, and official site at compile time — see PART 7 for the full metadata contract
-- The default artifact MUST be a single statically linked binary per target (PART 0 → "Single Static Binary"); it embeds the declared TUI/CLI surfaces and the server — there is no separate "server build". When IDEA.md declares a GUI, it is compiled into the optional `gui` artifact.
+- Build the required server `{project_name}` and client `{project_name}-cli` as separate statically linked binaries for every supported target. When IDEA.md declares a GUI, build the GUI client artifact as specified below. Build `{project_name}-agent` only when IDEA.md declares the agent component.
 - Set `GOOS`, `GOARCH`, and `CGO_ENABLED=0` as environment variables when cross-compiling inside the Docker image
 - All runtime assets (fonts, icons, default themes, schemas, locales, default config, embedded web frontend) are embedded at compile time via `//go:embed`; the repo's `assets/` (and web frontend source) directory is build-time input only (PART 0 → "Self-Contained Assets")
 - A static-binary self-check runs as part of CI (`ldd` on Linux artifacts must show "not a dynamic executable" or only kernel-vDSO; `otool -L` on macOS must show only Apple-provided frameworks; `dumpbin /dependents` on Windows must show no unexpected DLLs)
@@ -6742,26 +6755,36 @@ See PART 3 for the full project layout (directory tree, module breakdown, and Do
 
 ## Binary Naming
 
-The project produces two possible binaries, both single static Go binaries built from the same module:
+The project always produces separate server and client Go binaries from the same module, plus the agent binary only when IDEA.md declares it:
 
-**Pattern: `{project_name}[-type]-{os}-{arch}[.exe]`**
+**Patterns: `{project_name}-{os}-{arch}[.exe]`, `{project_name}-cli-{os}-{arch}[.exe]`, and optional `{project_name}-agent-{os}-{arch}[.exe]`**
 
 | Binary | Local Build | Distribution |
 |--------|------------|--------------|
-| **HYBRID (server+GUI/TUI/CLI)** | `{project_name}` | `{project_name}-{os}-{arch}` |
+| **Server** | `{project_name}` | `{project_name}-{os}-{arch}` |
+| **Client (CLI required; TUI/GUI per IDEA.md)** | `{project_name}-cli` | `{project_name}-cli-{os}-{arch}` |
+| **Agent (optional)** | `{project_name}-agent` | `{project_name}-agent-{os}-{arch}` |
+| **GUI client (optional)** | `{project_name}-cli-gui` | `{project_name}-cli-gui-{os}-{arch}` |
 
 ### Examples
 
 | Binary | Local | Linux AMD64 | Windows AMD64 |
 |--------|------|-------------|---------------|
-| HYBRID | `jokes` | `jokes-linux-amd64` | `jokes-windows-amd64.exe` |
+| Server | `jokes` | `jokes-linux-amd64` | `jokes-windows-amd64.exe` |
+| Client | `jokes-cli` | `jokes-cli-linux-amd64` | `jokes-cli-windows-amd64.exe` |
+| Agent, when declared | `jokes-agent` | `jokes-agent-linux-amd64` | `jokes-agent-windows-amd64.exe` |
 
 ### Binary Output Directory Structure
 
 ```
 $PROJECT_TMP_DIR/go/bin/
-├── {project_name}                      # Local HYBRID binary (GUI/TUI/CLI + server)
-├── {project_name}-linux-amd64          # HYBRID distributions
+├── {project_name}                      # Local server binary
+├── {project_name}-cli                  # Local required client binary
+├── {project_name}-agent                # Local optional agent binary, when declared
+├── {project_name}-linux-amd64          # Server distributions
+├── {project_name}-cli-linux-amd64      # Client distributions
+├── {project_name}-agent-linux-amd64    # Agent distributions, when declared
+├── {project_name}-cli-gui-linux-amd64  # GUI client distribution, when declared
 ├── {project_name}-linux-arm64
 ├── {project_name}-darwin-amd64
 ├── {project_name}-darwin-arm64
@@ -6929,6 +6952,7 @@ build: clean
 		go mod download; \
 		echo "Building $(PROJECT_NAME) (local platform)..."; \
 		GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME) ./src; \
+		GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME)-cli ./src/client; \
 		for platform in $$(echo "$(PLATFORMS)" | tr "," " "); do \
 			OS=$${platform%/*}; \
 			ARCH=$${platform#*/}; \
@@ -6936,6 +6960,9 @@ build: clean
 			if [ "$$OS" = "windows" ]; then EXT=".exe"; fi; \
 			echo "Building server $$OS/$$ARCH..."; \
 			GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME)-$$OS-$$ARCH$$EXT ./src; \
+			echo "Building client $$OS/$$ARCH..."; \
+			GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME)-cli-$$OS-$$ARCH$$EXT ./src/client; \
+			if [ -d ./src/agent ]; then GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME)-agent-$$OS-$$ARCH$$EXT ./src/agent; fi; \
 		done'
 
 	@echo "Build complete: $(BINDIR)/"
@@ -6963,6 +6990,10 @@ release:
 			if [ "$$OS" = "windows" ]; then EXT=".exe"; fi; \
 			echo "Building server $$OS/$$ARCH..."; \
 			GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -trimpath -ldflags "$$BUILD_LDFLAGS" -o $(RELDIR)/$(PROJECT_NAME)-$$OS-$$ARCH$$EXT ./src; \
+			echo "Building client $$OS/$$ARCH..."; \
+			GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -trimpath -ldflags "$$BUILD_LDFLAGS" -o $(RELDIR)/$(PROJECT_NAME)-cli-$$OS-$$ARCH$$EXT ./src/client; \
+			if [ -d ./src/client/gui ] && [ "$$OS" != freebsd ]; then GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -trimpath -tags gui -ldflags "$$BUILD_LDFLAGS" -o $(RELDIR)/$(PROJECT_NAME)-cli-gui-$$OS-$$ARCH$$EXT ./src/client; fi; \
+			if [ -d ./src/agent ]; then GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -trimpath -ldflags "$$BUILD_LDFLAGS" -o $(RELDIR)/$(PROJECT_NAME)-agent-$$OS-$$ARCH$$EXT ./src/agent; fi; \
 		done'
 
 	# version.txt stays unprefixed (numeric SemVer or the devel commit id)
@@ -7218,14 +7249,14 @@ make release
 
 ## Release Artifacts
 
-- Primary binary follows the naming schema `{project_name}-{GOOS}-{GOARCH}{.ext}` (Go's native GOOS/GOARCH terms: `linux/darwin/windows/freebsd`, `amd64/arm64`; `.exe` for windows) — single statically linked file, no platform-alias translations
-- Each release MUST publish artifacts for at minimum: `{project_name}-linux-amd64`, `{project_name}-linux-arm64`, `{project_name}-darwin-amd64`, `{project_name}-darwin-arm64`, `{project_name}-windows-amd64.exe`, `{project_name}-windows-arm64.exe`, `{project_name}-freebsd-amd64`, `{project_name}-freebsd-arm64` (subset acceptable only when IDEA.md narrows platform scope)
+- The required server and client follow `{project_name}-{GOOS}-{GOARCH}{.ext}` and `{project_name}-cli-{GOOS}-{GOARCH}{.ext}` respectively (Go's native GOOS/GOARCH terms: `linux/darwin/windows/freebsd`, `amd64/arm64`; `.exe` for windows). When declared, the agent follows `{project_name}-agent-{GOOS}-{GOARCH}{.ext}`. No platform-alias translations are used.
+- Each release MUST publish server and client artifacts for at minimum: `{project_name}-{linux,darwin,windows,freebsd}-{amd64,arm64}{.exe}` and `{project_name}-cli-{linux,darwin,windows,freebsd}-{amd64,arm64}{.exe}` (subset acceptable only when IDEA.md narrows platform scope). A declared agent publishes matching `{project_name}-agent-{GOOS}-{GOARCH}{.ext}` artifacts for its supported targets.
 - A static-linkage verification step is part of release: `ldd` / `otool -L` / `dumpbin /dependents` output is captured and checked against an allowlist (kernel vDSO, Apple system frameworks, Windows kernel32/user32 etc.) — anything outside the allowlist fails the release
 - No companion files (no `.so`, `.dylib`, `.dll`, no asset bundles, no font directories) ship next to the binary
 - Include two aggregate checksum manifests covering every release asset except the two manifests themselves — `sha256.txt` (SHA-256) and `sha512.txt` (SHA-512), standard `{hash}  {filename}` format — uploaded as release assets, never per-artifact sidecar files; computed LAST, after `version.txt`/source archive/SBOM are added to the binaries directory, over the same pre-captured file list for both manifests
 - Include release notes that describe actual changes
 - Include an SBOM (always — generated via `cyclonedx-gomod`; see PART 24 for the invocation). Include provenance/attestation via `actions/attest-build-provenance` when the release platform supports it; always set `provenance: false` on `docker/build-push-action` steps
-- If GUI packaging exists (MSI, DMG, AppImage, deb, rpm, etc.), the package wraps the separate GUI artifact; without GUI, packages wrap the default static binary. Desktop integration metadata lives in `packaging/`
+- If GUI packaging exists (MSI, DMG, AppImage, deb, rpm, etc.), the package wraps the separate GUI client artifact; without GUI, packages wrap the required client binary. Server and agent packages wrap their matching artifacts. Desktop integration metadata lives in `packaging/`
 
 ### Server Binaries (Always)
 
@@ -7891,7 +7922,7 @@ See `dockerfile_conventions.md` → "OCI Annotations" for the complete list of r
 | Log dir | `/data/log/{project_name}/` |
 | Backup dir | `/data/backups/{project_name}/` |
 | Binary | `/usr/local/bin/{project_name}` |
-| HEALTHCHECK | `{binary} --server system --status` |
+| HEALTHCHECK | `{project_name} --server system --status` |
 
 **Path Mapping (Container vs Local):**
 
@@ -8551,20 +8582,24 @@ All Docker builds use persistent Go module caching to avoid re-downloading depen
 | Binary | Default Name | Purpose | Key Flags |
 |--------|--------------|---------|-----------|
 | **Server** | `{project_name}` | Runs the HTTP server | `--config`, `--data`, `--port`, `--mode` |
+| **Client** | `{project_name}-cli` | Required static CLI/TUI client; when GUI is declared, `{project_name}-cli-gui` provides GUI/TUI/CLI together | `--server`, `--token`, `--format` |
+| **Agent** | `{project_name}-agent` | Optional separate agent process, only when IDEA.md declares it | `--server`, `--token-file`, `--config` |
 
-**Shared flags (ALL binaries):** `--help`, `--version`, `--shell`, `--debug`, `--color`, `--lang`
+**Shared flags (ALL binaries that are built):** `--help`, `--version`, `--shell`, `--debug`, `--color`, `--lang`
 
 **Binary naming rules:**
 
 | Binary | Default Name | User-Agent |
 |--------|--------------|------------|
 | Server | `{project_name}` | `{project_name}/{version}` |
+| Client | `{project_name}-cli` | `{project_name}-cli/{version}` |
+| Agent | `{project_name}-agent` | `{project_name}-agent/{version}` |
 
 Every outbound HTTP request a binary makes (remote URL fetches, webhooks, database and blocklist downloads, update checks, IP lookups, ACME) sends exactly that binary's User-Agent from this table, with `{version}` the running build's version: never a fixed version string, a bare project name or the visitor's User-Agent.
 
 **ALL binaries can be renamed by users. Must show ACTUAL binary name in:**
 - PID identity checks ("Process identity"): the process behind a PID file is compared with the running executable's own name, so a renamed server is still recognized as itself
-- `--help` and `--version` output: the leading name (the `--version` first line, the `--help` header and usage lines) is the running executable's name, `{binary_name}`; the examples in this document that write `{project_name}` in those positions show the unrenamed binary
+- `--help` and `--version` output: the leading name (the `--version` first line, the `--help` header and usage lines) is the running executable's name, `{binary_name}`; examples using `{project_name}`, `{project_name}-cli` or `{project_name}-agent` show each unrenamed executable
 - Error messages showing "run X --help"
 - Any user-facing documentation/instructions
 
@@ -8631,8 +8666,8 @@ func main() {
 
 | Form | Example |
 |------|---------|
-| `<flag> --help` or `<flag> -h` | `{project_name} --shell --help` |
-| `<flag> help` | `{project_name} --shell help` |
+| `<flag> --help` or `<flag> -h` | `{project_name}-cli --shell --help` |
+| `<flag> help` | `{project_name}-cli --shell help` |
 
 ```go
 // commandHelp returns the command flag whose help was requested, matching both "--shell --help" and "--shell help"; it runs before fs.Parse
@@ -8881,7 +8916,7 @@ Shell Integration:
 --shell --help                         - Show shell help
 
 Server Configuration:
---server {user|system|agent}           - Server to run or act on; server flags and commands go here (default: user)
+--server {user|system}           - Server to run or act on; server flags and commands go here (default: user)
 --mode {production|development|debug}  - Application mode (default: production)
 --config DIR                           - Config directory
 --data DIR                             - Data directory
@@ -10484,7 +10519,7 @@ Restore accepts only an active primary token (an owner's `own_` primary, or `ser
 | Server-side storage | Only `SHA-256(token)` is stored in the `system_users` table (`username` UNIQUE, `uid`, `token_hash`, `created_at`, `rotated_at`, `last_used_at`, `status`, `token_generation`). Raw tokens are never written to server-side storage or logs. An HTTP bearer/login request necessarily holds the presented token in request memory only. In System Service Mode the broker's root-owned 0600 token file is authoritative; the database is a hash/status/generation mirror for web lookup and the admin view |
 | Enrollment | `token.set` on `{internal_name}_server.sock`: the instance submits the hash, and the kernel peer credential (UID) is the identity proof (PART 4 → "`{internal_name}_server.sock` Security") — the server process never reads user home directories |
 | Web login | The user presents the token (Bearer header, or login form → session cookie); in System Service Mode `broker.auth.resolve` maps its SHA-256 hash to the broker-owned username and UID, and the web session is scoped to that OS user's instances, preferences, and resources. The database mirror is not an authority for this lookup |
-| Rotation | Self-service: web UI → user settings → "Rotate token" (new token shown ONCE in the successful response; old hash invalid immediately; the session's relay sends `token.set` and atomically rewrites `user.token`, since the web server cannot write the store) or `{project_name} token rotate` from the user's own shell (peer-credential-verified over `{internal_name}_server.sock`, atomically rewrites `{cli_config_dir}/user.token` and does not print the secret). If a web response is lost, the user reads the already-rotated value from the private file or explicitly rotates again; no request replays a secret. The operator can force-rotate or disable any user via `--maintenance` |
+| Rotation | Self-service: web UI → user settings → "Rotate token" (new token shown ONCE in the successful response; old hash invalid immediately; the session's relay sends `token.set` and atomically rewrites `user.token`, since the web server cannot write the store) or `{project_name}-cli token rotate` from the user's own shell (peer-credential-verified over `{internal_name}_server.sock`, atomically rewrites `{cli_config_dir}/user.token` and does not print the secret). If a web response is lost, the user reads the already-rotated value from the private file or explicitly rotates again; no request replays a secret. The operator can force-rotate or disable any user via `{project_name} --maintenance` |
 | Broker/database consistency | Each broker token record has an integer `generation` incremented for every successful `web` set/revoke. A mutation is committed by writing the complete broker file to a same-directory temporary file, fsyncing it, renaming it, then fsyncing the directory; only after that durable commit does the broker acknowledge the mutation. The web database mirror is then upserted in one transaction with `username`, `uid`, `token_hash` (or NULL), `status`, `token_generation`, and timestamps. The database never becomes the authority for token validity: in System Service Mode every login hash match is confirmed through the private `broker.auth.resolve` channel against the broker's current record, and a stale mirror alone never authorizes a login. A database failure does not roll back a broker commit: return `-32001`, queue/retry the mirror update, and use the authoritative broker record for token validity. At broker startup and database reconnect, replay every record whose generation is newer than the mirror; updates are idempotent, and a crash after the database commit but before acknowledgment is harmless. A retried set/revoke with the already committed hash/state returns the existing generation without incrementing it. No raw token is included in this synchronization or its logs. |
 | Scope | Never operator-scope — a `sys_` token grants access to its own user's context only; `server.token` remains the sole operator credential |
 | Per-user records | Every project table that holds a system user's records carries `username TEXT NOT NULL REFERENCES system_users(username) ON DELETE CASCADE` and an index on it (the database connection enforces foreign keys). The rule is mechanical: `data export --user` and `data delete --user` find those tables from the schema's foreign keys, so no table is ever listed, in IDEA.md or anywhere else. The one exception is a table that must be kept for a legal or contractual reason: IDEA.md declares it (name and reason), it carries `username` without the foreign key, and `data delete` replaces the value with the anonymized id |
@@ -11749,7 +11784,7 @@ func RequestIDMiddleware(next http.Handler) http.Handler {
 
 ## CLI, TUI and GUI
 
-**CLI/TUI run in the default static `{project_name}` binary; GUI runs in the separate optional GUI artifact when IDEA.md declares it.** There is no separate client/server product, no `src/client/`, and no connection to a server URL. They always run as the invoking user and reach other instances only over the local sockets (PART 4 → "Instance Registry & Sockets"): no HTTP, no token, no web API. The web UI is their extension in a browser.
+**CLI/TUI run in the required static `{project_name}-cli` binary; GUI runs in the separate `{project_name}-cli-gui` artifact when IDEA.md declares it.** The client and server are distinct executables in one product. The client runs as the invoking user and reaches local instances through the socket contract in PART 4; remote client operations use the server API and its documented authentication. The web UI is served by `{project_name}`.
 
 | Surface | Starts when |
 |---|---|
@@ -11817,13 +11852,13 @@ display:
 **Exit-immediately flags (NEVER launch TUI):**
 ```bash
 # Print help, exit
-{project_name} -h
+{project_name}-cli -h
 # Print help, exit
-{project_name} --help
+{project_name}-cli --help
 # Print version, exit
-{project_name} -v
+{project_name}-cli -v
 # Print version, exit
-{project_name} --version
+{project_name}-cli --version
 ```
 
 **Config flags (still launch TUI):**
@@ -11831,7 +11866,7 @@ display:
 # TUI mode
 {project_name}
 # TUI mode (with dev.yml)
-{project_name} --config dev
+{project_name}-cli --config dev
 ```
 
 **Command/args (CLI mode):**
@@ -11839,9 +11874,9 @@ display:
 # CLI mode
 {project_name} list
 # CLI mode (search)
-{project_name} golang tutorials
+{project_name}-cli golang tutorials
 # CLI mode (paste file)
-{project_name} notes.txt
+{project_name}-cli notes.txt
 ```
 
 ```go
@@ -11899,7 +11934,7 @@ func detectMode(args []string) string {
 
 | Mode | When Used | Requirements |
 |------|-----------|--------------|
-| **GUI** | Native display available, CLI binary only | X11, Wayland, Windows, macOS |
+| **GUI** | Native display available, GUI client artifact built and declared | X11, Wayland, Windows, macOS |
 | **TUI** | Terminal available, interactive | TTY, SSH, mosh, screen, tmux |
 | **CLI** | Command provided or piped output | Any environment; ANSI and emojis require stdout TTY |
 | **Headless** | No display, no TTY | Daemon, service, cron |
@@ -12246,7 +12281,7 @@ if env.IsAutoDetectDisplayModeGUI() {
 
 | DisplayMode | Priority | When Auto-Detected | CLI Binary Behavior |
 |-------------|----------|-------------------|---------------------|
-| **DisplayModeGUI** | 1 | Native display, no remote | Launch native GUI (`gogpu/ui`) in the separate `gui` build; the default static client uses the TUI ("GUI build separation") |
+| **DisplayModeGUI** | 1 | Native display, no remote | Launch native GUI (`gogpu/ui`) in the separate `{project_name}-cli-gui` build; the required static client uses the TUI ("GUI build separation") |
 | **DisplayModeTUI** | 2 | Interactive terminal | Launch bubbletea TUI |
 | **DisplayModeCLI** | 3 | Command provided or piped, or interactive terminal with `TERM=dumb` | Text output; ANSI and emojis only when stdout is a TTY and policy allows them |
 | **DisplayModeHeadless** | 4 | No display, no TTY and no command given | Runs headless (PART 4 → "Headless") |
@@ -12262,12 +12297,12 @@ if env.IsAutoDetectDisplayModeGUI() {
 | **Windows** | `github.com/gogpu/ui` + `github.com/gogpu/gogpu` | Pure Go, no cgo — DX12 via `goffi` |
 | **BSD** | none | `gogpu/gogpu`'s windowing layer does not implement BSD yet (stubbed via build tags). Compile GUI support out on `freebsd`/`netbsd`/`openbsd` (`caps.GUISupported == false`); automatic mode falls back to TUI, or CLI if no TTY; a forced `gui` mode fails with `gui_unavailable` |
 
-**GUI build separation (REQUIRED).** `gogpu` loads the platform's graphics libraries through `goffi`, so a binary that contains it depends on the system dynamic loader even with `CGO_ENABLED=0` (built in the Alpine toolchain on Linux, that is the musl loader): it is NOT a static, cross-distribution binary and it would not even start in a Debian test container. The GUI is therefore compiled out of every default build. The default client `{project_name}-{os}-{arch}` (and the server and the TUI) is built WITHOUT the `gui` build tag: fully static, runs on every distribution, and `caps.GUISupported` is `false`, so automatic mode resolves to the TUI; an explicitly forced `display.mode: gui` still fails with `gui_unavailable` and never degrades. The GUI is a separate, OPTIONAL artifact `{project_name}-gui-{os}-{arch}`, built with `-tags gui` for Linux, macOS and Windows only; it is documented as dynamically linked (on Linux it needs the loader of the toolchain that built it) and desktop-only, and the update flow of the static client never replaces it.
+**GUI build separation (REQUIRED).** `gogpu` loads the platform's graphics libraries through `goffi`, so a binary that contains it depends on the system dynamic loader even with `CGO_ENABLED=0` (built in the Alpine toolchain on Linux, that is the musl loader): it is NOT a static, cross-distribution binary and it would not even start in a Debian test container. The GUI is therefore compiled out of every default build. The default client `{project_name}-cli-{os}-{arch}` and server `{project_name}-{os}-{arch}` are built WITHOUT the `gui` build tag and remain static. When IDEA.md declares GUI, `{project_name}-cli-gui-{os}-{arch}` is a separate optional build of `./src/client` with `-tags gui` for Linux, macOS and Windows only; it is documented as dynamically linked (on Linux it needs the loader of the toolchain that built it) and desktop-only. The static client update flow never replaces the GUI client artifact.
 
 **One toolkit, one implementation, every platform GUI is supported on.** `gogpu/ui` (+ `gogpu/gogpu` for windowing) is cross-platform in a single codebase for Linux/macOS/Windows — there is no per-OS launcher file and no `runtime.GOOS` dispatch. `gioui.org` (Gio) and `fyne.io/fyne/v2` are **NOT compliant** — both require cgo on Linux (Gio's own install docs list `libwayland-dev`/`libx11-dev`/`libxkbcommon-x11-dev`/etc.; Fyne is built on `go-gl`/`glfw`) and are therefore banned project-wide, not just discouraged.
 
 ```go
-// src/ui/gui/gui.go
+// src/client/gui/gui.go
 //go:build gui
 
 package gui
@@ -13042,7 +13077,7 @@ A project default has no environment variable unless the project adds an exact r
 
 #### Shell Completions (Built-in, NON-NEGOTIABLE)
 
-**ALL binaries (server, client) MUST support shell completions. Built into binary - no separate files.**
+**The required server and client binaries, and the optional agent when built, MUST support shell completions. Built into each binary — no separate files.**
 
 | Flag | Description |
 |------|-------------|
@@ -13054,15 +13089,15 @@ A project default has no environment variable unless the project adds an exact r
 **`--shell init` is just a convenience wrapper:**
 ```bash
 # These are equivalent:
-eval "$({project_name} --shell init)"
+eval "$({project_name}-cli --shell init)"
 # if $SHELL=/bin/bash
-eval "$({project_name} --shell init bash)"
+eval "$({project_name}-cli --shell init bash)"
 
 # init outputs the eval command, completions outputs the script:
-# → source <({project_name} --shell completions bash)
-{project_name} --shell init
+# → source <({project_name}-cli --shell completions bash)
+{project_name}-cli --shell init
 # → (actual completion script)
-{project_name} --shell completions
+{project_name}-cli --shell completions
 ```
 
 **Supported shells:**
@@ -13084,8 +13119,8 @@ eval "$({project_name} --shell init bash)"
 - Auto-detect extracts shell name from `$SHELL` path (e.g., `/bin/bash` → `bash`)
 
 **Completion behavior (every generated script MUST):**
-- **Any position, any order.** Completion works at any cursor position and for command and flags in any order: `{project_name} {command} {flag} <tab>` and `{project_name} {flag} <tab> {command}` complete alike. The script reads the whole line typed so far, never only the previous word.
-- **Flag values.** After a flag that takes a value, `<tab>` offers that flag's values: `--shell` offers `completions` and `init`, `--format` offers `table`, `json` and `plain`, `--color` offers `auto` and the on/off forms, `--service` offers its actions, `--maintenance` offers its sub-commands. A flag whose value is a path offers files or directories (the server's `--config`, `--data`, `--log`, `--cache`, `--backup` and `--pid`).
+- **Any position, any order.** Completion works at any cursor position and for command and flags in any order, using each executable's own command namespace: `{project_name} --maintenance backup --include-data <tab>` and `{project_name}-cli {command} {flag} <tab>` complete alike. The script reads the whole line typed so far, never only the previous word.
+- **Flag values.** After a flag that takes a value, `<tab>` offers that flag's values: `--shell` offers `completions` and `init`, `--format` offers `table`, `json` and `plain`, `--color` offers `auto` and the on/off forms. The server binary offers `--service` actions and `--maintenance` subcommands; the client offers its client commands. A flag whose value is a path offers files or directories (the server's `--config`, `--data`, `--log`, `--cache`, `--backup` and `--pid`).
 - **Scoped to the command.** Once a command is on the line, `<tab>` offers that command's own flags and values; the global flags stay available at every position.
 - **No repeats.** A flag already on the line is not offered again, unless the flag is repeatable.
 - **Dynamic values come from the binary.** Values that depend on state (the client's `--config` profile names, the list of shells for `--shell`) are asked of the binary at completion time and are never hardcoded in the script.
@@ -13095,29 +13130,29 @@ eval "$({project_name} --shell init bash)"
 **Usage examples:**
 ```bash
 # Explicit shell specification
-{project_name} --shell completions bash > ~/.local/share/bash-completion/completions/{project_name}
-{project_name} --shell completions zsh > ~/.zsh/completions/_{project_name}
-{project_name} --shell completions powershell > ~/Documents/PowerShell/completions/{project_name}.ps1
+{project_name}-cli --shell completions bash > ~/.local/share/bash-completion/completions/{project_name}-cli
+{project_name}-cli --shell completions zsh > ~/.zsh/completions/_{project_name}-cli
+{project_name}-cli --shell completions powershell > ~/Documents/PowerShell/completions/{project_name}-cli.ps1
 
 # Auto-detect shell (omit SHELL argument)
-{project_name} --shell completions > ~/completions/{project_name}
+{project_name}-cli --shell completions > ~/completions/{project_name}-cli
 # auto-detect, print init
-{project_name} --shell init
+{project_name}-cli --shell init
 # auto-detect in eval
-eval "$({project_name} --shell init)"
+eval "$({project_name}-cli --shell init)"
 
 # Specific shell init
-eval "$({project_name} --shell init bash)"
-{project_name} --shell init fish | source
+eval "$({project_name}-cli --shell init bash)"
+{project_name}-cli --shell init fish | source
 ```
 
 **Add to shell rc file:**
 ```bash
 # ~/.bashrc, ~/.zshrc, ~/.config/fish/config.fish, etc.
 # server (auto-detect)
-eval "$({project_name} --shell init)"
+eval "$({project_name}-cli --shell init)"
 # client (auto-detect)
-eval "$({project_name} --shell init)"
+eval "$({project_name}-cli --shell init)"
 ```
 
 **Why built-in (not separate files):**
@@ -13275,24 +13310,24 @@ Each project defines its own commands based on its API.
 ```bash
 # Bare args = search term (no --query flag needed)
 # Search for "golang tutorials"
-{project_name} golang tutorials
+{project_name}-cli golang tutorials
 # Quoted = exact match
-{project_name} "exact phrase"
+{project_name}-cli "exact phrase"
 # Flags before search term OK
-{project_name} --limit 5 golang
+{project_name}-cli --limit 5 golang
 ```
 
 **Content/Paste Services:**
 ```bash
 # Detection order: stdin → file → directory → text
 # stdin detected → paste stdin
-echo "hello" | {project_name}
+echo "hello" | {project_name}-cli
 # File exists → paste file content
-{project_name} notes.txt
+{project_name}-cli notes.txt
 # Directory → error or list
-{project_name} /path/to/dir
+{project_name}-cli /path/to/dir
 # Not file → paste as text
-{project_name} "some text here"
+{project_name}-cli "some text here"
 ```
 
 **Detection Logic:**
@@ -13338,9 +13373,9 @@ func detectInput(args []string) (content string, source string) {
 **Explicit flags still work (override detection):**
 ```bash
 # Force file mode
-{project_name} --file notes.txt
+{project_name}-cli --file notes.txt
 # Force text mode (not file)
-{project_name} --text "notes.txt"
+{project_name}-cli --text "notes.txt"
 ```
 
 ### TUI Requirements
@@ -14709,7 +14744,7 @@ SQLite allows ONE writer at a time. Without the rules below, concurrent requests
 | Batches | Cleanup, retention, audit purge and import work in batches of at most 500 rows per transaction, with a short yield between batches (the scheduler tasks of PART 19). `VACUUM` runs only from a maintenance task on the write handle, never inside a transaction and never during a request |
 | Hot counters | Rate-limit counters, request metrics, session `last_used` and other per-request bookkeeping are NOT written per request. They live in memory and one goroutine flushes them every 30 s and on shutdown, in one transaction per database file (a single transaction cannot span `server.db` and `users.db`): a failed flush of one file leaves its counters in memory for the next flush and never blocks or rolls back the other. `last_used` (a token's `last_used_at`, and a session's where the template has sessions) is updated only when the stored value is older than 60 seconds and then reaches the database with the next flush, so a token or session is written at most once a minute |
 | Retry | `Write` makes at most 5 attempts (the first one and 4 retries) on a busy or locked error (`SQLITE_BUSY`, `SQLITE_LOCKED` and their extended codes) with exponential backoff (25 ms base, doubled each time) plus jitter, always inside the context deadline. A callback is never retried after its commit succeeded |
-| One process | Only the server process writes the file. A CLI or `--maintenance` command that runs while the server is up uses the same store helper (same pragmas, same busy timeout, short transactions). A second server instance is refused by the PID check; `--maintenance restore` requires the server to be stopped (the WebUI and API restore run the same flow inside the running server, see "Restore Behavior"). A CLI or `--maintenance` command started as root drops to `{internal_name}:{internal_name}` (after creating any missing directory and repairing ownership as start steps 8b-8d do) BEFORE it opens the database or writes any app file, so no `-wal`, `-shm`, database, backup, key or `secrets.yml` file is ever left owned by root (the ONE exception is the step that replaces the installed binary, `--update yes` and the install step of `--maintenance update`: it stays root because replacing the binary needs it, and it touches only the binary path and its temporary sibling; every other update command, `--update check` and `--update branch` included, drops to the service user like any other command before it writes update state or `server.yml`): such a file makes every write of the server fail with `attempt to write a readonly database` (or a permission error) until the next start repairs it |
+| One process | Only the server process writes the file. A `{project_name}-cli` command or server-side `{project_name} --maintenance` command that runs while the server is up uses the same store helper (same pragmas, same busy timeout, short transactions). A second server instance is refused by the PID check; `{project_name} --maintenance restore` requires the server to be stopped (the WebUI and API restore run the same flow inside the running server, see "Restore Behavior"). An ordinary client command or a server `--maintenance` command started as root drops to `{internal_name}:{internal_name}` (after creating any missing directory and repairing ownership as start steps 8b-8d do) BEFORE it opens the database or writes any app file, so no `-wal`, `-shm`, database, backup, key or `secrets.yml` file is ever left owned by root (the ONE exception is the step that replaces the installed server binary, `{project_name} --update yes` and the install step of `{project_name} --maintenance update`: it stays root because replacing the binary needs it, and it touches only the binary path and its temporary sibling; every other update command, `{project_name} --update check` and `{project_name} --update branch` included, drops to the service user like any other command before it writes update state or `server.yml`): such a file makes every write of the server fail with `attempt to write a readonly database` (or a permission error) until the next start repairs it |
 | Location | A local disk only, never NFS, SMB or a FUSE mount. The `-wal` and `-shm` files stay next to the database. In Docker the data volume is a local volume or bind mount |
 | Backups | The SQLite online backup API or `VACUUM INTO` through the write handle, never `cp` of a live file |
 | Shutdown | After in-flight requests drain: `PRAGMA wal_checkpoint(TRUNCATE)`, then close `readDB`, then `writeDB` |
@@ -15300,7 +15335,7 @@ If the application downloads updates or remote content:
 - never run downloaded code implicitly
 - document trust assumptions in IDEA.md
 
-Plugin downloads are an additional case and apply only when IDEA.md defines a hardened plugin contract per PART 0 → "Single Static Binary"; the four rules above apply to them as well.
+Plugin downloads are an additional case and apply only when IDEA.md defines a hardened plugin contract per PART 0 → "Statically Linked Artifacts"; the four rules above apply to them as well.
 
 See PART 21 → UPDATE COMMAND for the update mechanism itself.
 
@@ -22721,13 +22756,13 @@ started on {startup_datetime}
 **--color flag (ANSI color only; the layout never changes):**
 ```bash
 # Force colors on (TTY only; also under TERM=dumb; never under a non-empty NO_COLOR)
-{project_name} --color=on
+{project_name}-cli --color=on
 
 # Force colors off
-{project_name} --color=off
+{project_name}-cli --color=off
 
 # Auto-detect (default) - respects NO_COLOR, TERM, TTY
-{project_name} --color=auto
+{project_name}-cli --color=auto
 ```
 
 ### Console vs Logs
@@ -22884,7 +22919,7 @@ Startup (for configured FQDN)
 
 ## Single-Binary Embedding
 
-**This is not an optional add-on frontend bolted onto an API — the frontend below is embedded into the default static server binary and the separate GUI artifact when IDEA.md declares GUI.** There is no separate frontend deployment or web server: every template, stylesheet, script, image, font, and manifest file described in this PART is embedded into the same binary as the server (via `go:embed`, see "Embedding Templates" below) and served by the same process that answers `/api/*`. One binary, one process, one deployment — frontend and server are inseparable at build and runtime.
+**This is not an optional add-on frontend bolted onto an API — the frontend below is embedded into the `{project_name}` server binary.** There is no separate frontend deployment or web server: every template, stylesheet, script, image, font, and manifest file described in this PART is embedded into the same server binary (via `go:embed`, see "Embedding Templates" below) and served by the same process that answers `/api/*`. The required `{project_name}-cli` and optional GUI client artifact are separate native clients.
 
 ## Optional-Feature Gating
 
@@ -28955,7 +28990,7 @@ Full CSS rules (custom properties, theming, layout): see "CSS Rules" earlier in 
 | CSS variables | `static/css/common.css`, in its `:root {}` block (embedded in the binary with the other static assets) | Theme-specific CSS custom properties: the one canonical location, never copied into templates; there is no separate `variables.css` |
 | **TUI theming** | `src/ui/tui/styles.go` | Lipgloss styles from palette |
 | **CLI colors** | `src/ui/cli/output.go` | ANSI colors from palette |
-| **GUI theming** | `src/ui/gui/theme_*.go` | Native widget theming |
+| **GUI theming** | `src/client/gui/theme_*.go` | Native widget theming |
 
 ### Unified Color Palette
 
@@ -29058,7 +29093,7 @@ var TerminalPaletteLight = TerminalPalette{
 
 **Native GUI does NOT consume the literal hex palette above either** —
 native widget theming should follow the OS, not a custom app palette.
-`src/ui/gui/theme_*.go` only detects light/dark (see System Theme
+`src/client/gui/theme_*.go` only detects light/dark (see System Theme
 Detection below) and lets the toolkit (`gogpu/ui`) apply its
 own light/dark widget theme; it does not paint individual widgets with
 the hex values from `ThemePaletteDark`/`ThemePaletteLight`.
@@ -29073,7 +29108,7 @@ the hex values from `ThemePaletteDark`/`ThemePaletteLight`.
 | **Windows** | Registry `AppsUseLightTheme` | 0 = dark, 1 = light |
 | **Terminal** | Parse the final semicolon-delimited decimal `COLORFGBG` field as the background index: `0`–`6` means dark, `7`–`15` means light; missing, malformed, or out-of-range values fall back to dark | Terminal-specific |
 
-**See PART 2 for the native GUI/TUI/CLI surfaces of this same product:** CLI/TUI in the default static binary and GUI in the separate artifact when IDEA.md declares it.
+**See PART 2 for the native GUI/TUI/CLI surfaces of this same product:** the required static client provides CLI/TUI, and the separate GUI client artifact provides GUI/TUI/CLI together when declared; the server executable provides the web frontend and API.
 
 For terminal theme selection, an explicit `tui.theme: dark` or `light` wins. `tui.theme: system` uses the `COLORFGBG` rule above; invalid or missing values use dark. The CLI accepts `dark`, `light`, or `system` for `tui.theme`; there is no separate `theme.mode` key.
 
@@ -36475,7 +36510,7 @@ func (ws *windowsService) Execute(args []string, r <-chan svc.ChangeRequest, s c
 
 # PART 23: TESTING, QUALITY & DEBUGGING
 
-> This PART defines testing, quality gates, debugging and performance rules for the native GUI/TUI/CLI surfaces and the server surfaces in this combined application, including host safety, Docker isolation, coverage, route testing, and process/file cleanup. Quality-gate tooling (`go vet`, `golangci-lint`, `go test -race`, `govulncheck`) is stated once and applies to the whole binary — native surfaces and server surfaces alike, since both ship in the same binary.
+> This PART defines testing, quality gates, debugging and performance rules for the native GUI/TUI/CLI client, server, and optional agent surfaces, including host safety, Docker isolation, coverage, route testing, and process/file cleanup. Quality-gate tooling (`go vet`, `golangci-lint`, `go test -race`, `govulncheck`) applies to every shipped executable built from the shared source tree.
 
 ## Required Quality Gates
 
@@ -37526,7 +37561,7 @@ fi
 
 **Every operator route (`server.token`, `adm_`) is tested with five requests, in `docker.sh` and `incus.sh` alike:** no `Authorization` header → `401`; a wrong token → `401`; an owner or linked token (`own_`) → `403` (only where the project has an owner-token model, API and HYBRID; a SERVER project has no `own_` token, so that request is simply the wrong-token case); the real `server.token` read from `secrets.yml` inside the test container → `200`, meaning authentication succeeds (a route that deliberately answers with another status keeps its own documented status, for example `/debug/error500` answers `500` after authenticating, and the suite asserts that status for it); and the same route with the token in a query string → `401` (a URL is never a credential). The token value is never echoed: scripts pass it through a variable and print only the route and the status. An internal route that explicitly hides itself with `404` on source or authentication failure is tested against that documented `404` for those failure cases instead of the generic `401`; a valid operator token still checks the route's documented success status.
 
-**CLI full functionality:** the built client runs against its local server through the documented local IPC contract (not just `--help`); it does not use a linked API token or remote HTTP access. Check `--version`, a status or health command, one read command and one write command when the project defines one, each with exit code `0` and expected output, plus one failure case with a non-zero exit and clear message. A project with no write command runs a second read check instead; a project with no applicable authenticated CLI call uses an unknown-command or unknown-resource failure case. Operator-token route checks remain separate and use the server-side token only on routes that require it.
+**CLI full functionality:** the built client exercises its documented local socket and remote server API operations (not just `--help`). Use only the credentials and connection settings its documented CLI contract requires; never embed an operator token in the binary. Check `--version`, a status or health command, one read command and one write command when the project defines one, each with exit code `0` and expected output, plus one failure case with a non-zero exit and clear message. A project with no write command runs a second read check instead; a project with no applicable authenticated CLI call uses an unknown-command or unknown-resource failure case. Operator-token route checks remain separate and use the server-side token only on routes that require it.
 
 #### tests/docker.sh
 
@@ -38203,11 +38238,11 @@ See PART 8, "Shell Completions (Built-in, NON-NEGOTIABLE)" above, for full imple
 
 ```bash
 # Generate and install completions (prints to stdout, user redirects)
-{project_name} --shell completions bash > /etc/bash_completion.d/{project_name}
+{project_name}-cli --shell completions bash > /etc/bash_completion.d/{project_name}-cli
 
 # Or use eval in shell rc file
-eval "$({project_name} --shell init)"
-eval "$({project_name} --shell init)"
+eval "$({project_name}-cli --shell init)"
+eval "$({project_name}-cli --shell init)"
 ```
 
 | Advantage | Description |
@@ -38723,20 +38758,22 @@ Before running any `rm -rf`:
 
 # PART 24: CI/CD, RELEASES & AUTOMATION
 
-> This PART defines the combined application's CI/CD policy, workflow permissions, action pinning, required provider workflows, post-push verification, Docker-wrapped steps, and release integrity. The merged pipeline builds the default static application/server binaries, optional GUI binaries when IDEA.md declares GUI, and the server-mode Docker image from the default binary in the SAME workflow run — there is no separate server-only CI pipeline versus application-only CI.
+> This PART defines the combined application's CI/CD policy, workflow permissions, action pinning, required provider workflows, post-push verification, Docker-wrapped steps, and release integrity. The merged pipeline builds the required server and client binaries, the optional GUI client and agent artifacts when IDEA.md declares them, and the server-mode Docker image from the server binary in the SAME workflow run — there is no separate server-only CI pipeline versus application-only CI.
 
 ## Single Pipeline, Dual Artifact Class
 
-This product has a default static application/server binary and, when IDEA.md declares a GUI, a separate GUI artifact; both use the same core and the same server persona (PART 2 → "Application & Server Model"). The server-mode Docker image is built from the default static artifact. All artifacts are produced, tested, and released from the **same** CI pipeline — there is no separate "server CI" and "app CI". Every stable, beta and devel binary workflow has a test job that runs the complete language test suite; its artifact-build job depends on that test job, and the release job depends on the successful artifact build. Docker image workflows also run the full test suite before either image build. Concretely:
+This product has separate required server and client binaries, a separate GUI client artifact when IDEA.md declares GUI, and an optional agent binary when IDEA.md declares the agent (PART 2 → "Application & Server Model"). The server-mode Docker image is built from the server artifact. All artifacts are produced, tested, and released from the **same** CI pipeline — there is no separate "server CI" and "app CI". Every stable, beta and devel binary workflow has a test job that runs the complete language test suite; its artifact-build job depends on that test job, and the release job depends on the successful artifact build. Docker image workflows also run the full test suite before either image build. Concretely:
 
 | Artifact class | Produced by | Where |
 |---|---|---|
-| Default static binaries (8-target matrix: linux/darwin/windows/freebsd × amd64/arm64) | `go build` with `CGO_ENABLED=0` + `GOOS`/`GOARCH` (see "Suggested CI Steps" below) | `release.yml` / `beta.yml` / `devel.yml` build job |
+| Required server binaries (8-target matrix: linux/darwin/windows/freebsd × amd64/arm64) | `go build` with `CGO_ENABLED=0` + `GOOS`/`GOARCH` (see "Suggested CI Steps" below) | `release.yml` / `beta.yml` / `devel.yml` build job |
+| Required client binaries (same 8-target matrix) | `go build` with `CGO_ENABLED=0` + `GOOS`/`GOARCH`, named `{project_name}-cli-{GOOS}-{GOARCH}{.ext}` | The same release build job |
 | Optional GUI binaries (when IDEA.md declares GUI; Linux, macOS and Windows) | `go build -tags gui` with `CGO_ENABLED=0`; dynamically linked to the platform graphics loader | The same release build job |
+| Optional agent binaries (when IDEA.md declares agent; supported targets in PART 0) | `go build` with `CGO_ENABLED=0` + `GOOS`/`GOARCH`, named `{project_name}-agent-{GOOS}-{GOARCH}{.ext}` | The same release build job |
 | Server-mode Docker image | `docker buildx build` against `docker/Dockerfile` | `docker.yml` |
 | Database migration check | Run migrations against a throwaway DB container before the image is tagged/pushed; fail the job on migration error (PART 10 → "Database") | `docker.yml` or a dedicated `migrate-check` job gating `build-standard` |
 
-The release job MUST NOT publish the Docker image (server-mode artifact) unless the default static binaries from the same commit/tag have passed `test` and `build`; when IDEA.md declares GUI, the GUI artifacts must pass those same gates. A commit that breaks server-mode startup or migrations is exactly as release-blocking as one that breaks the CLI/TUI or declared GUI build.
+The release job MUST NOT publish the Docker image (server-mode artifact) unless both required server and client binaries from the same commit/tag have passed `test` and `build`; when IDEA.md declares GUI or agent, those artifacts must pass the same gates. A commit that breaks server startup or migrations is exactly as release-blocking as one that breaks the client or declared GUI/agent build.
 
 ## CI/CD Rules
 
@@ -39072,11 +39109,14 @@ docker run --rm --name "${PROJECT_NAME}-$(head -c6 /dev/urandom | od -An -tx1 | 
 
 # License enumeration and attribution-drift check:
 # Regenerate the GENERATED region and compare to committed.
+mkdir -p "${PROJECT_TMP_DIR:?set to the stable project temp root}/runs"
+LICENSE_CHECK_DIR="$(mktemp -d "$PROJECT_TMP_DIR/runs/license-check-XXXXXX")"
+trap 'rm -rf "$LICENSE_CHECK_DIR"' EXIT
 docker run --rm --name "${PROJECT_NAME}-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)" \
   -v "$PWD":/app:ro -w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false \
-  casjaysdev/go:latest go-licenses report ./... > LICENSE.generated.md
-sed -n '/<!-- GENERATED:/,$p' LICENSE.md > LICENSE.committed-generated.md
-diff LICENSE.committed-generated.md LICENSE.generated.md
+  casjaysdev/go:latest go-licenses report ./... > "$LICENSE_CHECK_DIR/LICENSE.generated.md"
+sed -n '/<!-- GENERATED:/,$p' LICENSE.md > "$LICENSE_CHECK_DIR/LICENSE.committed-generated.md"
+diff "$LICENSE_CHECK_DIR/LICENSE.committed-generated.md" "$LICENSE_CHECK_DIR/LICENSE.generated.md"
 
 # VERSION comes from the CI version rule (release = pushed tag with a leading v or V stripped); never from release.txt
 # Build statically linked release binaries (one per supported target).
@@ -39577,34 +39617,49 @@ jobs:
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src
+          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
+          if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/agent; fi
 
 
       # Optional GUI client: a separate, dynamically linked artifact for Linux, macOS and Windows only, never BSD (PART 8 "GUI build separation")
       - name: Build GUI build
-        if: hashFiles('src/ui/gui/**') != '' && matrix.goos != 'freebsd'
+        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src
+          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
 
       - name: Upload server artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+
+      - name: Upload CLI artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+
+      - name: Upload Agent artifact
+        if: hashFiles('src/agent/**') != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
           # release-job artifacts may use up to 30; build-job CI artifacts use 7
           retention-days: 7
 
 
       - name: Upload GUI build artifact
-        if: hashFiles('src/ui/gui/**') != '' && matrix.goos != 'freebsd'
+        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          name: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
           # release-job artifacts may use up to 30; build-job CI artifacts use 7
           retention-days: 7
 
@@ -39822,34 +39877,49 @@ jobs:
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src
+          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
+          if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/agent; fi
 
 
       # Optional GUI client: a separate, dynamically linked artifact for Linux, macOS and Windows only, never BSD (PART 8 "GUI build separation")
       - name: Build GUI build
-        if: hashFiles('src/ui/gui/**') != '' && matrix.goos != 'freebsd'
+        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src
+          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
 
       - name: Upload server artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+
+      - name: Upload CLI artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+
+      - name: Upload Agent artifact
+        if: hashFiles('src/agent/**') != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
           # release-job artifacts may use up to 30; build-job CI artifacts use 7
           retention-days: 7
 
 
       - name: Upload GUI build artifact
-        if: hashFiles('src/ui/gui/**') != '' && matrix.goos != 'freebsd'
+        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          name: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
           # release-job artifacts may use up to 30; build-job CI artifacts use 7
           retention-days: 7
 
@@ -40041,34 +40111,49 @@ jobs:
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src
+          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
+          if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/agent; fi
 
 
       # Optional GUI client: a separate, dynamically linked artifact for Linux, macOS and Windows only, never BSD (PART 8 "GUI build separation")
       - name: Build GUI build
-        if: hashFiles('src/ui/gui/**') != '' && matrix.goos != 'freebsd'
+        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src
+          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
 
       - name: Upload server artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+
+      - name: Upload CLI artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+
+      - name: Upload Agent artifact
+        if: hashFiles('src/agent/**') != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
           # release-job artifacts may use up to 30; build-job CI artifacts use 7
           retention-days: 7
 
 
       - name: Upload GUI build artifact
-        if: hashFiles('src/ui/gui/**') != '' && matrix.goos != 'freebsd'
+        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          name: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
           # release-job artifacts may use up to 30; build-job CI artifacts use 7
           retention-days: 7
 
@@ -40804,34 +40889,49 @@ jobs:
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src
+          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
+          if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/agent; fi
 
 
       # Optional GUI client: a separate, dynamically linked artifact for Linux, macOS and Windows only, never BSD (PART 8 "GUI build separation")
       - name: Build GUI build
-        if: hashFiles('src/ui/gui/**') != '' && matrix.goos != 'freebsd'
+        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src
+          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
 
       - name: Upload server artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+
+      - name: Upload CLI artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+
+      - name: Upload Agent artifact
+        if: hashFiles('src/agent/**') != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
           # release-job artifacts may use up to 30; build-job CI artifacts use 7
           retention-days: 7
 
 
       - name: Upload GUI build artifact
-        if: hashFiles('src/ui/gui/**') != '' && matrix.goos != 'freebsd'
+        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          name: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
           # release-job artifacts may use up to 30; build-job CI artifacts use 7
           retention-days: 7
 
@@ -41044,34 +41144,49 @@ jobs:
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src
+          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
+          if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/agent; fi
 
 
       # Optional GUI client: a separate, dynamically linked artifact for Linux, macOS and Windows only, never BSD (PART 8 "GUI build separation")
       - name: Build GUI build
-        if: hashFiles('src/ui/gui/**') != '' && matrix.goos != 'freebsd'
+        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src
+          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
 
       - name: Upload server artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+
+      - name: Upload CLI artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+
+      - name: Upload Agent artifact
+        if: hashFiles('src/agent/**') != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
           # release-job artifacts may use up to 30; build-job CI artifacts use 7
           retention-days: 7
 
 
       - name: Upload GUI build artifact
-        if: hashFiles('src/ui/gui/**') != '' && matrix.goos != 'freebsd'
+        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          name: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
           # release-job artifacts may use up to 30; build-job CI artifacts use 7
           retention-days: 7
 
@@ -41259,34 +41374,49 @@ jobs:
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src
+          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
+          if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/agent; fi
 
 
       # Optional GUI client: a separate, dynamically linked artifact for Linux, macOS and Windows only, never BSD (PART 8 "GUI build separation")
       - name: Build GUI build
-        if: hashFiles('src/ui/gui/**') != '' && matrix.goos != 'freebsd'
+        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src
+          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
 
       - name: Upload server artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+
+      - name: Upload CLI artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+
+      - name: Upload Agent artifact
+        if: hashFiles('src/agent/**') != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
           # release-job artifacts may use up to 30; build-job CI artifacts use 7
           retention-days: 7
 
 
       - name: Upload GUI build artifact
-        if: hashFiles('src/ui/gui/**') != '' && matrix.goos != 'freebsd'
+        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          name: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
           # release-job artifacts may use up to 30; build-job CI artifacts use 7
           retention-days: 7
 
@@ -41903,6 +42033,7 @@ build:check:
   stage: build
   script:
     - go build -buildvcs=false -trimpath -o /dev/null ./src
+    - go build -buildvcs=false -trimpath -o /dev/null ./src/client
     - if [ -d "src/agent" ]; then go build -buildvcs=false -trimpath -o /dev/null ./src/agent; fi
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
@@ -41921,9 +42052,11 @@ build:linux-amd64:
   script:
     - mkdir -p binaries
     - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-linux-amd64 ./src
+    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-linux-amd64 ./src/client
+    - if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-linux-amd64 ./src/agent; fi
   artifacts:
     paths:
-      - binaries/${PROJECT_NAME}-linux-amd64*
+      - binaries/${PROJECT_NAME}-*linux-amd64*
     expire_in: 1 week
   rules:
     - if: $CI_COMMIT_TAG =~ /^[vV]?\d+\.\d+\.\d+$/
@@ -41937,9 +42070,11 @@ build:linux-arm64:
   script:
     - mkdir -p binaries
     - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-linux-arm64 ./src
+    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-linux-arm64 ./src/client
+    - if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-linux-arm64 ./src/agent; fi
   artifacts:
     paths:
-      - binaries/${PROJECT_NAME}-linux-arm64*
+      - binaries/${PROJECT_NAME}-*linux-arm64*
     expire_in: 1 week
   rules:
     - if: $CI_COMMIT_TAG =~ /^[vV]?\d+\.\d+\.\d+$/
@@ -41953,9 +42088,11 @@ build:darwin-amd64:
   script:
     - mkdir -p binaries
     - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-darwin-amd64 ./src
+    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-darwin-amd64 ./src/client
+    - if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-darwin-amd64 ./src/agent; fi
   artifacts:
     paths:
-      - binaries/${PROJECT_NAME}-darwin-amd64*
+      - binaries/${PROJECT_NAME}-*darwin-amd64*
     expire_in: 1 week
   rules:
     - if: $CI_COMMIT_TAG =~ /^[vV]?\d+\.\d+\.\d+$/
@@ -41969,9 +42106,11 @@ build:darwin-arm64:
   script:
     - mkdir -p binaries
     - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-darwin-arm64 ./src
+    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-darwin-arm64 ./src/client
+    - if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-darwin-arm64 ./src/agent; fi
   artifacts:
     paths:
-      - binaries/${PROJECT_NAME}-darwin-arm64*
+      - binaries/${PROJECT_NAME}-*darwin-arm64*
     expire_in: 1 week
   rules:
     - if: $CI_COMMIT_TAG =~ /^[vV]?\d+\.\d+\.\d+$/
@@ -41985,6 +42124,8 @@ build:windows-amd64:
   script:
     - mkdir -p binaries
     - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-windows-amd64.exe ./src
+    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-windows-amd64.exe ./src/client
+    - if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-windows-amd64.exe ./src/agent; fi
   artifacts:
     paths:
       - binaries/${PROJECT_NAME}-windows-amd64*.exe
@@ -42001,6 +42142,8 @@ build:windows-arm64:
   script:
     - mkdir -p binaries
     - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-windows-arm64.exe ./src
+    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-windows-arm64.exe ./src/client
+    - if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-windows-arm64.exe ./src/agent; fi
   artifacts:
     paths:
       - binaries/${PROJECT_NAME}-windows-arm64*.exe
@@ -42017,9 +42160,11 @@ build:freebsd-amd64:
   script:
     - mkdir -p binaries
     - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-freebsd-amd64 ./src
+    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-freebsd-amd64 ./src/client
+    - if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-freebsd-amd64 ./src/agent; fi
   artifacts:
     paths:
-      - binaries/${PROJECT_NAME}-freebsd-amd64*
+      - binaries/${PROJECT_NAME}-*freebsd-amd64*
     expire_in: 1 week
   rules:
     - if: $CI_COMMIT_TAG =~ /^[vV]?\d+\.\d+\.\d+$/
@@ -42033,9 +42178,11 @@ build:freebsd-arm64:
   script:
     - mkdir -p binaries
     - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-freebsd-arm64 ./src
+    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-freebsd-arm64 ./src/client
+    - if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-freebsd-arm64 ./src/agent; fi
   artifacts:
     paths:
-      - binaries/${PROJECT_NAME}-freebsd-arm64*
+      - binaries/${PROJECT_NAME}-*freebsd-arm64*
     expire_in: 1 week
   rules:
     - if: $CI_COMMIT_TAG =~ /^[vV]?\d+\.\d+\.\d+$/
@@ -42162,20 +42309,36 @@ build:beta:
     - mkdir -p binaries
     # Build all 8 platforms
     - GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-linux-amd64 ./src
+    - GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-linux-amd64 ./src/client
+    - if [ -d src/agent ]; then GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-linux-amd64 ./src/agent; fi
     - GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-linux-arm64 ./src
+    - GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-linux-arm64 ./src/client
+    - if [ -d src/agent ]; then GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-linux-arm64 ./src/agent; fi
     - GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-darwin-amd64 ./src
+    - GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-darwin-amd64 ./src/client
+    - if [ -d src/agent ]; then GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-darwin-amd64 ./src/agent; fi
     - GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-darwin-arm64 ./src
+    - GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-darwin-arm64 ./src/client
+    - if [ -d src/agent ]; then GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-darwin-arm64 ./src/agent; fi
     - GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-windows-amd64.exe ./src
+    - GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-windows-amd64.exe ./src/client
+    - if [ -d src/agent ]; then GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-windows-amd64.exe ./src/agent; fi
     - GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-windows-arm64.exe ./src
+    - GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-windows-arm64.exe ./src/client
+    - if [ -d src/agent ]; then GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-windows-arm64.exe ./src/agent; fi
     - GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-freebsd-amd64 ./src
+    - GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-freebsd-amd64 ./src/client
+    - if [ -d src/agent ]; then GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-freebsd-amd64 ./src/agent; fi
     - GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-freebsd-arm64 ./src
-    # Build CLI if exists
-    - if [ -d "src/ui/gui" ]; then GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-gui-linux-amd64 ./src; fi
-    - if [ -d "src/ui/gui" ]; then GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-gui-linux-arm64 ./src; fi
-    - if [ -d "src/ui/gui" ]; then GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-gui-darwin-amd64 ./src; fi
-    - if [ -d "src/ui/gui" ]; then GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-gui-darwin-arm64 ./src; fi
-    - if [ -d "src/ui/gui" ]; then GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-gui-windows-amd64.exe ./src; fi
-    - if [ -d "src/ui/gui" ]; then GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-gui-windows-arm64.exe ./src; fi
+    - GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-freebsd-arm64 ./src/client
+    - if [ -d src/agent ]; then GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-freebsd-arm64 ./src/agent; fi
+    # Build GUI client when IDEA.md declares GUI
+    - if [ -d "src/client/gui" ]; then GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-linux-amd64 ./src/client; fi
+    - if [ -d "src/client/gui" ]; then GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-linux-arm64 ./src/client; fi
+    - if [ -d "src/client/gui" ]; then GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-darwin-amd64 ./src/client; fi
+    - if [ -d "src/client/gui" ]; then GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-darwin-arm64 ./src/client; fi
+    - if [ -d "src/client/gui" ]; then GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-windows-amd64.exe ./src/client; fi
+    - if [ -d "src/client/gui" ]; then GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-windows-arm64.exe ./src/client; fi
     # Export VERSION via dotenv so release:beta (which only sees predefined CI
     # variables or dotenv-exported ones) can reuse the exact identity embedded
     # via LDFLAGS above, instead of recomputing its own timestamp
@@ -42279,20 +42442,36 @@ build:devel:
     - mkdir -p binaries
     # Build all 8 platforms
     - GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-linux-amd64 ./src
+    - GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-linux-amd64 ./src/client
+    - if [ -d src/agent ]; then GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-linux-amd64 ./src/agent; fi
     - GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-linux-arm64 ./src
+    - GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-linux-arm64 ./src/client
+    - if [ -d src/agent ]; then GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-linux-arm64 ./src/agent; fi
     - GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-darwin-amd64 ./src
+    - GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-darwin-amd64 ./src/client
+    - if [ -d src/agent ]; then GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-darwin-amd64 ./src/agent; fi
     - GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-darwin-arm64 ./src
+    - GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-darwin-arm64 ./src/client
+    - if [ -d src/agent ]; then GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-darwin-arm64 ./src/agent; fi
     - GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-windows-amd64.exe ./src
+    - GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-windows-amd64.exe ./src/client
+    - if [ -d src/agent ]; then GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-windows-amd64.exe ./src/agent; fi
     - GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-windows-arm64.exe ./src
+    - GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-windows-arm64.exe ./src/client
+    - if [ -d src/agent ]; then GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-windows-arm64.exe ./src/agent; fi
     - GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-freebsd-amd64 ./src
+    - GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-freebsd-amd64 ./src/client
+    - if [ -d src/agent ]; then GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-freebsd-amd64 ./src/agent; fi
     - GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-freebsd-arm64 ./src
-    # Build CLI if exists
-    - if [ -d "src/ui/gui" ]; then GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-gui-linux-amd64 ./src; fi
-    - if [ -d "src/ui/gui" ]; then GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-gui-linux-arm64 ./src; fi
-    - if [ -d "src/ui/gui" ]; then GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-gui-darwin-amd64 ./src; fi
-    - if [ -d "src/ui/gui" ]; then GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-gui-darwin-arm64 ./src; fi
-    - if [ -d "src/ui/gui" ]; then GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-gui-windows-amd64.exe ./src; fi
-    - if [ -d "src/ui/gui" ]; then GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-gui-windows-arm64.exe ./src; fi
+    - GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-freebsd-arm64 ./src/client
+    - if [ -d src/agent ]; then GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-agent-freebsd-arm64 ./src/agent; fi
+    # Build GUI client when IDEA.md declares GUI
+    - if [ -d "src/client/gui" ]; then GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-linux-amd64 ./src/client; fi
+    - if [ -d "src/client/gui" ]; then GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-linux-arm64 ./src/client; fi
+    - if [ -d "src/client/gui" ]; then GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-darwin-amd64 ./src/client; fi
+    - if [ -d "src/client/gui" ]; then GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-darwin-arm64 ./src/client; fi
+    - if [ -d "src/client/gui" ]; then GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-windows-amd64.exe ./src/client; fi
+    - if [ -d "src/client/gui" ]; then GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-windows-arm64.exe ./src/client; fi
   artifacts:
     paths:
       - binaries/${PROJECT_NAME}-*
@@ -42816,7 +42995,7 @@ pipeline {
                                 -e GOOS=linux \
                                 -e GOARCH=amd64 \
                                 casjaysdev/go:latest \
-                                go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-linux-amd64 ./src
+                                sh -c 'go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-linux-amd64 ./src && go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-linux-amd64 ./src/client && if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-agent-linux-amd64 ./src/agent; fi'
                         '''
                     }
                 }
@@ -42834,7 +43013,7 @@ pipeline {
                                 -e GOOS=linux \
                                 -e GOARCH=arm64 \
                                 casjaysdev/go:latest \
-                                go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-linux-arm64 ./src
+                                sh -c 'go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-linux-arm64 ./src && go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-linux-arm64 ./src/client && if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-agent-linux-arm64 ./src/agent; fi'
                         '''
                     }
                 }
@@ -42853,7 +43032,7 @@ pipeline {
                                 -e GOOS=darwin \
                                 -e GOARCH=amd64 \
                                 casjaysdev/go:latest \
-                                go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-darwin-amd64 ./src
+                                sh -c 'go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-darwin-amd64 ./src && go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-darwin-amd64 ./src/client && if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-agent-darwin-amd64 ./src/agent; fi'
                         '''
                     }
                 }
@@ -42871,7 +43050,7 @@ pipeline {
                                 -e GOOS=darwin \
                                 -e GOARCH=arm64 \
                                 casjaysdev/go:latest \
-                                go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-darwin-arm64 ./src
+                                sh -c 'go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-darwin-arm64 ./src && go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-darwin-arm64 ./src/client && if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-agent-darwin-arm64 ./src/agent; fi'
                         '''
                     }
                 }
@@ -42890,7 +43069,7 @@ pipeline {
                                 -e GOOS=windows \
                                 -e GOARCH=amd64 \
                                 casjaysdev/go:latest \
-                                go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-windows-amd64.exe ./src
+                                sh -c 'go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-windows-amd64.exe ./src && go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-windows-amd64.exe ./src/client && if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-agent-windows-amd64.exe ./src/agent; fi'
                         '''
                     }
                 }
@@ -42908,7 +43087,7 @@ pipeline {
                                 -e GOOS=windows \
                                 -e GOARCH=arm64 \
                                 casjaysdev/go:latest \
-                                go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-windows-arm64.exe ./src
+                                sh -c 'go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-windows-arm64.exe ./src && go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-windows-arm64.exe ./src/client && if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-agent-windows-arm64.exe ./src/agent; fi'
                         '''
                     }
                 }
@@ -42927,7 +43106,7 @@ pipeline {
                                 -e GOOS=freebsd \
                                 -e GOARCH=amd64 \
                                 casjaysdev/go:latest \
-                                go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-freebsd-amd64 ./src
+                                sh -c 'go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-freebsd-amd64 ./src && go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-freebsd-amd64 ./src/client && if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-agent-freebsd-amd64 ./src/agent; fi'
                         '''
                     }
                 }
@@ -42945,7 +43124,7 @@ pipeline {
                                 -e GOOS=freebsd \
                                 -e GOARCH=arm64 \
                                 casjaysdev/go:latest \
-                                go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-freebsd-arm64 ./src
+                                sh -c 'go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-freebsd-arm64 ./src && go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-freebsd-arm64 ./src/client && if [ -d src/agent ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-agent-freebsd-arm64 ./src/agent; fi'
                         '''
                     }
                 }
@@ -42954,14 +43133,14 @@ pipeline {
 
         // Optional GUI client: separate dynamically linked artifact, Linux/macOS/Windows only, never BSD
         stage('Build GUI build') {
-            when { expression { fileExists('src/ui/gui') } }
+            when { expression { fileExists('src/client/gui') } }
             agent { label 'amd64' }
             steps {
                 sh '''
                     for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
                         os=${t%/*}; arch=${t#*/}; ext=""; [ "$os" = windows ] && ext=".exe"
                         docker run --rm -v ${WORKSPACE}:/app -v ${GO_CACHE}:/usr/local/share/go/pkg/mod -v ${GO_BUILD}:/usr/local/share/go/cache -w /app -e CGO_ENABLED=0 -e GOOS=$os -e GOARCH=$arch casjaysdev/go:latest \
-                            go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-gui-${os}-${arch}${ext} ./src
+                            go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-gui-${os}-${arch}${ext} ./src/client
                     done
                 '''
             }
@@ -45570,19 +45749,19 @@ func (c *Client) newRequest(method, path string, body io.Reader) (*http.Request,
 ```bash
 # CLI output in Spanish
 # Uso:
-#   {project_name} [comando] [opciones]
+#   {project_name}-cli [comando] [opciones]
 # ...
 
 
 # Server banner in Spanish
 LANG=es_ES.UTF-8 {project_name}
 # or
-{project_name} --lang es
+{project_name}-cli --lang es
 
 # CLI output via LANG env (default)
-LANG=es_ES.UTF-8 {project_name} --help
+LANG=es_ES.UTF-8 {project_name}-cli --help
 # Uso:
-#   {project_name} [comando] [opciones]
+#   {project_name}-cli [comando] [opciones]
 # ...
 
 # English (default when nothing set)
@@ -46027,7 +46206,7 @@ func TestAccessibility(t *testing.T) {
 
 # PART 28: ADMIN PANEL (OPTIONAL; NON-NEGOTIABLE WHEN IMPLEMENTED)
 
-**This PART is OPTIONAL: the project implements it completely or it is ABSENT.** It applies ONLY when IDEA.md `## Business logic` declares the server admin feature. When the project does not implement it, this entire PART is absent: the admin routes (`/server/{admin_path}/**` and `/api/{api_version}/server/{admin_path}/**`) MUST NOT exist, and no server admin account is created. When the project implements it, everything in this PART is NON-NEGOTIABLE and MUST be implemented in full; there is no `admin.*` or other setting that switches the whole panel on or off. The admin panel is a server-persona surface of the single binary (PART 2) — it exists only when the binary runs as a server; the native GUI/TUI/CLI personas are unaffected.
+**This PART is OPTIONAL: the project implements it completely or it is ABSENT.** It applies ONLY when IDEA.md `## Business logic` declares the server admin feature. When the project does not implement it, this entire PART is absent: the admin routes (`/server/{admin_path}/**` and `/api/{api_version}/server/{admin_path}/**`) MUST NOT exist, and no server admin account is created. When the project implements it, everything in this PART is NON-NEGOTIABLE and MUST be implemented in full; there is no `admin.*` or other setting that switches the whole panel on or off. The admin panel is a server-persona surface of `{project_name}` (PART 2) — it exists only when the server binary runs; the native client surfaces are unaffected.
 
 **The server admin user and the server admin routes are ONE feature.** The project implements both or neither: there is no configuration in which the admin routes exist without the server admin account, or the server admin account exists without the admin routes.
 
@@ -48164,7 +48343,7 @@ SSL `GET` and `PATCH` use the schema above (writable `enabled`, `letsencrypt.*` 
 
 # PART 29: LOCAL ACCESS (companion to PART 8)
 
-**There is no separate remote CLI/client binary.** The CLI, TUI and GUI described in PART 8 → "CLI, TUI and GUI" are local interfaces, and the sockets in PART 4 → "Instance Registry & Sockets" are local IPC. Remote access is supported through the web server: browsers and API consumers use the per-system-user web tokens in PART 8 → "Per-System-User Tokens".
+`{project_name}-cli` is the required static native client binary, with CLI/TUI surfaces. When IDEA.md declares GUI, `{project_name}-cli-gui` supplies GUI/TUI/CLI together. Local client operations use the sockets in PART 4 → "Instance Registry & Sockets" for IPC; when IDEA.md declares remote client operations, the client uses the server API and its documented token scope. Browsers use the web UI and per-system-user tokens in PART 8 → "Per-System-User Tokens".
 
 ---
 
@@ -48228,7 +48407,7 @@ SSL `GET` and `PATCH` use the schema above (writable `enabled`, `letsencrypt.*` 
 - [ ] Optional server features (PARTs 28–29) are implemented ONLY when IDEA.md declares them — verified by requesting an undeclared feature's routes (expect 404, not 401/403) and checking its tables do not exist
 - [ ] If the project implements server admin: admin user and admin routes both exist (one feature), the main server admin account is provisioned via the token-based setup wizard, and the admin token authenticates as that account (PART 28)
 - [ ] Every running instance registers over `{internal_name}_server.sock` (system one when the service runs, else the user one); the web instance switcher lists and attaches to the authenticated system user's instances only (PARTs 4, 15)
-- [ ] Per-system-user tokens: generated on first run, stored hash-only in `system_users`, rotation works via both web settings and `{project_name} token rotate`, and every socket operation is kernel peer-credential verified (PARTs 4, 8)
+- [ ] Per-system-user tokens: generated on first run, stored hash-only in `system_users`, rotation works via both web settings and `{project_name}-cli token rotate`, and every socket operation is kernel peer-credential verified (PARTs 4, 8)
 - [ ] System service mode: the root-started service is the only TCP listener (single/dual port per PART 14); per-user instances bind no TCP ports in this mode and are reached only through per-user relays (PART 4 → "System Service Mode")
 - [ ] System service mode: a request with user A's `sys_` token can never reach user B's instances — verified with two system users and forged/blank tokens (expect 401/403, never cross-user routing)
 
@@ -48281,21 +48460,23 @@ All gates run inside the project Docker image — never on the host.
 
 ## Release Checklist
 
+- [ ] Every supported target has both required server `{project_name}-{GOOS}-{GOARCH}{.ext}` and client `{project_name}-cli-{GOOS}-{GOARCH}{.ext}` artifacts; when GUI is declared, publish `{project_name}-cli-gui-{GOOS}-{GOARCH}{.ext}` for supported GUI targets; a declared agent has matching `{project_name}-agent-{GOOS}-{GOARCH}{.ext}` artifacts
+
 - [ ] CI version comes from the pushed tag (a leading `v` or `V` stripped), commit id (devel) or timestamp (beta); only the Makefile reads `release.txt`
 - [ ] Official site comes from `site.txt` when present
 - [ ] Release notes match actual changes
 - [ ] Checksums (SHA-256) are published for every artifact
-- [ ] Each release artifact is a single statically linked binary — no companion `.so` / `.dylib` / `.dll` / asset bundle
+- [ ] Required server, client, and declared agent release artifacts are single statically linked binaries with no companion runtime assets; the declared GUI client artifact follows the separate GUI loader contract
 - [ ] Static-linkage check (`ldd` / `otool -L` / `dumpbin /dependents`) was run and recorded for every published target
 - [ ] `LICENSE.md` regenerated and committed if `go.sum` changed; CI license-drift check is green
 - [ ] Release materials accurately identify the project license and separately licensed components; required copyleft, source, relinking, replacement, and notice obligations are met
-- [ ] Artifact filenames follow `{project_name}-{platform}-{arch}{.ext}` with no OS suffix tokens
+- [ ] Artifact filenames follow the role-specific names `{project_name}-{GOOS}-{GOARCH}{.ext}`, `{project_name}-cli-{GOOS}-{GOARCH}{.ext}`, optional `{project_name}-cli-gui-{GOOS}-{GOARCH}{.ext}`, and optional `{project_name}-agent-{GOOS}-{GOARCH}{.ext}`
 - [ ] Artifacts cover the supported target matrix declared in IDEA.md (defaults: `{project_name}-linux-{amd64,arm64}`, `{project_name}-darwin-{amd64,arm64}`, `{project_name}-windows-{amd64,arm64}.exe`, `{project_name}-freebsd-{amd64,arm64}`)
 - [ ] SBOM generated via `cyclonedx-gomod` and published with the release; provenance/attestation included when the platform supports it
 - [ ] Packaging metadata matches supported GUI/TUI/CLI/server surfaces
 - [ ] Backup and restore were exercised against a built release binary, not just in-tree via `go test`
 - [ ] `--status` / the healthz endpoint were verified against the release binary before publishing
-- [ ] A single release binary was smoke-tested standalone as the server (web frontend reachable, `/healthz` OK, database auto-created) with no other files present alongside it
+- [ ] The server release binary was smoke-tested standalone (web frontend reachable, `/healthz` OK, database auto-created) with no companion files; the required client and any declared GUI/agent artifacts were smoke-tested for their own supported modes
 
 ## Red Flags (Stop and Ask Human)
 
@@ -48315,9 +48496,9 @@ All gates run inside the project Docker image — never on the host.
 A compliant Go hybrid application+server project following this specification:
 - is driven by `IDEA.md` project variables while `AI.md` stays read-only
 - preserves this specification's governance/documentation discipline
-- models a fully self-contained Go application with a default static CLI/TUI/server binary and a separate GUI artifact when IDEA.md declares GUI
+- models a fully self-contained Go product with separate required `{project_name}` server and `{project_name}-cli` client binaries, plus `{project_name}-agent` only when IDEA.md declares an agent
 - ships exclusively Go source code (small Docker shell helpers excepted)
-- produces one default statically linked binary per target with all assets — including the web frontend and schema bootstrap — embedded, plus a separate GUI artifact when IDEA.md declares GUI
+- produces required statically linked server and client binaries per target, with web assets embedded in the server and native assets embedded in the client; publishes `{project_name}-cli-gui` when IDEA.md declares GUI and `{project_name}-agent` only when IDEA.md declares the agent
 - runs end-to-end from the binary alone on an air-gapped machine, including as a standalone server with its embedded database
 - supports both X11 and Wayland on Linux/BSD when GUI is in scope (via the chosen pure-Go GUI toolkit)
 - builds, tests, and runs only inside the project's Docker image — never on the host
@@ -48702,7 +48883,7 @@ maintainer_email: jane@example.com
 **Surfaces:**
 - GUI: no
 - TUI: no
-- CLI: yes (commands of the same binary, over the local sockets)
+- CLI: yes (commands of the required `{project_name}-cli` client, over the local sockets)
 - Web frontend: yes
 - REST API: yes
 - GraphQL API: yes
@@ -48775,7 +48956,7 @@ maintainer_email: jane@example.com
 **Surfaces:**
 - GUI: no
 - TUI: no
-- CLI: yes (commands of the same binary, over the local sockets)
+- CLI: yes (commands of the required `{project_name}-cli` client, over the local sockets)
 - Web frontend: yes
 - REST API: yes
 - GraphQL API: no
@@ -48849,7 +49030,7 @@ maintainer_email: jane@example.com
 **Surfaces:**
 - GUI: no
 - TUI: no
-- CLI: yes (commands of the same binary, over the local sockets)
+- CLI: yes (commands of the required `{project_name}-cli` client, over the local sockets)
 - Web frontend: yes
 - REST API: yes
 - GraphQL API: yes
