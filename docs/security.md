@@ -20,6 +20,11 @@ Bearer authentication uses the `Authorization: Bearer ...` header. Tokens in
 query parameters are not credentials. Public health, discovery, and public
 information pages do not require authentication.
 
+The primary database stores generated application secrets. The
+`cookie_signing_key` rotates through the daily scheduler once it is 90 days
+old; the previous key is retained for seven days, and each rotation is
+recorded in the security audit log.
+
 Browser preference and consent forms use CSRF tokens. Every server response
 includes request IDs and baseline security headers, including `nosniff`,
 same-origin framing, cross-origin isolation settings, Permissions Policy, and
@@ -43,6 +48,12 @@ endpoint-class limit or the global burst limit creates a temporary IP block in
 restart until its configured duration expires. Adding the address to the live
 allowlist releases the stored block. The `ip_block_cleanup` scheduler removes
 expired blocks, and startup removes expired rows before serving requests.
+
+Authenticated API traffic also has a per-token abuse threshold. More than ten
+times a token's normalized endpoint-class limit within 60 seconds throttles
+that token for 15 minutes; other tokens and the shared client IP are unaffected.
+Throttle state is stored with a SHA-256 token key, and `abuse.api_abuse` audit
+events are limited to one per token per hour. No raw token is stored or logged.
 
 GeoIP and blocklist policy are configured through the server configuration.
 Blocklist feeds are fetched only over HTTPS, with public-address checks on DNS
