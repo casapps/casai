@@ -567,8 +567,8 @@ PART 5 requires every configuration option to have a documented built-in default
 | `seo.author` | string or enum | `""` | Live | Author/organization name |
 | `seo.og_image` | string or enum | `""` | Live | OpenGraph image URL for social sharing |
 | `seo.twitter_handle` | string or enum | `""` | Live | Twitter @handle for cards |
-| `seo.title_separator` | string or enum | `" - "` | Live | Separator between the title and the tagline in <title> |
-| `seo.meta_tags` | map | `{}` | Live | Extra <meta name="..." content="..."> tags |
+| `seo.title_separator` | string or enum | `" - "` | Live | Separator between the title and the tagline in the `<title>` element |
+| `seo.meta_tags` | map | `{}` | Live | Extra `<meta name="..." content="...">` tags |
 | `seo.canonical` | string or enum | `""` | Live | Absolute https URL that replaces the request origin in canonical and og:url links |
 | `seo.noindex` | boolean | `false` | Live | true = every page is marked noindex,nofollow (a private instance) |
 | `seo.opengraph.enabled` | boolean | `true` | Live | false = no og:* tags |
@@ -618,6 +618,7 @@ These five server settings are specified in IDEA.md and are stored in `server.ym
 | `provider.model` | string | `empty` | Live | Model identifier; a session requires a configured model. |
 | `provider.timeout` | duration string | `2m` | Live | Request timeout; greater than zero and no more than 10m. |
 | `provider.api_key` | secret string | `empty` | Live | Server credential from secrets.yml; CASAI_PROVIDER_API_KEY overrides it at every start. |
+
 ## Complete environment variable classes
 
 The following lists are closed for configuration overrides. Every-start values override files and are not written back. Directory variables locate files or directories on every startup. Init-only values seed configuration on the first run only. `${NAME}` references inside a saved string are separately resolved on every configuration load. `DISPLAY`, `WAYLAND_DISPLAY`, `container`, service-manager markers, remote-session markers, shell detection, platform base-directory variables, `LANG`, and `LC_ALL` are operational inputs and do not override configuration keys.
