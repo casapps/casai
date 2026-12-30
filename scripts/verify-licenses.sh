@@ -45,7 +45,7 @@ __fail() {
 
 mkdir -p "${PROJECT_TMP_DIR}/runs"
 RUN_DIR="$(mktemp -d "${PROJECT_TMP_DIR}/runs/casai-XXXXXX")"
-mkdir -p "${RUN_DIR}/home" "${RUN_DIR}/go-build" "${RUN_DIR}/go-mod"
+mkdir -p "${RUN_DIR}/home/.config" "${RUN_DIR}/go-build" "${RUN_DIR}/go-mod"
 REPORT_FILE="${RUN_DIR}/report.csv"
 EXPECTED_FILE="${RUN_DIR}/expected.md"
 COMMITTED_FILE="${RUN_DIR}/committed.md"
@@ -79,7 +79,8 @@ fi
 if ! docker run --rm --name "casai-${CONTAINER_SUFFIX}" \
   --user "$(id -u):$(id -g)" \
   -v "${PROJECT_DIR}:/app:ro" -v "${RUN_DIR}:/license-run" -w /app \
-  -e HOME=/license-run/home -e GOCACHE=/license-run/go-build -e GOMODCACHE=/license-run/go-mod \
+  -e HOME=/license-run/home -e XDG_CONFIG_HOME=/license-run/home/.config \
+  -e GOCACHE=/license-run/go-build -e GOMODCACHE=/license-run/go-mod \
   -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false \
   casjaysdev/go:latest \
   sh -c 'command -v go-licenses >/dev/null 2>&1 || { printf "%s\n" "go-licenses not found — use casjaysdev/go:latest" >&2; exit 69; }; go-licenses csv "$@" > /license-run/report.csv && go-licenses save "$@" --save_path=/license-run/third_party_licenses' \
