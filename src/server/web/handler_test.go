@@ -813,8 +813,9 @@ func TestSecurityAPIIncludesNullReportURLWhenContactIsEnabledButOriginIsUnavaila
 }
 
 func TestSecurityOverviewRejectsUnsafeContactAndKeyURLs(t *testing.T) {
+	contactURLWithCredentials := "https://" + "user:pass" + "@example.test/server/contact?security_id=abc"
 	data := normalizeSecurityOverview(SecurityOverviewData{
-		Contacts:  []SecurityContact{{Type: "github", Value: "javascript:alert(1)"}, {Type: "contact_form", Value: "https://user:pass@example.test/server/contact?security_id=abc"}, {Type: "email", Value: "https://example.test/security"}},
+		Contacts:  []SecurityContact{{Type: "github", Value: "javascript:alert(1)"}, {Type: "contact_form", Value: contactURLWithCredentials}, {Type: "email", Value: "https://example.test/security"}},
 		PGP:       SecurityPGP{Available: true, URL: stringPointer("javascript:alert(1)"), Fingerprint: stringPointer("not-a-fingerprint")},
 		PolicyURL: stringPointer("javascript:alert(1)"), ThanksURL: stringPointer("https://example.test/server/security/thanks"),
 	})

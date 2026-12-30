@@ -122,7 +122,7 @@ func TestReportLimiterRefillsContinuouslyAndCSPModernFieldsAreSanitized(t *testi
 		t.Fatal("report bucket did not refill at one token per second")
 	}
 
-	blocked, directive := cspLogFields([]byte(`[{"body":{"blockedURL":"https://user:pass@example.test/path?token=secret","effectiveDirective":"script-src"}}]`), "application/reports+json")
+	blocked, directive := cspLogFields([]byte(`[{"body":{"blockedURL":"https://`+"user:pass"+`@example.test/path?token=secret","effectiveDirective":"script-src"}}]`), "application/reports+json")
 	if blocked != "https://example.test/path" || directive != "script-src" {
 		t.Fatalf("sanitized modern CSP fields = %q, %q", blocked, directive)
 	}

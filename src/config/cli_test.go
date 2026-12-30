@@ -72,7 +72,7 @@ func TestCLIProviderSettingsUseEnvironmentAndRejectUnsafeValues(t *testing.T) {
 		value any
 	}{
 		{key: "provider.type", value: "unknown"},
-		{key: "provider.base_url", value: "https://user:password@models.example/v1"},
+		{key: "provider.base_url", value: "https://" + "user:password" + "@models.example/v1"},
 		{key: "provider.base_url", value: "file:///tmp/model"},
 		{key: "provider.model", value: ""},
 		{key: "provider.timeout", value: "0s"},

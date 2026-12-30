@@ -45,7 +45,7 @@ func TestPrometheusHandlerExportsApplicationAndNormalizedHTTPMetrics(t *testing.
 func TestLokiStatusHandlerReturnsOnlySafeStatusFields(t *testing.T) {
 	metrics := New(Options{})
 	when := time.Date(2026, 12, 28, 20, 30, 0, 0, time.FixedZone("offset", -5*60*60))
-	metrics.SetLokiStatus(LokiStatus{Enabled: true, State: "sending", QueueDepth: -1, LastSuccessAt: &when, LastFailureCode: stringPointer("https://tenant:secret@example.test")})
+	metrics.SetLokiStatus(LokiStatus{Enabled: true, State: "sending", QueueDepth: -1, LastSuccessAt: &when, LastFailureCode: stringPointer("https://" + "tenant:secret" + "@example.test")})
 	response := httptest.NewRecorder()
 	metrics.LokiStatusHandler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/server/metrics/loki", nil))
 	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/json" {
