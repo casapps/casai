@@ -36,7 +36,8 @@ ARG LICENSE=GPL-3.0-or-later
 
 ENV MODE=devel
 
-RUN apk add --no-cache bash curl git tini ca-certificates tzdata
+RUN apk upgrade --no-cache && \
+    apk add --no-cache bash curl git tini ca-certificates tzdata
 
 COPY --from=builder /out/casai /usr/local/bin/casai
 COPY docker/rootfs/ /

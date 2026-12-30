@@ -35,7 +35,8 @@ ARG BUILD_DATE
 ARG COMMIT_ID
 ARG LICENSE=GPL-3.0-or-later
 
-RUN apk add --no-cache git curl bash tini tzdata ca-certificates
+RUN apk upgrade --no-cache && \
+    apk add --no-cache git curl bash tini tzdata ca-certificates
 
 COPY --from=builder /out/casai /usr/local/bin/casai
 COPY docker/rootfs/ /

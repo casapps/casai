@@ -44,6 +44,7 @@ if [[ -z "${runner_ip}" ]]; then
   printf 'ERROR: test runner container has no address on the E2E network\n' >&2
   exit 1
 fi
+# shellcheck disable=SC2016
 timeout "${DOCKER_TIMEOUT:-3600}" docker exec \
   -e CHROME_WS_URL="http://${browser_ip}:9222" -e E2E_SERVER_ADDR=127.0.0.1:64525 \
   -e E2E_BASE_URL=http://127.0.0.1:64525 -e E2E_WEB_BASE_URL="https://${runner_ip}:64526" \

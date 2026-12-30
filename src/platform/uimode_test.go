@@ -195,7 +195,13 @@ func TestNewOSEnvServerDirective(t *testing.T) {
 
 func TestOSEnvServerModeDoesNotBecomeServiceManager(t *testing.T) {
 	t.Setenv("MODE", "server")
-	for _, key := range []string{"INVOCATION_ID", "RC_SVCNAME", "SVDIR", "S6_LOGGING"} {
+	t.Setenv("CI", "")
+	t.Setenv("TERM", "xterm-256color")
+	for _, key := range []string{
+		"INVOCATION_ID", "JOURNAL_STREAM", "RC_SVCNAME", "RC_SVCDIR", "SVDIR", "RUNSVDIR",
+		"S6_LOGGING", "S6_SERVICES_READY", "S6_STAGE2_HOOK", "INIT_VERSION", "RC_PID",
+		"RUNLEVEL", "PREVLEVEL", "LAUNCH_JOBKEY_LABEL", "XPC_SERVICE_NAME", "SESSIONNAME", "SERVICE_NAME",
+	} {
 		t.Setenv(key, "")
 	}
 	env := NewOSEnv("")
