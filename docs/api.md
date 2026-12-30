@@ -39,6 +39,25 @@ Server responses advertise the `default` and `nel` endpoints with both
 `Reporting-Endpoints` and `Report-To`. The `NEL` header follows the
 `web.headers.nel_*` settings and is omitted when `nel_enabled` is false.
 
+## Monitoring
+
+When `metrics.enabled` is true, the server exposes monitoring handlers at
+`/server/metrics` and `/server/metrics/{prometheus|grafana|loki}`. The
+Prometheus handler also serves `/api/v1/server/metrics`, `/api/metrics`, and
+`/metrics` when `metrics.root.enabled` is true. Grafana and Loki have matching
+`/api/v1/server/metrics/{service}`, `/api/metrics/{service}`, and optional
+`/metrics/{service}` aliases. Aliases call the same handler and do not
+redirect.
+
+Prometheus requests use the `metrics.prometheus.token`, Grafana requests use
+`metrics.grafana.token`, and Loki status requests use
+`metrics.loki.token.pull`. Send the relevant bearer token in the
+`Authorization` header. `metrics.allow_unauthenticated` disables these token
+checks for a firewalled internal network. The Loki endpoint returns local
+delivery status only; it never returns log lines, remote URLs, credentials, or
+raw error text. Metrics routes are internal and are excluded from the
+published OpenAPI and GraphQL schemas.
+
 ## Public information pages
 
 The server also exposes JSON representations and `.txt` plain-text
@@ -52,18 +71,49 @@ representations for these public pages under `/api/v1/server/`:
 | GET, HEAD | `/api/v1/server/privacy` | Privacy page information. |
 | GET, HEAD | `/api/v1/server/terms` | Terms page information. |
 | GET, HEAD | `/api/v1/server/dpo` | Data protection contact information. |
+| GET, HEAD | `/api/v1/server/security` | Security overview, current contact channels, PGP key metadata, and page URLs. |
+| GET, HEAD | `/api/v1/server/security/policy` | Configured coordinated-disclosure policy. |
+| GET, HEAD | `/api/v1/server/security/thanks` | Public acknowledgments for disclosed security reports. |
 | GET, HEAD | `/api/v1/server/docs/swagger` | Swagger UI page content and operation metadata. |
 | GET, HEAD | `/api/v1/server/docs/graphql` | GraphiQL page content and endpoint metadata. |
+| GET, HEAD | `/api/v1/server/contact` | Contact form definition, available report types, a one-use form token, and a CAPTCHA challenge. |
+| POST | `/api/v1/server/contact` | Submits a contact report for review and confirmation. |
 
-When contact is enabled, `GET, HEAD /api/v1/server/contact` and its `.txt`
-variant return the configured contact page data. The contact route is omitted
-when the contact page is disabled.
+The contact routes are registered only when contact is enabled. `GET` returns
+the available field definitions, required flags and length limits, CAPTCHA
+descriptor, one-use `form_token`, offered `types`, `security_url`, and public
+`abuse_email`. The offered types are `abuse`, `dmca`, and `privacy`; a valid
+`security_id` query parameter adds the `security` type and its security
+report fields. The `.txt` GET variant returns the plain-text contact page.
+
+`POST` accepts one JSON object whose fields match the selected report type.
+For `abuse`, `dmca`, and `privacy`, it requires `type`, `name`, `email`,
+`subject`, `message`, and `form_token`, plus that type's fields and CAPTCHA
+response on the first submission. A security report uses `type: "security"`,
+a valid `security_id`, `name`, `email`, the security report fields,
+`form_token`, and CAPTCHA on the first submission; it
+does not use `subject` or `message`. `website` is an optional honeypot and is
+not part of the public form definition. A first valid submission returns
+`200` with a review summary, single-use `review_token`, and
+`confirm_after_seconds`; the client then resubmits with `step: "confirm"`,
+the same report fields, the review token, and `confirmed: "true"`; it omits
+the CAPTCHA proof. The simple challenge accepts `captcha_id` and
+`captcha_answer`; provider challenges accept `captcha_response`,
+`g-recaptcha-response`, or `h-captcha-response` as appropriate. Successful
+confirmation returns `200`. Invalid JSON
+returns `400`; invalid fields or failed form, CAPTCHA, or
+review checks return `422`; rate limits return `429` with `Retry-After`; and
+unavailable contact delivery or security report storage returns `503`. The
+endpoint uses the shared JSON error envelope and does not require a bearer
+token.
 
 Browser pages are available at the matching `/server/...` paths, including
 `/server/about`, `/server/help`, `/server/help/mcp`, `/server/privacy`,
-`/server/terms`, `/server/dpo`, `/server/docs/swagger`, and
-`/server/docs/graphql`. The homepage is `/`; the health page is
-`/server/healthz`.
+`/server/terms`, `/server/dpo`, `/server/security`,
+`/server/security/policy`, `/server/security/thanks`,
+`/server/docs/swagger`, and `/server/docs/graphql`. The homepage is `/`; the
+health page is `/server/healthz`. The emailed security-report status page
+(`/server/security/report/{tracking_id}`) is token-gated and has no API mirror.
 
 ## Route availability
 
@@ -80,7 +130,9 @@ The MCP Streamable HTTP transport is mounted at `/api/v1/server/mcp`,
 `tools/list` and `tools/call`, and requires protocol version `2026-07-28` in
 the request header and `_meta.io.modelcontextprotocol/protocolVersion` body
 field. It accepts POST only, has no initialize handshake or session state, and
-derives its tool catalog from registered API route contracts.
+derives its tool catalog from registered API route contracts. A per-system-user
+token scopes work to that OS user's context; never give the operator token to
+an MCP client.
 
 The server exposes the template API routes only. Project-specific and admin
 network routes are not registered.

@@ -6,14 +6,14 @@ import (
 	"github.com/casapps/casai/src/config"
 )
 
-// ConfigRuntimeMode returns the top-level mode selected by server.yml and
-// ordered server.d drop-ins. An empty mode leaves automatic detection active.
-func ConfigRuntimeMode(configDir string) (string, error) {
+// ConfigApplicationMode returns the configured server posture from server.yml
+// and ordered server.d drop-ins.
+func ConfigApplicationMode(configDir string) (string, error) {
 	if configDir == "" {
 		configDir = os.Getenv("CONFIG_DIR")
 	}
 	if configDir == "" {
-		directories, err := config.DefaultDirectories("casapps", "casai")
+		directories, err := config.UserDirectories("casapps", "casai")
 		if err != nil {
 			return "", err
 		}
@@ -27,6 +27,7 @@ func ConfigRuntimeMode(configDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	mode, _ := values["mode"].(string)
+	server, _ := values["server"].(map[string]any)
+	mode, _ := server["mode"].(string)
 	return mode, nil
 }

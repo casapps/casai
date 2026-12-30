@@ -25,10 +25,10 @@ func TestTLSSettingsUseManualCertificateForHTTPSListeners(t *testing.T) {
 		keyPath:  keyPath,
 		fqdn:     "app.example.test",
 	}
-	if config := settings.configForListeners([]int{8080}); config != nil {
+	if config, err := settings.configForListeners([]int{8080}); err != nil || config != nil {
 		t.Fatal("single HTTP listener unexpectedly enabled TLS")
 	}
-	if config := settings.configForListeners([]int{8080, 8443}); config == nil {
+	if config, err := settings.configForListeners([]int{8080, 8443}); err != nil || config == nil {
 		t.Fatal("dual-port listeners did not enable TLS")
 	} else if config.MinVersion == 0 {
 		t.Fatal("TLS minimum version was not set")
@@ -144,7 +144,7 @@ func TestDualPortRedirectKeepsLocalAndOverlayRequestsOnHTTP(t *testing.T) {
 		{name: "i2p", remoteAddr: "198.51.100.2:4000", host: "service.i2p"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "http://"+test.host+"/healthz", nil)
+			req := httptest.NewRequest(http.MethodGet, "http://"+test.host+"/server/healthz", nil)
 			req.RemoteAddr = test.remoteAddr
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, req)

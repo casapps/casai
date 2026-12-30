@@ -1,0 +1,173 @@
+.docs-tool {
+  width: 100%;
+  min-height: var(--container-sm);
+  overflow: clip;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-card);
+  color: var(--color-text);
+}
+
+.docs-tool-status {
+  margin-block: var(--space-4);
+}
+
+.docs-operation-list {
+  padding-inline-start: var(--space-6);
+}
+
+.docs-operation-list li {
+  margin-block: var(--space-2);
+}
+
+.docs-query-form {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.docs-query-form .code-input {
+  min-height: var(--size-page-min);
+  font-family: var(--font-mono);
+  white-space: pre;
+}
+
+.swagger-ui,
+.graphiql-container {
+  background: var(--color-bg-card);
+  color: var(--color-text);
+}
+
+.swagger-ui .topbar,
+.graphiql-container .toolbar,
+.graphiql-container .toolbar-button {
+  background: var(--color-bg-secondary);
+  color: var(--color-text);
+}
+
+.swagger-ui .info .title,
+.swagger-ui .opblock-tag,
+.swagger-ui .opblock .opblock-summary-description,
+.swagger-ui .opblock .opblock-summary-path,
+.swagger-ui .opblock .opblock-summary-method,
+.swagger-ui .parameter__name,
+.swagger-ui .parameter__type,
+.swagger-ui .response-col_status,
+.graphiql-container .docExplorerShow,
+.graphiql-container .toolbar-button {
+  color: var(--color-text);
+}
+
+.swagger-ui .opblock,
+.swagger-ui .model-box,
+.swagger-ui .responses-inner,
+.graphiql-container .query-editor,
+.graphiql-container .result-window,
+.graphiql-container .docExplorerWrap {
+  background: var(--color-bg-secondary);
+  color: var(--color-text);
+}
+
+.swagger-ui input,
+.swagger-ui textarea,
+.swagger-ui select,
+.graphiql-container .CodeMirror,
+.graphiql-container .CodeMirror-gutters {
+  border-color: var(--color-border-strong);
+  background: var(--color-bg-card);
+  color: var(--color-text);
+}
+
+.swagger-ui a,
+.graphiql-container a,
+.graphiql-container .toolbar-button {
+  color: var(--color-primary);
+}
+
+.swagger-ui button,
+.graphiql-container button,
+.graphiql-container .execute-button {
+  min-height: var(--size-md);
+  border-color: var(--color-border-strong);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.swagger-ui input,
+.swagger-ui select,
+.graphiql-container input {
+  min-height: var(--size-md);
+  border-color: var(--color-border-strong);
+  background: var(--color-bg-card);
+  color: var(--color-text);
+}
+
+.docs-tool :focus-visible {
+  outline: var(--border-width) solid var(--color-primary);
+  outline-offset: var(--space-1);
+}
+
+.swagger-ui .opblock.opblock-get {
+  border-color: var(--color-info);
+  background: var(--color-info-bg);
+}
+
+.swagger-ui .opblock.opblock-post {
+  border-color: var(--color-success);
+  background: var(--color-success-bg);
+}
+
+.swagger-ui .opblock.opblock-put,
+.swagger-ui .opblock.opblock-patch {
+  border-color: var(--color-warning);
+  background: var(--color-warning-bg);
+}
+
+.swagger-ui .opblock.opblock-delete {
+  border-color: var(--color-error);
+  background: var(--color-error-bg);
+}
+
+.swagger-ui .opblock-body pre,
+.swagger-ui .highlight-code,
+.graphiql-container .CodeMirror,
+.graphiql-container .result-window {
+  background: var(--color-code-bg);
+  color: var(--color-text);
+}
+
+.swagger-ui .hljs-attr,
+.swagger-ui .hljs-keyword,
+.graphiql-container .cm-property,
+.graphiql-container .cm-keyword {
+  color: var(--color-info-text);
+}
+
+.swagger-ui .hljs-string,
+.graphiql-container .cm-string {
+  color: var(--color-success-text);
+}
+
+.swagger-ui .hljs-number,
+.swagger-ui .hljs-literal,
+.graphiql-container .cm-number,
+.graphiql-container .cm-atom {
+  color: var(--color-warning-text);
+}
+
+.swagger-ui .hljs-title,
+.graphiql-container .cm-variable-2 {
+  color: var(--color-accent);
+}
+
+html.theme-auto .swagger-ui,
+html.theme-auto .graphiql-container {
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  html.theme-auto .swagger-ui,
+  html.theme-auto .graphiql-container {
+    background: var(--color-bg-card);
+    color: var(--color-text);
+  }
+}

@@ -1,6 +1,4 @@
-# casai has no network listener in v1 (IDEA.md → "App surfaces in scope" —
-# no daemon/IPC mode), so this compose file runs the CLI/GUI/TUI binary
-# on-demand rather than as a long-lived exposed service. No ports, no cache.
+# The server and native surfaces are modes of the same casai binary.
 name: casai
 
 x-logging: &default-logging
@@ -18,39 +16,25 @@ services:
     environment:
       TZ: ${TZ:-America/New_York}
       CONTAINER_NAME: casai-app
+    ports:
+      - "${CASAI_BIND_ADDRESS:-127.0.0.1}:${CASAI_PORT:-64580}:80"
     volumes:
-      - ./volumes/config:/config:z
-      - ./volumes/data:/data:z
+      - casai-config:/config
+      - casai-data:/data
     healthcheck:
-      test: ["CMD", "/usr/local/bin/casai", "--version"]
-      interval: 5m
-      timeout: 15s
+      test: ["CMD", "curl", "-q", "-LSsf", "http://127.0.0.1/api/v1/server/healthz"]
+      interval: 10s
+      timeout: 5s
       retries: 3
-      start_period: 10s
+      start_period: 90s
     networks:
       - casai
 
-  # GUI smoke-test service — forwards X11/Wayland per AI.md PART 5 →
-  # "X11 and Wayland Forwarding (Mandatory for GUI/Display Testing)".
-  gui:
-    image: ghcr.io/casapps/casai:latest
-    container_name: casai-gui
-    hostname: casai-gui
-    profiles: ["gui"]
-    logging: *default-logging
-    environment:
-      DISPLAY: ${DISPLAY:-}
-      WAYLAND_DISPLAY: ${WAYLAND_DISPLAY:-}
-      XDG_RUNTIME_DIR: /tmp/xdg
-      XAUTHORITY: /tmp/.docker.xauth
-    volumes:
-      - /tmp/.X11-unix:/tmp/.X11-unix:rw
-      - ${XAUTHORITY:-/dev/null}:/tmp/.docker.xauth:ro
-    devices:
-      - /dev/dri
-    command: ["casai", "--ui", "gui"]
-    networks:
-      - casai
+volumes:
+  casai-config:
+    name: casai-config
+  casai-data:
+    name: casai-data
 
 networks:
   casai:

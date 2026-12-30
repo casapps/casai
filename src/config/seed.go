@@ -53,7 +53,6 @@ func SeedInitOnlyEnvironment(configDir string, getenv func(string) string, warn 
 	}{
 		{"APPLICATION_NAME", "branding.title", false},
 		{"APPLICATION_TAGLINE", "branding.tagline", false},
-		{"I2P_ENABLED", "i2p.enabled", false},
 		{"SMTP_HOST", "notify.email.smtp_host", false},
 		{"SMTP_PORT", "notify.email.smtp_port", false},
 		{"SMTP_USERNAME", "notify.email.smtp_username", false},
@@ -68,9 +67,6 @@ func SeedInitOnlyEnvironment(configDir string, getenv func(string) string, warn 
 	cacheURL := getenv("CACHE_URL")
 	for _, setting := range settings {
 		value := getenv(setting.variable)
-		if databaseURL != "" && strings.HasPrefix(setting.variable, "DB_") || cacheURL != "" && strings.HasPrefix(setting.variable, "CACHE_") {
-			continue
-		}
 		if value == "" {
 			continue
 		}

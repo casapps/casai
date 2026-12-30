@@ -72,7 +72,36 @@ func WriteConfigValue(filePath, dottedKey string, value any, newFileHeader strin
 
 // WriteEffectiveConfigValue updates the file that supplies a key, with credentials in secrets.yml.
 func WriteEffectiveConfigValue(configDir, dottedKey string, value any, source ConfigSource) error {
+	if isDNSCredentialSetting(dottedKey) && dnsCredentialValueChanges(configDir, dottedKey, value) {
+		if err := invalidateDNSCredentialValidation(); err != nil {
+			return fmt.Errorf("clearing DNS credential validation before configuration change: %w", err)
+		}
+	}
+	if strings.HasPrefix(dottedKey, "ssl.letsencrypt.dns_credentials.") && !strings.HasSuffix(dottedKey, ".DNSUPDATE_TSIG_FILE") {
+		if raw, ok := value.(string); ok && !strings.HasPrefix(raw, encryptedValuePrefix) {
+			values, err := LoadFiles(configDir, DefaultValues(), ExplicitEmptyKeys(), nil)
+			if err != nil {
+				return err
+			}
+			key, err := loadOrCreateEncryptionKey(configDir, values)
+			if err != nil {
+				return err
+			}
+			encoded, err := encryptConfigSecret(key, raw)
+			if err != nil {
+				return fmt.Errorf("encrypting DNS credential %s failed", strings.TrimPrefix(dottedKey, "ssl.letsencrypt.dns_credentials."))
+			}
+			value = encryptedValuePrefix + encoded
+		}
+	}
+	return writeEffectiveConfigValue(configDir, dottedKey, value, source)
+}
+
+func writeEffectiveConfigValue(configDir, dottedKey string, value any, source ConfigSource) error {
 	if err := validateWritableConfigKey(dottedKey); err != nil {
+		return err
+	}
+	if err := validateEffectiveConfigValue(dottedKey, value); err != nil {
 		return err
 	}
 	if source.Kind == "environment" || source.Kind == "flag" {
@@ -118,6 +147,32 @@ func WriteEffectiveConfigValue(configDir, dottedKey string, value any, source Co
 		return WriteConfigValue(filepath.Join(configDir, "server.yml"), dottedKey, value, header)
 	}
 	return fmt.Errorf("cannot write configuration key %q from source %q", dottedKey, source.Kind)
+}
+
+func validateEffectiveConfigValue(dottedKey string, value any) error {
+	input := make(map[string]any)
+	setDefaultValue(input, strings.Split(dottedKey, "."), value)
+	validated := validateConfigLayer(DefaultValues(), input, "", nil, nil, "write", ExplicitEmptyKeys(), func(string) {})
+	if !hasConfigPath(validated, strings.Split(dottedKey, ".")) {
+		return fmt.Errorf("invalid value for configuration key %q", dottedKey)
+	}
+	return nil
+}
+
+func hasConfigPath(values map[string]any, segments []string) bool {
+	if len(segments) == 0 {
+		return false
+	}
+	current := values
+	for _, segment := range segments[:len(segments)-1] {
+		nested, ok := current[segment].(map[string]any)
+		if !ok {
+			return false
+		}
+		current = nested
+	}
+	_, ok := current[segments[len(segments)-1]]
+	return ok
 }
 
 // RemoveConfigValue atomically removes one YAML setting while preserving other nodes and comments.

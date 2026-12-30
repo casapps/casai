@@ -1,23 +1,53 @@
 # Installation
 
-## Release binaries
+## Docker (Recommended)
 
-Download the binary for the target operating system and architecture from
-[GitHub Releases](https://github.com/casapps/casai/releases). Static binaries
-are built for Linux, macOS, Windows, and FreeBSD on amd64 and arm64. Optional
-GUI artifacts are built for Linux, macOS, and Windows.
+The published image listens on container port `80`. This command publishes it
+on loopback only and keeps configuration and data in named volumes:
 
-Run `casai --help` for native CLI help. To start the server, run
+```bash
+docker run -d \
+  --name casai \
+  -p 127.0.0.1:64580:80 \
+  -v casai-config:/config \
+  -v casai-data:/data \
+  ghcr.io/casapps/casai:latest
+```
+
+Use `docker compose -f docker/docker-compose.yml up -d casai` to run the
+repository's Compose definition. Set `CASAI_BIND_ADDRESS` and `CASAI_PORT` to
+change its published host endpoint. See [Docker](https://github.com/casapps/casai/blob/main/docker/README.md) for
+build and health-check commands.
+
+## Binary
+
+Download the `casai` application for the target operating system and
+architecture from
+[GitHub Releases](https://github.com/casapps/casai/releases). Static server
+and native CLI/TUI modes are included in artifacts for Linux, macOS, Windows,
+and FreeBSD on amd64 and arm64. Optional `casai-gui` artifacts are built for
+Linux, macOS, and Windows and include the server.
+
+Run `casai --help` for application help. To start the server explicitly, run
 `casai --server user`. System service mode is selected with
 `casai --server system` and requires elevated privileges.
 
-## Docker
+## Systemd Service
 
-The repository contains production and development Dockerfiles and compose
-files in `docker/`. For local use, build the image with the repository's
-`make docker` target, then run the generated image with a persistent `/config`
-and `/data` volume. The server listens on the configured address and port;
-publish that port only when remote access is intended.
+Install the system service from the downloaded server binary, then start and
+enable it:
+
+```bash
+sudo ./casai --server system --service --install
+sudo systemctl start casai
+sudo systemctl enable casai
+```
+
+These commands install and control the service on the target Linux machine.
+
+## Configuration
+
+See [Configuration](configuration.md) for all options and paths.
 
 ## Build from source
 

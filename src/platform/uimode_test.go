@@ -1,6 +1,10 @@
 package platform
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/casapps/casai/src/config"
+)
 
 // fakeEnv is a test-only Env implementation.
 type fakeEnv struct {
@@ -15,12 +19,7 @@ func (f fakeEnv) Has(key string) bool { return f.vals[key] != "" }
 func (f fakeEnv) Is(key, value string) bool { return f.vals[key] == value }
 
 func (f fakeEnv) Truthy(key string) bool {
-	switch f.vals[key] {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
+	return config.IsTruthy(f.vals[key])
 }
 
 func (f fakeEnv) HasAny(keys ...string) bool {
@@ -35,8 +34,6 @@ func (f fakeEnv) HasAny(keys ...string) bool {
 func (f fakeEnv) ForcedUIMode() (UIMode, bool) { return f.forced, f.hasForce }
 
 func (f fakeEnv) ServiceManager() bool { return f.service }
-
-func (f fakeEnv) ServerRequested() bool { return f.vals["MODE"] == "server" }
 
 func TestUIModeString(t *testing.T) {
 	cases := map[UIMode]string{
@@ -71,18 +68,6 @@ func TestDetectUIMode(t *testing.T) {
 			env:  fakeEnv{forced: UIModeGUI, hasForce: true, service: true},
 			caps: Capabilities{TUISupported: true, StdinTTY: true, StdoutTTY: true, ServiceManager: true},
 			want: UIModeServer,
-		},
-		{
-			name: "MODE server selects server when no higher priority override exists",
-			env:  fakeEnv{vals: map[string]string{"MODE": "server"}},
-			caps: Capabilities{TUISupported: true, StdinTTY: true, StdoutTTY: true},
-			want: UIModeServer,
-		},
-		{
-			name: "explicit UI flag outranks MODE server",
-			env:  fakeEnv{vals: map[string]string{"MODE": "server"}, forced: UIModeGUI, hasForce: true},
-			caps: Capabilities{GUISupported: true, InteractiveLaunch: true},
-			want: UIModeGUI,
 		},
 		{
 			name: "explicit override wins over everything",
@@ -121,6 +106,12 @@ func TestDetectUIMode(t *testing.T) {
 			want: UIModeCLI,
 		},
 		{
+			name: "TUI skipped under CI with the shared boolean vocabulary",
+			env:  fakeEnv{vals: map[string]string{"CI": "oui"}},
+			caps: Capabilities{TUISupported: true, StdinTTY: true, StdoutTTY: true},
+			want: UIModeCLI,
+		},
+		{
 			name: "TUI skipped when TERM=dumb",
 			env:  fakeEnv{vals: map[string]string{"TERM": "dumb"}},
 			caps: Capabilities{TUISupported: true, StdinTTY: true, StdoutTTY: true},
@@ -129,6 +120,12 @@ func TestDetectUIMode(t *testing.T) {
 		{
 			name: "TUI skipped when NO_COLOR set and formatting required",
 			env:  fakeEnv{vals: map[string]string{"NO_COLOR": "1"}},
+			caps: Capabilities{TUISupported: true, StdinTTY: true, StdoutTTY: true, TUIRequiresFormatting: true},
+			want: UIModeCLI,
+		},
+		{
+			name: "TUI skipped for every non-empty NO_COLOR value",
+			env:  fakeEnv{vals: map[string]string{"NO_COLOR": "false"}},
 			caps: Capabilities{TUISupported: true, StdinTTY: true, StdoutTTY: true, TUIRequiresFormatting: true},
 			want: UIModeCLI,
 		},
@@ -202,16 +199,41 @@ func TestOSEnvServerModeDoesNotBecomeServiceManager(t *testing.T) {
 		t.Setenv(key, "")
 	}
 	env := NewOSEnv("")
-	if !env.ServerRequested() {
-		t.Fatal("MODE=server was not recognized")
-	}
 	if env.ServiceManager() {
 		t.Fatal("MODE=server was classified as a service-manager launch")
+	}
+	if got := DetectUIMode(env, Capabilities{TUISupported: true, StdinTTY: true, StdoutTTY: true}); got != UIModeTUI {
+		t.Fatalf("MODE=server selected %s, want TUI from terminal detection", got)
+	}
+}
+
+func TestServiceManagerEnvRecognizesSupportedManagers(t *testing.T) {
+	tests := []struct {
+		name string
+		goos string
+		env  map[string]string
+	}{
+		{name: "systemd", goos: "linux", env: map[string]string{"INVOCATION_ID": "job"}},
+		{name: "OpenRC", goos: "linux", env: map[string]string{"RC_SVCNAME": "casai"}},
+		{name: "runit", goos: "linux", env: map[string]string{"SVDIR": "/etc/service"}},
+		{name: "s6", goos: "linux", env: map[string]string{"S6_SERVICES_READY": "1"}},
+		{name: "SysVinit", goos: "linux", env: map[string]string{"RUNLEVEL": "3", "INIT_VERSION": "sysvinit"}},
+		{name: "rc.d", goos: "freebsd", env: map[string]string{"RC_PID": "123"}},
+		{name: "launchd", goos: "darwin", env: map[string]string{"LAUNCH_JOBKEY_LABEL": "io.casapps.casai"}},
+		{name: "Windows Service", goos: "windows", env: map[string]string{"SESSIONNAME": "Services"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			getenv := func(key string) string { return test.env[key] }
+			if !serviceManagerEnv(getenv, test.goos) {
+				t.Fatal("service manager was not detected")
+			}
+		})
 	}
 }
 
 func TestOSEnvHasIsTruthyHasAny(t *testing.T) {
-	t.Setenv("CASAI_TEST_KEY", "true")
+	t.Setenv("CASAI_TEST_KEY", "OUI")
 	t.Setenv("CASAI_TEST_EMPTY", "")
 
 	env := NewOSEnv("")
@@ -222,8 +244,8 @@ func TestOSEnvHasIsTruthyHasAny(t *testing.T) {
 	if env.Has("CASAI_TEST_EMPTY") {
 		t.Error("Has(CASAI_TEST_EMPTY) = true, want false")
 	}
-	if !env.Is("CASAI_TEST_KEY", "true") {
-		t.Error("Is(CASAI_TEST_KEY, true) = false, want true")
+	if !env.Is("CASAI_TEST_KEY", "OUI") {
+		t.Error("Is(CASAI_TEST_KEY, OUI) = false, want true")
 	}
 	if !env.Truthy("CASAI_TEST_KEY") {
 		t.Error("Truthy(CASAI_TEST_KEY) = false, want true")

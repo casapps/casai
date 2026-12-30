@@ -1,17 +1,220 @@
 package server
 
 import (
+	"context"
+	"encoding/base64"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/casapps/casai/src/config"
+	"github.com/casapps/casai/src/server/auth"
+	"github.com/casapps/casai/src/server/cache"
+	"github.com/casapps/casai/src/server/database"
+	"github.com/casapps/casai/src/server/security"
 )
+
+func TestEnsureSystemUserTokenCreatesAndReusesCLIFile(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "cli")
+	paths := config.CLIPaths{ConfigDir: directory, ConfigFile: filepath.Join(directory, "cli.yml")}
+	generated := 0
+	generate := func() (string, error) {
+		generated++
+		return "sys_0123456789ABCDEFGHIJKLMNOPQRSTUV", nil
+	}
+	first, err := ensureSystemUserToken(paths, generate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := ensureSystemUserToken(paths, generate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second || generated != 1 {
+		t.Fatalf("token changed or regenerated: first matches second=%t, generated=%d", first == second, generated)
+	}
+	info, err := os.Stat(filepath.Join(directory, "user.token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("user.token permissions = %04o, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestConfiguredSecretValuesFindsNestedCredentials(t *testing.T) {
+	values := map[string]any{
+		"metrics": map[string]any{"loki": map[string]any{"token": map[string]any{"push": "loki-token"}, "tenant": "team-a"}},
+		"db":      map[string]any{"password": "db-password"},
+	}
+	secrets := configuredSecretValues(values)
+	if len(secrets) != 2 || !hasConfiguredSecret(secrets, "loki-token") || !hasConfiguredSecret(secrets, "db-password") {
+		t.Fatalf("configured secrets = %#v", secrets)
+	}
+}
+
+func TestSyslogTLSFilesStayInsideConfigSSLDirectory(t *testing.T) {
+	configDirectory := t.TempDir()
+	sslDirectory := filepath.Join(configDirectory, "ssl")
+	if err := os.MkdirAll(sslDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(sslDirectory, "collector-ca.pem")
+	if err := os.WriteFile(file, []byte("certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if resolved, err := syslogTLSFilePath(configDirectory, "collector-ca.pem"); err != nil || resolved != file {
+		t.Fatalf("syslog TLS path = %q, err=%v", resolved, err)
+	}
+	if _, err := syslogTLSFilePath(configDirectory, "../outside.pem"); err == nil {
+		t.Fatal("syslog TLS path traversal was accepted")
+	}
+}
+
+func TestConfiguredLokiURLRequiresEndpointOnlyWhenEnabled(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		values  map[string]any
+		wantURL string
+		wantErr bool
+	}{
+		{name: "disabled", values: map[string]any{"metrics": map[string]any{"loki": map[string]any{"enabled": false}}}},
+		{name: "enabled without url", values: map[string]any{"metrics": map[string]any{"loki": map[string]any{"enabled": true}}}, wantErr: true},
+		{name: "enabled with url", values: map[string]any{"metrics": map[string]any{"loki": map[string]any{"enabled": true, "url": " https://logs.example.test/loki/api/v1/push "}}}, wantURL: "https://logs.example.test/loki/api/v1/push"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := configuredLokiURL(test.values)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("configuredLokiURL() error = %v, wantErr %t", err, test.wantErr)
+			}
+			if got != test.wantURL {
+				t.Fatalf("configuredLokiURL() = %q, want %q", got, test.wantURL)
+			}
+		})
+	}
+}
+
+func hasConfiguredSecret(values []string, expected string) bool {
+	for _, value := range values {
+		if value == expected {
+			return true
+		}
+	}
+	return false
+}
+
+func TestParseBackupEmailTemplateSubstitutesConfiguredValues(t *testing.T) {
+	content := "Subject: {app_name} backup {filename}\n---\nFailure for {fqdn}: {error}\n{app_url}\n"
+	subject, body, err := parseBackupEmailTemplate(content, map[string]string{
+		"app_name": "casai", "filename": "nightly.tar.gz", "fqdn": "backup.example.test",
+		"error": "permission denied", "app_url": "https://backup.example.test/server",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subject != "casai backup nightly.tar.gz" {
+		t.Fatalf("subject = %q", subject)
+	}
+	wantBody := "Failure for backup.example.test: permission denied\nhttps://backup.example.test/server\n"
+	if body != wantBody {
+		t.Fatalf("body = %q, want %q", body, wantBody)
+	}
+}
+
+func TestParseBackupEmailTemplateRejectsUnknownVariablesAndHeaderInjection(t *testing.T) {
+	variables := map[string]string{"app_name": "casai"}
+	for _, content := range []string{
+		"Subject: {unknown}\n---\nbody\n",
+		"Subject: {app_name}\n---\n{unknown}\n",
+		"Subject: {app_name}\nInjected: value\n---\nbody\n",
+	} {
+		if _, _, err := parseBackupEmailTemplate(content, variables); err == nil {
+			t.Fatalf("parseBackupEmailTemplate(%q) succeeded", content)
+		}
+	}
+}
+
+func TestRenderBackupEmailTemplateLoadsOverrideAndUsesLocalizedFallback(t *testing.T) {
+	configDirectory := t.TempDir()
+	variables := map[string]string{"app_name": "casai", "filename": "daily.tar.gz"}
+	defaultSubject := "Translated default subject"
+	defaultBody := "Translated default body"
+	subject, body, err := renderBackupEmailTemplate(configDirectory, "backup_complete", defaultSubject, defaultBody, variables)
+	if err != nil || subject != defaultSubject || body != defaultBody {
+		t.Fatalf("missing override fallback = (%q, %q, %v)", subject, body, err)
+	}
+	templateDirectory := filepath.Join(configDirectory, "template", "email")
+	if err := os.MkdirAll(templateDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := "Subject: {app_name}: {filename}\n---\nCustom body for {filename}.\n"
+	if err := os.WriteFile(filepath.Join(templateDirectory, "backup_complete"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	subject, body, err = renderBackupEmailTemplate(configDirectory, "backup_complete", defaultSubject, defaultBody, variables)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subject != "casai: daily.tar.gz" || body != "Custom body for daily.tar.gz.\n" {
+		t.Fatalf("rendered override = (%q, %q)", subject, body)
+	}
+}
+
+func TestBackupNoticeFileDetails(t *testing.T) {
+	filename, size := backupNoticeFileDetails("filename=casai_backup.tar.gz size=123 encrypted=true verification=passed")
+	if filename != "casai_backup.tar.gz" || size != "123 bytes" {
+		t.Fatalf("details = (%q, %q)", filename, size)
+	}
+}
+
+func TestPrivacyPageDataUsesConfiguredValues(t *testing.T) {
+	values := map[string]any{
+		"privacy": map[string]any{
+			"data": map[string]any{
+				"sold":             true,
+				"stored_on_server": false,
+				"sharing": []any{map[string]any{
+					"condition": "analytics", "when": "visitor opts in", "data": "page views",
+				}},
+			},
+			"retention": map[string]any{
+				"period": "30 days", "export_available": true, "deletion_available": false,
+			},
+			"cookies": map[string]any{"preferences_enabled": false, "analytics_enabled": true},
+			"consent": map[string]any{"message": "not sold", "message_if_sold": "may be sold"},
+			"third_party": map[string]any{"services": []any{map[string]any{
+				"name": "Metrics", "purpose": "analytics", "data_sent": "page views", "policy_url": "https://example.test/privacy",
+			}}},
+		},
+		"tracking": map[string]any{"type": "plausible"},
+		"contact": map[string]any{
+			"dpo":     map[string]any{"name": "Privacy Team", "email": ""},
+			"general": map[string]any{"email": "privacy@example.test"},
+		},
+	}
+
+	got := privacyPageDataFromValues(values)
+	if !got.Sold || got.StoredOnServer || got.PreferencesCookiesEnabled || !got.AnalyticsCookiesEnabled {
+		t.Fatalf("privacy flags = sold:%t stored:%t preferences:%t analytics:%t", got.Sold, got.StoredOnServer, got.PreferencesCookiesEnabled, got.AnalyticsCookiesEnabled)
+	}
+	if !got.AnalyticsEnabled || got.TrackingType != "plausible" || got.Retention != "30 days" || !got.RetentionExportAvailable || got.RetentionDeletionAvailable {
+		t.Fatalf("privacy runtime values = %#v", got)
+	}
+	if got.DPOName != "Privacy Team" || got.DPOEmail != "privacy@example.test" || got.ConsentMessageIfSold != "may be sold" || got.OptOutURL != "/server/privacy#ccpa-opt-out" {
+		t.Fatalf("privacy contact and consent values = %#v", got)
+	}
+	if len(got.Sharing) != 1 || got.Sharing[0].Condition != "analytics" || len(got.ThirdParties) != 1 || got.ThirdParties[0].Name != "Metrics" {
+		t.Fatalf("privacy sharing entries = %#v / %#v", got.Sharing, got.ThirdParties)
+	}
+}
 
 func TestParsePorts(t *testing.T) {
 	tests := []struct {
@@ -98,7 +301,7 @@ func TestResolveSettingsDefaultsAndInvalidEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settings.address != "[::]" || !reflect.DeepEqual(settings.ports, []int{64011}) {
+	if settings.address != "private" || !reflect.DeepEqual(settings.ports, []int{64011}) {
 		t.Fatalf("settings = %#v, want lower file/default values after invalid environment", settings)
 	}
 
@@ -106,7 +309,7 @@ func TestResolveSettingsDefaultsAndInvalidEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settings.address != "[::]" || len(settings.ports) != 0 || !settings.persist {
+	if settings.address != "private" || len(settings.ports) != 0 || !settings.persist {
 		t.Fatalf("native defaults = %#v, want random port pending persistence", settings)
 	}
 
@@ -114,8 +317,54 @@ func TestResolveSettingsDefaultsAndInvalidEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settings.address != "[::]" || !reflect.DeepEqual(settings.ports, []int{80}) || !settings.persist {
+	if settings.address != "private" || !reflect.DeepEqual(settings.ports, []int{80}) || !settings.persist {
 		t.Fatalf("container defaults = %#v, want persisted port 80", settings)
+	}
+}
+
+func TestResolveSettingsReadsRootHealthAlias(t *testing.T) {
+	configDir := t.TempDir()
+	writeServerConfig(t, filepath.Join(configDir, "server.yml"), "healthz:\n  root:\n    enabled: true\n")
+
+	settings, err := resolveSettings(startupOverrides{configDir: configDir}, "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !settings.rootHealthAlias {
+		t.Fatal("healthz.root.enabled = true did not enable the root alias")
+	}
+
+	settings, err = resolveSettings(startupOverrides{configDir: t.TempDir()}, "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.rootHealthAlias {
+		t.Fatal("default healthz.root.enabled unexpectedly enabled the root alias")
+	}
+}
+
+func TestResolveSettingsDirectoryPrecedenceAndDatabaseDirectory(t *testing.T) {
+	configDir := t.TempDir()
+	writeServerConfig(t, filepath.Join(configDir, "server.yml"), "data:\n  dir: /srv/from-file\ncache:\n  dir: /srv/cache-file\n")
+	t.Setenv("DATA_DIR", "/srv/from-env")
+	t.Setenv("CACHE_DIR", "/srv/cache-env")
+	t.Setenv("DATABASE_DIR", "/srv/sqlite-files")
+	settings, err := resolveSettings(startupOverrides{
+		configDir: configDir,
+		dataDir:   "/srv/from-flag",
+		dataSet:   true,
+	}, "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.directories.Data != "/srv/from-flag" {
+		t.Fatalf("data directory = %q, want flag override", settings.directories.Data)
+	}
+	if settings.directories.Cache != "/srv/cache-env" {
+		t.Fatalf("cache directory = %q, want environment override", settings.directories.Cache)
+	}
+	if settings.databaseDir != "/srv/sqlite-files" {
+		t.Fatalf("database directory = %q, want DATABASE_DIR", settings.databaseDir)
 	}
 }
 
@@ -150,6 +399,247 @@ func TestReadConfigSettingsMigratesLegacyBaseFile(t *testing.T) {
 	}
 	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
 		t.Fatalf("legacy base file remains after startup load: %v", err)
+	}
+}
+
+func TestConfiguredPublicURLsExcludesLoopbackAndIgnoresServerFQDN(t *testing.T) {
+	t.Setenv("DOMAIN", "")
+	settings := serverSettings{
+		values: map[string]any{"server": map[string]any{"fqdn": "untrusted.example.test"}},
+		ports:  []int{64123},
+	}
+	publicURLs := configuredPublicURLs(settings)
+	if publicURLs == nil {
+		t.Fatal("configuredPublicURLs returned nil without a configured origin")
+	}
+	request := httptest.NewRequest("GET", "http://localhost:64123/", nil)
+	urls := publicURLs(request)
+	for _, candidate := range urls {
+		if strings.Contains(candidate, "localhost") || strings.Contains(candidate, "127.0.0.1") || strings.Contains(candidate, "[::1]") || strings.Contains(candidate, "untrusted.example.test") {
+			t.Errorf("unsafe origin was included: %q", candidate)
+		}
+	}
+}
+
+func TestAuditMirrorCutoffUsesConfiguredRetentionRules(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		policy  any
+		values  map[string]any
+		want    time.Time
+		forever bool
+	}{
+		{policy: "none", want: now.AddDate(0, 0, -90)},
+		{policy: "14d", want: now.AddDate(0, 0, -14)},
+		{policy: "2w", want: now.AddDate(0, 0, -14)},
+		{policy: "3m", want: now.AddDate(0, -3, 0)},
+		{policy: "none", values: map[string]any{"compliance": map[string]any{"hipaa": true}}, want: now.AddDate(-6, 0, 0)},
+		{policy: "forever", forever: true},
+	} {
+		got, forever := auditMirrorCutoff(test.policy, test.values, now)
+		if forever != test.forever || !forever && !got.Equal(test.want) {
+			t.Errorf("auditMirrorCutoff(%v) = (%s, %t), want (%s, %t)", test.policy, got, forever, test.want, test.forever)
+		}
+	}
+}
+
+func TestStartupValueAndCacheSettingsHelpers(t *testing.T) {
+	values := map[string]any{"cache": map[string]any{"type": "redis", "port": "6380", "timeout": "3s", "ttl": "2m"}}
+	if integerValueAtPath(values, "cache.port", 6379) != 6380 || integerValueAtPath(values, "cache.missing", 7) != 7 {
+		t.Fatal("integer configuration parsing returned an unexpected value")
+	}
+	if durationValueAtPath(values, "cache.timeout", time.Second) != 3*time.Second || durationValueAtPath(values, "cache.invalid", time.Second) != time.Second {
+		t.Fatal("duration configuration parsing returned an unexpected value")
+	}
+	if !configuredExternalCache(values) || configuredExternalCache(map[string]any{"cache": map[string]any{"type": "memory"}}) {
+		t.Fatal("external cache detection returned an unexpected value")
+	}
+	settings, err := cacheSettingsFrom(values, "/etc/casapps/casai")
+	if err != nil || settings.Port != 6380 || settings.Timeout != 3*time.Second || settings.TTL != 2*time.Minute {
+		t.Fatalf("cache settings = %+v, %v", settings, err)
+	}
+	unsafe := map[string]any{"cache": map[string]any{"tls_ca": "../../outside.pem"}}
+	if _, err := cacheSettingsFrom(unsafe, "/etc/casapps/casai"); err == nil {
+		t.Fatal("cache TLS path traversal was accepted")
+	}
+	if !originLearningSettingsChanged([]string{"server.port", "url_detection.learning"}) || originLearningSettingsChanged([]string{"server.port", "cache.type"}) {
+		t.Fatal("URL learning reload detection returned an unexpected value")
+	}
+}
+
+func TestStartupBlocklistAndRateLimitConfiguration(t *testing.T) {
+	valid := map[string]any{"id": "known-domains", "type": "domain", "url": "https://example.test/list.txt"}
+	sources, invalid := blocklistSources([]any{
+		valid,
+		map[string]any{"id": "known-domains", "type": "domain", "url": "https://duplicate.test/list.txt"},
+		"invalid",
+		map[string]any{"id": "missing-fields"},
+		map[string]any{"id": "bad-url", "type": "domain", "url": "file:///etc/passwd"},
+	})
+	if len(sources) != 1 || sources[0].ID != "known-domains" || !sources[0].Enabled || len(invalid) != 4 {
+		t.Fatalf("blocklist sources = %+v, invalid = %v", sources, invalid)
+	}
+
+	limits := configuredRateLimits(map[string]any{
+		"limit": map[string]any{
+			"read":  map[string]any{"requests": 17, "window": 120},
+			"write": map[string]any{"requests": 0, "window": 90000},
+		},
+	})
+	defaults := security.DefaultLimits()
+	if limits.ReadRequests != 17 || limits.ReadWindow != 2*time.Minute || limits.WriteRequests != defaults.WriteRequests || limits.WriteWindow != defaults.WriteWindow {
+		t.Fatalf("configured limits = %+v", limits)
+	}
+}
+
+func TestOpenConfiguredCacheFallsBackByBackendKind(t *testing.T) {
+	internal, degraded, err := openConfiguredCache(cache.Config{Type: "unsupported", Prefix: "test"})
+	if err == nil || degraded || internal == nil {
+		t.Fatalf("internal fallback = (%T, %t, %v)", internal, degraded, err)
+	}
+	if err := internal.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	external, degraded, err := openConfiguredCache(cache.Config{Type: "redis", URL: "://invalid", Prefix: "test"})
+	if err == nil || !degraded || external == nil {
+		t.Fatalf("external fallback = (%T, %t, %v)", external, degraded, err)
+	}
+	if err := external.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRuntimeStartsServesAndShutsDownOnContextCancellation(t *testing.T) {
+	reservation, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := reservation.Addr().(*net.TCPAddr).Port
+	if err := reservation.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	overrides := startupOverrides{
+		serverScope: "user",
+		configDir:   filepath.Join(root, "config"),
+		address:     "127.0.0.1",
+		port:        fmt.Sprint(port),
+		dataDir:     filepath.Join(root, "data"),
+		cacheDir:    filepath.Join(root, "cache"),
+		logDir:      filepath.Join(root, "log"),
+		backupDir:   filepath.Join(root, "backup"),
+		addressSet:  true,
+		portSet:     true,
+		dataSet:     true,
+		cacheSet:    true,
+		logSet:      true,
+		backupSet:   true,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	finished := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		finished <- runWithRuntimeContext(ctx, overrides, nil)
+	}()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(12 * time.Second):
+			t.Error("server goroutine did not finish during test cleanup")
+		}
+	}()
+
+	client := &http.Client{Timeout: 500 * time.Millisecond}
+	endpoint := fmt.Sprintf("http://127.0.0.1:%d/server/healthz", port)
+	deadline := time.Now().Add(10 * time.Second)
+	var response *http.Response
+	for time.Now().Before(deadline) {
+		response, err = client.Get(endpoint)
+		if err == nil {
+			break
+		}
+		select {
+		case runErr := <-finished:
+			cancel()
+			t.Fatalf("server exited before becoming ready: %v", runErr)
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	if err != nil {
+		cancel()
+		t.Fatalf("server did not become ready: %v", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		_ = response.Body.Close()
+		cancel()
+		t.Fatalf("GET /server/healthz returned %d", response.StatusCode)
+	}
+	if err := response.Body.Close(); err != nil {
+		t.Errorf("close health response: %v", err)
+	}
+	cancel()
+	select {
+	case runErr := <-finished:
+		if runErr != nil {
+			t.Fatalf("server shutdown returned an error: %v", runErr)
+		}
+	case <-time.After(12 * time.Second):
+		t.Fatal("server did not shut down after context cancellation")
+	}
+}
+
+func TestConfigureOriginLearnerTracksEnabledSetting(t *testing.T) {
+	configureOriginLearner(nil, serverSettings{})
+	if currentOriginLearner() != nil {
+		t.Fatal("nil store retained a URL learner")
+	}
+	store, err := database.Open(context.Background(), database.Config{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "server.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	configureOriginLearner(store, serverSettings{values: map[string]any{"url_detection": map[string]any{"learning": false, "min_samples": 2, "sample_window": "3m"}}})
+	learner := currentOriginLearner()
+	if learner == nil || learner.enabled || learner.threshold != 2 || learner.window != 3*time.Minute {
+		t.Fatalf("configured origin learner = %+v", learner)
+	}
+}
+
+func TestCleanupRetiredPGPKeyUsesExactFileAndRetentionWindow(t *testing.T) {
+	root := t.TempDir()
+	securityDirectory := filepath.Join(root, "security")
+	if err := os.Mkdir(securityDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(securityDirectory, "pgp.priv.old.asc.enc")
+	if err := os.WriteFile(path, []byte("encrypted-old-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(path, now.Add(-31*24*time.Hour), now.Add(-31*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanupRetiredPGPKey(context.Background(), root, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("expired retired key remains: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("encrypted-new-old-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, now.Add(-29*24*time.Hour), now.Add(-29*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanupRetiredPGPKey(context.Background(), root, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("unexpired retired key was removed: %v", err)
 	}
 }
 
@@ -231,19 +721,77 @@ func TestListenerBindErrorExplainsPrivilegedPorts(t *testing.T) {
 }
 
 func TestParseStartupArgsRecognizesOverrides(t *testing.T) {
-	got, err := parseStartupArgs([]string{"server", "--config", "/tmp/casai", "--address=127.0.0.1", "--port", "64001,443"})
+	got, err := parseStartupArgs([]string{"--server", "user", "--config", "/tmp/casai", "--address=127.0.0.1", "--port", "64001,443"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := startupOverrides{
-		configDir:  "/tmp/casai",
-		address:    "127.0.0.1",
-		port:       "64001,443",
-		addressSet: true,
-		portSet:    true,
+		serverScope: "user",
+		configDir:   "/tmp/casai",
+		address:     "127.0.0.1",
+		port:        "64001,443",
+		addressSet:  true,
+		portSet:     true,
 	}
 	if got != want {
 		t.Fatalf("parseStartupArgs() = %#v, want %#v", got, want)
+	}
+}
+
+func TestParseStartupArgsRecognizesDebugAndModePrecedenceInputs(t *testing.T) {
+	for _, test := range []struct {
+		args     []string
+		mode     string
+		modeSet  bool
+		debug    bool
+		debugSet bool
+	}{
+		{args: []string{"--mode", "debug"}, mode: "debug", modeSet: true},
+		{args: []string{"--mode=development", "--debug"}, mode: "development", modeSet: true, debug: true, debugSet: true},
+		{args: []string{"--debug=false"}, debugSet: true},
+	} {
+		got, err := parseStartupArgs(test.args)
+		if err != nil {
+			t.Fatalf("parseStartupArgs(%v): %v", test.args, err)
+		}
+		if got.mode != test.mode || got.modeSet != test.modeSet || got.debug != test.debug || got.debugSet != test.debugSet {
+			t.Errorf("parseStartupArgs(%v) mode/debug = %q/%t, %t/%t", test.args, got.mode, got.modeSet, got.debug, got.debugSet)
+		}
+	}
+	if _, err := parseStartupArgs([]string{"--mode", "test"}); err == nil {
+		t.Fatal("parseStartupArgs accepted an unsupported mode")
+	}
+	if _, err := parseStartupArgs([]string{"--debug=maybe"}); err == nil {
+		t.Fatal("parseStartupArgs accepted a non-boolean debug value")
+	}
+}
+
+func TestStartupHelpUsesExplicitLocaleBeforeSystemLocale(t *testing.T) {
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+	t.Setenv("LANG", "it_IT.UTF-8")
+	if got := startupHelpLanguage([]string{"--lang", "fr", "--server", "user", "--help"}); got != "fr" {
+		t.Fatalf("startupHelpLanguage() = %q, want fr", got)
+	}
+	if got := startupHelpLanguage([]string{"--help"}); got != "de" {
+		t.Fatalf("startupHelpLanguage() = %q, want LC_ALL language de", got)
+	}
+	help := startupHelpText("casai", "fr")
+	if !strings.Contains(help, "Utilisation:") || !strings.Contains(help, "--debug[=BOOL]") {
+		t.Fatalf("server help was not localized or omitted debug flags:\n%s", help)
+	}
+}
+
+func TestUndeclaredAgentServerModeIsUsageError(t *testing.T) {
+	if err := Run([]string{"--server", "agent"}); ExitCode(err) != 2 {
+		t.Fatalf("Run(agent) error = %v, exit = %d; want usage exit 2", err, ExitCode(err))
+	}
+}
+
+func TestParseStartupArgsRejectsLegacyServerCommandAndUnknownScope(t *testing.T) {
+	for _, args := range [][]string{{"server"}, {"serve"}, {"--server", "remote"}, {"--server"}} {
+		if _, err := parseStartupArgs(args); err == nil {
+			t.Errorf("parseStartupArgs(%v) succeeded, want usage error", args)
+		}
 	}
 }
 
@@ -365,26 +913,137 @@ func TestServerConfigRandomPortMarkerSelectsRandomPort(t *testing.T) {
 	}
 }
 
-func TestConfigRequestsServerReadsTopLevelRuntimeMode(t *testing.T) {
-	configDir := t.TempDir()
-	writeServerConfig(t, filepath.Join(configDir, "server.yml"), "mode: development\n")
-	requested, err := ConfigRequestsServer(configDir)
-	if err != nil || requested {
-		t.Fatalf("ConfigRequestsServer() = %v, %v; want false, nil", requested, err)
-	}
-
-	dropInDir := filepath.Join(configDir, "server.d")
-	if err := os.Mkdir(dropInDir, 0o700); err != nil {
+func TestExplicitServerDirectiveSelectsRequestedScope(t *testing.T) {
+	got, err := parseStartupArgs([]string{"--server", "system"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	writeServerConfig(t, filepath.Join(dropInDir, "20-server.yml"), "mode: server\n")
-	requested, err = ConfigRequestsServer(configDir)
-	if err != nil || !requested {
-		t.Fatalf("ConfigRequestsServer() = %v, %v; want true, nil", requested, err)
+	if got.serverScope != "system" {
+		t.Fatalf("server scope = %q, want system", got.serverScope)
 	}
-	writeServerConfig(t, filepath.Join(dropInDir, "30-native.yml"), "mode: cli\n")
-	requested, err = ConfigRequestsServer(configDir)
-	if err != nil || requested {
-		t.Fatalf("later runtime-mode drop-in = %v, %v; want false, nil", requested, err)
+}
+
+func TestPrepareServerDirectoriesCreatesPrivateUserPaths(t *testing.T) {
+	root := t.TempDir()
+	paths := config.Directories{
+		Data: filepath.Join(root, "data"), Cache: filepath.Join(root, "cache"),
+		Log: filepath.Join(root, "log"), Backup: filepath.Join(root, "backup"),
+	}
+	if err := prepareServerDirectories(serverSettings{serverScope: "user", directories: paths}); err != nil {
+		t.Fatal(err)
+	}
+	for _, directory := range []string{paths.Data, paths.Cache, paths.Log, paths.Backup} {
+		info, err := os.Stat(directory)
+		if err != nil {
+			t.Fatalf("stat %s: %v", directory, err)
+		}
+		if !info.IsDir() || info.Mode().Perm() != 0o700 {
+			t.Errorf("directory %s mode = %04o, want directory mode 0700", directory, info.Mode().Perm())
+		}
+	}
+}
+
+func TestPrepareServerDirectoriesFailsForRequiredWrongType(t *testing.T) {
+	root := t.TempDir()
+	dataFile := filepath.Join(root, "data")
+	if err := os.WriteFile(dataFile, []byte("occupied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := prepareServerDirectories(serverSettings{serverScope: "user", directories: config.Directories{
+		Data: dataFile, Cache: filepath.Join(root, "cache"), Log: filepath.Join(root, "log"), Backup: filepath.Join(root, "backup"),
+	}})
+	if err == nil || !strings.Contains(err.Error(), dataFile) {
+		t.Fatalf("prepareServerDirectories() error = %v, want path-specific wrong-type error", err)
+	}
+}
+
+func TestPrepareServerDirectoriesAllowsUnavailableBackupPath(t *testing.T) {
+	root := t.TempDir()
+	backupFile := filepath.Join(root, "backup")
+	if err := os.WriteFile(backupFile, []byte("occupied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths := config.Directories{
+		Data: filepath.Join(root, "data"), Cache: filepath.Join(root, "cache"),
+		Log: filepath.Join(root, "log"), Backup: backupFile,
+	}
+	if err := prepareServerDirectories(serverSettings{serverScope: "user", directories: paths}); err != nil {
+		t.Fatalf("backup path failure stopped server directory setup: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(paths.Data, "backup")); !os.IsNotExist(err) {
+		t.Fatalf("backup fallback was created at startup: %v", err)
+	}
+}
+
+func TestNewRuntimePGPManagerUsesInstallationAndReportKeys(t *testing.T) {
+	store, err := database.Open(context.Background(), database.Config{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "server.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	if err := store.InitializeAppSecrets(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	settings := serverSettings{
+		directories: config.Directories{Config: filepath.Join(t.TempDir(), "config")},
+		values: map[string]any{
+			"security": map[string]any{"encryption_key": base64.StdEncoding.EncodeToString(make([]byte, 32))},
+			"branding": map[string]any{"title": "casai"},
+			"contact":  map[string]any{"security": map[string]any{"email": "security@{fqdn}"}},
+		},
+	}
+	manager, err := newRuntimePGPManager(context.Background(), settings, store, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ciphertext, algorithm, err := manager.EncryptSecurityReport(context.Background(), []byte("sensitive report"), "")
+	if err != nil || algorithm != "aes-256-gcm" || len(ciphertext) == 0 {
+		t.Fatalf("runtime report encryption algorithm=%q ciphertext=%t err=%v", algorithm, len(ciphertext) > 0, err)
+	}
+}
+
+func TestEnsureMetricsTokensPersistsIndependentServiceCredentials(t *testing.T) {
+	configDir := filepath.Join(t.TempDir(), "server")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settings := serverSettings{directories: config.Directories{Config: configDir}, values: config.DefaultValues(), sources: make(map[string]config.ConfigSource)}
+	if err := ensureMetricsTokens(&settings); err != nil {
+		t.Fatal(err)
+	}
+	seen := make(map[string]bool)
+	for _, key := range []string{"metrics.prometheus.token", "metrics.grafana.token", "metrics.loki.token.pull"} {
+		token := stringValueAtPath(settings.values, key, "")
+		kind, _, err := auth.ParseToken(token)
+		if err != nil || kind != auth.KindMetrics {
+			t.Fatalf("%s token kind=%q error=%v", key, kind, err)
+		}
+		if seen[token] {
+			t.Fatalf("metrics service token was reused for %s", key)
+		}
+		seen[token] = true
+	}
+	contents, err := os.ReadFile(filepath.Join(configDir, "secrets.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []string{
+		stringValueAtPath(settings.values, "metrics.prometheus.token", ""),
+		stringValueAtPath(settings.values, "metrics.grafana.token", ""),
+		stringValueAtPath(settings.values, "metrics.loki.token.pull", ""),
+	} {
+		if !strings.Contains(string(contents), token) {
+			t.Fatal("generated metrics token was not persisted in secrets.yml")
+		}
+	}
+}
+
+func TestStartupHelpTextUsesRuntimeBinaryName(t *testing.T) {
+	got := StartupHelpText("casai-renamed")
+	if !strings.HasPrefix(got, "Usage: casai-renamed --server ") {
+		t.Fatalf("StartupHelpText() = %q", got)
+	}
+	if got := StartupHelpText(""); !strings.HasPrefix(got, "Usage: casai --server ") {
+		t.Fatalf("StartupHelpText() fallback = %q", got)
 	}
 }

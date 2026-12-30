@@ -37,6 +37,23 @@ func TestDirectoriesForLinuxUserAndSystem(t *testing.T) {
 	}
 }
 
+func TestDirectoriesForRootUserScope(t *testing.T) {
+	paths, err := DirectoriesFor("linux", "/root", false, false, "", "", "", "casapps", "casai", "casai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Directories{
+		Config: "/root/.config/casapps/casai",
+		Data:   "/root/.local/share/casapps/casai",
+		Cache:  "/root/.cache/casapps/casai",
+		Log:    "/root/.local/log/casapps/casai",
+		Backup: "/root/.local/share/Backups/casapps/casai",
+	}
+	if !reflect.DeepEqual(paths, want) {
+		t.Fatalf("root user directories = %#v, want %#v", paths, want)
+	}
+}
+
 func TestDirectoriesForPlatformAndContainer(t *testing.T) {
 	tests := []struct {
 		name       string

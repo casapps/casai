@@ -6,65 +6,77 @@ import (
 	"testing"
 )
 
-func TestConfigRuntimeModeUsesOrderedDropIns(t *testing.T) {
+func TestConfigApplicationModeUsesOrderedDropIns(t *testing.T) {
 	configDir := t.TempDir()
 	dropInDir := filepath.Join(configDir, "server.d")
 	if err := os.Mkdir(dropInDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeServerConfig(t, filepath.Join(configDir, "server.yml"), "mode: gui\n")
-	writeServerConfig(t, filepath.Join(dropInDir, "10-mode.yml"), "mode: tui\n")
-	writeServerConfig(t, filepath.Join(dropInDir, "20-mode.yml"), "mode: cli\n")
+	writeServerConfig(t, filepath.Join(configDir, "server.yml"), "server:\n  mode: production\n")
+	writeServerConfig(t, filepath.Join(dropInDir, "10-mode.yml"), "server:\n  mode: development\n")
+	writeServerConfig(t, filepath.Join(dropInDir, "20-mode.yml"), "server:\n  mode: debug\n")
 
-	got, err := ConfigRuntimeMode(configDir)
+	got, err := ConfigApplicationMode(configDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "cli" {
-		t.Fatalf("ConfigRuntimeMode() = %q, want cli", got)
+	if got != "debug" {
+		t.Fatalf("ConfigApplicationMode() = %q, want debug", got)
 	}
 }
 
-func TestConfigRuntimeModeInvalidDropInKeepsEarlierValue(t *testing.T) {
+func TestConfigApplicationModeInvalidDropInKeepsEarlierValue(t *testing.T) {
 	configDir := t.TempDir()
 	dropInDir := filepath.Join(configDir, "server.d")
 	if err := os.Mkdir(dropInDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeServerConfig(t, filepath.Join(configDir, "server.yml"), "mode: gui\n")
-	writeServerConfig(t, filepath.Join(dropInDir, "10-mode.yml"), "mode: development\n")
+	writeServerConfig(t, filepath.Join(configDir, "server.yml"), "server:\n  mode: production\n")
+	writeServerConfig(t, filepath.Join(dropInDir, "10-mode.yml"), "server:\n  mode: invalid\n")
 
-	got, err := ConfigRuntimeMode(configDir)
+	got, err := ConfigApplicationMode(configDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "gui" {
-		t.Fatalf("ConfigRuntimeMode() = %q, want gui", got)
+	if got != "production" {
+		t.Fatalf("ConfigApplicationMode() = %q, want production", got)
 	}
 }
 
-func TestConfigRuntimeModeMissingLeavesAutomaticSelection(t *testing.T) {
-	got, err := ConfigRuntimeMode(t.TempDir())
+func TestConfigApplicationModeDefaultsToProduction(t *testing.T) {
+	got, err := ConfigApplicationMode(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "" {
-		t.Fatalf("ConfigRuntimeMode() = %q, want empty mode", got)
+	if got != "production" {
+		t.Fatalf("ConfigApplicationMode() = %q, want production", got)
 	}
 }
 
-func TestConfigRuntimeModeMigratesLegacyBaseFile(t *testing.T) {
+func TestConfigApplicationModeMigratesLegacyBaseFile(t *testing.T) {
 	configDir := t.TempDir()
 	legacy := filepath.Join(configDir, "server.yaml")
-	writeServerConfig(t, legacy, "mode: server\n")
-	got, err := ConfigRuntimeMode(configDir)
+	writeServerConfig(t, legacy, "server:\n  mode: development\n")
+	got, err := ConfigApplicationMode(configDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "server" {
-		t.Fatalf("ConfigRuntimeMode() = %q, want server", got)
+	if got != "development" {
+		t.Fatalf("ConfigApplicationMode() = %q, want development", got)
 	}
 	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
-		t.Fatalf("legacy base file remains after runtime mode load: %v", err)
+		t.Fatalf("legacy base file remains after application mode load: %v", err)
+	}
+}
+
+func TestConfigApplicationModeIgnoresTopLevelPersonaMode(t *testing.T) {
+	configDir := t.TempDir()
+	writeServerConfig(t, filepath.Join(configDir, "server.yml"), "mode: server\n")
+	got, err := ConfigApplicationMode(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "production" {
+		t.Fatalf("ConfigApplicationMode() = %q, want production", got)
 	}
 }

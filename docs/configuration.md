@@ -8,8 +8,9 @@ settings are stored in `server.yml`, ordered drop-ins, and `secrets.yml`.
 
 The application posture is `server.mode` (`production`, `development`, or
 `debug`). `MODE` overrides that value at every start. The top-level `mode` key
-does not select a runtime persona; the server persona is selected by an
-explicit `--server` argument, service-manager launch, or headless detection.
+does not select a runtime persona. The `casai` binary selects native CLI, TUI,
+or GUI mode when invoked interactively and selects the server persona in
+headless mode or when started with `--server`.
 
 The server exposes `/server/healthz` and `/api/v1/server/healthz`. The root
 `/healthz` alias is disabled by default; set `healthz.root.enabled: true` in
@@ -618,6 +619,35 @@ These five server settings are specified in IDEA.md and are stored in `server.ym
 | `provider.model` | string | `empty` | Live | Model identifier; a session requires a configured model. |
 | `provider.timeout` | duration string | `2m` | Live | Request timeout; greater than zero and no more than 10m. |
 | `provider.api_key` | secret string | `empty` | Live | Server credential from secrets.yml; CASAI_PROVIDER_API_KEY overrides it at every start. |
+
+### Runtime log delivery
+
+The server writes process records to `server.log` and HTTP request records to
+the configured `log.access.file` (default `access.log`). Access entries include
+the request ID in every supported format. `apache`, `apache_common`, and
+`nginx` use their documented line layouts; `json` writes one JSON object per
+line; `custom` accepts the access placeholders listed in the key description.
+Invalid custom layouts and unsafe file names fall back with a warning.
+
+Remote delivery is disabled by default. When enabled, syslog and Loki each use
+their own asynchronous bounded queue. Queue overflow drops the newest event,
+increments `casai_remote_log_dropped_events_total{sink=...}`, and emits a
+rate-limited local warning. The sinks forward access, server, error, audit, and
+security streams by default. Debug forwarding requires the independent
+`log.syslog.forward_debug` or `metrics.loki.debug` switch and active debug
+logging.
+
+Syslog sends RFC 5424 records over UDP, octet-counted TCP, or TLS over TCP.
+UDP and TCP default to port 514; TLS defaults to 6514. An absolute Unix socket
+path is supported with UDP or TCP. TLS uses TLS 1.2 or newer and verifies the
+server by default. Optional CA and mutual TLS files are resolved within
+`{config_dir}/ssl/`; the client private key must have mode `0600`.
+
+When `metrics.loki.enabled` is `true`, configure a full push URL ending in
+`/loki/api/v1/push`; an empty URL is a startup error. Bearer and Basic
+credentials belong in `secrets.yml`, never in the URL. HTTPS is recommended;
+HTTP is accepted only for loopback, private, or carrier-grade NAT addresses.
+The status endpoint reports only local delivery state and never probes Loki.
 
 ## Complete environment variable classes
 

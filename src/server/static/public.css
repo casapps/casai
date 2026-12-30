@@ -1,0 +1,8 @@
+@layer pages {
+  .page-home .page-header { padding-block: var(--space-4); }
+  .page-home .page-title { font-size: clamp(var(--font-size-xl), var(--size-hero-fluid), var(--size-hero-max)); }
+  .page-header--hero { justify-items: center; text-align: center; }
+  .contact-review { position: fixed; inset: 50% auto auto 50%; z-index: var(--z-modal); width: min(42rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); overflow: auto; transform: translate(-50%, -50%); background: var(--color-bg-card); box-shadow: var(--shadow-lg); }
+  .contact-review::before { position: fixed; inset: -100vh -100vw; z-index: -1; background: var(--color-overlay); content: ""; }
+  .contact-review .form-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/casapps/casai/src/config"
+	"github.com/go-acme/lego/v5/challenge/tlsalpn01"
 )
 
 type tlsSettings struct {
@@ -29,6 +30,8 @@ type tlsSettings struct {
 	hstsIncludeSubdomains bool
 	hstsPreload           bool
 	configDir             string
+	letsEncrypt           acmeSettings
+	acme                  *acmeManager
 }
 
 func readTLSSettings(configDir string) (tlsSettings, error) {
@@ -44,8 +47,40 @@ func readTLSSettings(configDir string) (tlsSettings, error) {
 	if err != nil {
 		return settings, err
 	}
+	dnsCredentials, err := config.LoadDNSCredentials(configDir, startupPermissionWarning)
+	if err != nil {
+		return settings, err
+	}
+	if imported, importErr := config.ImportRFC2136KeyFile(configDir, dnsCredentials, startupPermissionWarning); importErr != nil {
+		fmt.Fprintf(os.Stderr, "ERROR DNSUPDATE_TSIG_FILE %s: %s\n", dnsCredentials["DNSUPDATE_TSIG_FILE"], importErr)
+	} else if len(imported) > 0 {
+		for name, value := range imported {
+			dnsCredentials[name] = value
+		}
+	}
+	delete(dnsCredentials, "DNSUPDATE_TSIG_FILE")
 	ssl, _ := values["ssl"].(map[string]any)
 	settings.enabled, _ = ssl["enabled"].(bool)
+	letsencrypt, _ := ssl["letsencrypt"].(map[string]any)
+	settings.letsEncrypt = acmeSettings{
+		enabled:     configBoolean(letsencrypt["enabled"]),
+		staging:     configBoolean(letsencrypt["staging"]),
+		challenge:   configString(letsencrypt["challenge"], "http-01"),
+		email:       configString(letsencrypt["email"], ""),
+		domains:     configStrings(letsencrypt["domains"]),
+		dnsProvider: configString(letsencrypt["dns_provider"], ""),
+		dnsCreds:    dnsCredentials,
+		configDir:   configDir,
+		userAgent:   "casai/devel",
+	}
+	if settings.letsEncrypt.enabled && strings.EqualFold(settings.letsEncrypt.challenge, "dns-01") {
+		if strings.TrimSpace(settings.letsEncrypt.dnsProvider) == "" {
+			return settings, errors.New("DNS-01 requires ssl.letsencrypt.dns_provider")
+		}
+		if _, err := newDNSChallengeProvider(settings.letsEncrypt.dnsProvider, settings.letsEncrypt.dnsCreds); err != nil {
+			return settings, err
+		}
+	}
 	if value, ok := ssl["cert"].(string); ok && strings.TrimSpace(value) != "" {
 		settings.certPath = resolveConfigPath(configDir, value)
 	}
@@ -93,6 +128,7 @@ func readTLSSettings(configDir string) (tlsSettings, error) {
 			settings.ownHosts = append(settings.ownHosts, settings.fqdn)
 		}
 	}
+	settings.letsEncrypt.fqdn = settings.fqdn
 	return settings, nil
 }
 
@@ -127,21 +163,82 @@ func resolveConfigPath(configDir, value string) string {
 	return filepath.Join(configDir, path)
 }
 
-func (settings tlsSettings) configForListeners(ports []int) *tls.Config {
+func (settings *tlsSettings) configForListeners(ports []int) (*tls.Config, error) {
 	active := settings.enabled || (len(ports) == 1 && ports[0] == 443) || len(ports) == 2
 	if !active {
-		return nil
+		return nil, nil
 	}
-	certificate, err := settings.findCertificate(time.Now())
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: HTTPS is unavailable for this run: %v\n", err)
-		return nil
+	if settings.letsEncrypt.enabled && settings.letsEncrypt.challenge == "http-01" && len(ports) != 2 {
+		return nil, errors.New("HTTP-01 requires a separate HTTP listener in the dual-port configuration")
+	}
+	certificate, certErr := settings.findCertificate(time.Now())
+	if settings.letsEncrypt.enabled && (certErr != nil || strings.Contains(certificateLeafPath(settings), "/letsencrypt/")) {
+		settings.letsEncrypt.configDir = settings.configDir
+		settings.letsEncrypt.domains = append([]string(nil), settings.letsEncrypt.domains...)
+		if len(settings.letsEncrypt.domains) == 0 && settings.fqdn != "" {
+			settings.letsEncrypt.domains = append([]string(nil), settings.ownHosts...)
+			if len(settings.letsEncrypt.domains) == 0 {
+				settings.letsEncrypt.domains = []string{settings.fqdn}
+			}
+		}
+		manager, managerErr := newACMEManager(settings.letsEncrypt)
+		if managerErr != nil {
+			return nil, managerErr
+		}
+		settings.acme = manager
+		if certErr == nil {
+			manager.cert = &certificate
+		}
+		minVersion := settings.minVersion
+		if minVersion == 0 {
+			minVersion = tls.VersionTLS12
+		}
+		return &tls.Config{MinVersion: minVersion, NextProtos: []string{"h2", "http/1.1", tlsalpn01.ACMETLS1Protocol}, GetCertificate: manager.GetCertificate}, nil
+	}
+	if certErr != nil {
+		return nil, fmt.Errorf("HTTPS listener cannot start because no valid certificate was found: %w", certErr)
 	}
 	minVersion := settings.minVersion
 	if minVersion == 0 {
 		minVersion = tls.VersionTLS12
 	}
-	return &tls.Config{MinVersion: minVersion, Certificates: []tls.Certificate{certificate}}
+	return &tls.Config{MinVersion: minVersion, Certificates: []tls.Certificate{certificate}}, nil
+}
+
+func certificateLeafPath(settings *tlsSettings) string {
+	if settings.certPath != "" {
+		return settings.certPath
+	}
+	if settings.fqdn == "" {
+		return ""
+	}
+	return filepath.Join(settings.configDir, "ssl", "letsencrypt", settings.fqdn, "fullchain.pem")
+}
+
+func configString(value any, fallback string) string {
+	if typed, ok := value.(string); ok {
+		return strings.TrimSpace(typed)
+	}
+	return fallback
+}
+
+func configBoolean(value any) bool {
+	parsed, ok := parseTLSBool(value)
+	return ok && parsed
+}
+
+func configStrings(value any) []string {
+	items, ok := value.([]any)
+	if !ok {
+		return nil
+	}
+	result := make([]string, 0, len(items))
+	for _, item := range items {
+		if text, ok := item.(string); ok && strings.TrimSpace(text) != "" {
+			result = append(result, strings.TrimSpace(text))
+		}
+	}
+	return result
 }
 
 func (settings tlsSettings) findCertificate(now time.Time) (tls.Certificate, error) {

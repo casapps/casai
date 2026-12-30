@@ -10,6 +10,8 @@ var truthyValues = map[string]struct{}{
 	"yep": {}, "yup": {}, "yeah": {}, "affirmative": {}, "aye": {}, "si": {},
 	"oui": {}, "da": {}, "hai": {}, "totally": {}, "sure": {}, "ok": {},
 	"accept": {}, "allow": {}, "grant": {}, "y": {}, "t": {},
+	"always": {}, "okay": {}, "ja": {}, "agree": {}, "approve": {},
+	"permit": {}, "include": {}, "active": {}, "confirm": {},
 }
 
 var falsyValues = map[string]struct{}{
@@ -17,6 +19,8 @@ var falsyValues = map[string]struct{}{
 	"nope": {}, "nah": {}, "nay": {}, "negative": {}, "nein": {}, "non": {},
 	"niet": {}, "iie": {}, "lie": {}, "noway": {}, "never": {}, "deny": {},
 	"reject": {}, "block": {}, "revoke": {}, "n": {}, "f": {},
+	"none": {}, "nix": {}, "nee": {}, "disagree": {}, "decline": {},
+	"forbid": {}, "exclude": {}, "inactive": {}, "cancel": {},
 }
 
 // ParseBool accepts the complete configuration and request boolean vocabulary.

@@ -1,7 +1,4 @@
-# Automated test compose. AI's preferred interface is tests/ scripts
-# rather than invoking this file directly (dockerfile_conventions.md →
-# "AI Docker Compose rules").
-name: casai-test
+name: ${TEST_RUN_NAME:?set TEST_RUN_NAME to a unique casai-XXXXXXXX value}
 
 x-logging: &default-logging
   driver: json-file
@@ -11,18 +8,36 @@ x-logging: &default-logging
 
 services:
   casai:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile
-    container_name: casai-test
+    image: ghcr.io/casapps/casai:devel
+    pull_policy: always
+    container_name: ${TEST_RUN_NAME:?set TEST_RUN_NAME}-app
+    hostname: casai
+    restart: "no"
     logging: *default-logging
+    mem_limit: ${DOCKER_MEM:-8g}
+    cpus: ${DOCKER_CPUS:-2}
     environment:
-      TZ: ${TZ:-America/New_York}
-    command: ["casai", "--version"]
+      PORT: 80
+      DEBUG: true
+      MODE: development
+      TZ: America/New_York
+      CONFIG_DIR: /config/casai
+      DATA_DIR: /data/casai
+    volumes:
+      - ${TEST_VOLUME_ROOT:?set TEST_VOLUME_ROOT}/config:/config
+      - ${TEST_VOLUME_ROOT:?set TEST_VOLUME_ROOT}/data:/data
+    ports:
+      - "172.17.0.1:${TEST_HOST_PORT:-64580}:80"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/casai", "--server", "system", "--status"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
     networks:
-      - casai-test
+      - casai
 
 networks:
-  casai-test:
-    name: casai-test
+  casai:
+    name: ${TEST_RUN_NAME:?set TEST_RUN_NAME}
     external: false

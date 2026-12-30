@@ -74,6 +74,55 @@ func TestLoadFilesMigratesLegacyServerFile(t *testing.T) {
 	}
 }
 
+func TestLoadEffectiveWithSourcesReadOnlyDoesNotMigrateLegacyPaths(t *testing.T) {
+	configDir := t.TempDir()
+	legacyServer := filepath.Join(configDir, "server.yaml")
+	legacyDropIn := filepath.Join(configDir, "yaml.d", "10-override.yml")
+	writeConfigFile(t, legacyServer, "server:\n  port: 64569\n")
+	if err := os.MkdirAll(filepath.Dir(legacyDropIn), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeConfigFile(t, legacyDropIn, "server:\n  port: 64570\n")
+	values, sources, err := LoadEffectiveWithSourcesReadOnly(configDir, map[string]any{"server": map[string]any{"port": 64000}}, nil, nil, nil, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := values["server"].(map[string]any)["port"]; got != 64570 {
+		t.Fatalf("effective port = %#v, want legacy drop-in value", got)
+	}
+	if sources["server.port"].Name != legacyDropIn {
+		t.Fatalf("winning source = %#v, want %q", sources["server.port"], legacyDropIn)
+	}
+	for _, path := range []string{legacyServer, legacyDropIn} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("read-only load changed legacy path %q: %v", path, err)
+		}
+	}
+	for _, path := range []string{filepath.Join(configDir, "server.yml"), filepath.Join(configDir, "server.d")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("read-only load created migrated path %q: %v", path, err)
+		}
+	}
+}
+
+func TestLoadEffectiveWithSourcesReadOnlyDoesNotChangeFilePermissions(t *testing.T) {
+	configDir := t.TempDir()
+	serverFile := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(serverFile, []byte("server:\n  port: 64572\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadEffectiveWithSourcesReadOnly(configDir, map[string]any{"server": map[string]any{"port": 64000}}, nil, nil, nil, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(serverFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o644 {
+		t.Fatalf("read-only config load changed permissions to %o", info.Mode().Perm())
+	}
+}
+
 func TestLoadFilesPrefersServerYMLWhenLegacyFileAlsoExists(t *testing.T) {
 	configDir := t.TempDir()
 	writeConfigFile(t, filepath.Join(configDir, "server.yaml"), "server:\n  port: 64569\n")
@@ -230,6 +279,101 @@ func TestLoadFilesSkipsMalformedLayer(t *testing.T) {
 	}
 	if len(warnings) != 1 {
 		t.Fatalf("got %d warnings, want one", len(warnings))
+	}
+}
+
+func TestLoadFilesWithSourcesStrictRejectsMalformedFileWithoutPartialValues(t *testing.T) {
+	configDir := t.TempDir()
+	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "server:\n  port: 64500\n")
+	dropInDir := filepath.Join(configDir, "server.d")
+	if err := os.Mkdir(dropInDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeConfigFile(t, filepath.Join(dropInDir, "10-bad.yml"), "server: [invalid\n")
+	values, sources, err := LoadFilesWithSourcesStrict(configDir, map[string]any{
+		"server": map[string]any{"port": 64000},
+	}, nil, func(string) {})
+	if err == nil {
+		t.Fatal("strict reload accepted malformed YAML")
+	}
+	if values != nil || sources != nil {
+		t.Fatalf("strict reload returned a partial snapshot: values=%#v sources=%#v", values, sources)
+	}
+}
+
+func TestLoadFilesWithSourcesStrictRejectsWrongContainerType(t *testing.T) {
+	configDir := t.TempDir()
+	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "server: invalid\n")
+	values, sources, err := LoadFilesWithSourcesStrict(configDir, map[string]any{
+		"server": map[string]any{"port": 64000},
+	}, nil, func(string) {})
+	if err == nil {
+		t.Fatal("strict reload accepted a scalar where a configuration mapping is required")
+	}
+	if values != nil || sources != nil {
+		t.Fatalf("strict reload returned a partial snapshot: values=%#v sources=%#v", values, sources)
+	}
+}
+
+func TestLoadFilesWithSourcesStrictRejectsPermissionInvalidPath(t *testing.T) {
+	configDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(configDir, "server.yml"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	values, sources, err := LoadFilesWithSourcesStrict(configDir, map[string]any{
+		"server": map[string]any{"port": 64000},
+	}, nil, func(string) {})
+	if err == nil {
+		t.Fatal("strict reload accepted a directory at the server.yml path")
+	}
+	if values != nil || sources != nil {
+		t.Fatalf("strict reload returned a partial snapshot: values=%#v sources=%#v", values, sources)
+	}
+}
+
+func TestLoadEffectiveWithSourcesStrictFallsThroughInvalidValueAndReappliesOverlays(t *testing.T) {
+	configDir := t.TempDir()
+	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "server:\n  port: 0\n")
+	var warnings []string
+	values, sources, err := LoadEffectiveWithSourcesStrict(configDir,
+		map[string]any{"server": map[string]any{"port": 64000}}, nil,
+		map[string]any{"server": map[string]any{"port": 64001}},
+		map[string]any{"server": map[string]any{"port": 64002}},
+		func(message string) { warnings = append(warnings, message) },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := values["server"].(map[string]any)["port"]; got != 64002 {
+		t.Fatalf("effective port = %#v, want flag overlay", got)
+	}
+	if got := sources["server.port"].Kind; got != "flag" {
+		t.Fatalf("effective source kind = %q, want flag", got)
+	}
+	if len(warnings) != 1 {
+		t.Fatalf("invalid file value warnings = %#v, want one", warnings)
+	}
+}
+
+func TestLoadEffectiveWithSourcesStrictInvalidUnshadowedValueFallsBack(t *testing.T) {
+	configDir := t.TempDir()
+	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "server:\n  port: 0\n")
+	var warnings []string
+	values, sources, err := LoadEffectiveWithSourcesStrict(configDir,
+		map[string]any{"server": map[string]any{"port": 64000}}, nil, nil, nil,
+		func(message string) { warnings = append(warnings, message) },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := values["server"].(map[string]any)["port"]; got != 64000 {
+		t.Fatalf("effective port = %#v, want lower default", got)
+	}
+	if got := sources["server.port"].Kind; got != "default" {
+		t.Fatalf("effective source kind = %q, want default", got)
+	}
+	if len(warnings) != 1 {
+		t.Fatalf("got %d warnings, want one invalid-value warning: %#v", len(warnings), warnings)
 	}
 }
 

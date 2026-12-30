@@ -7,7 +7,7 @@ import (
 )
 
 func TestDefaultValuesCoversKeyReference(t *testing.T) {
-	if got, want := len(configurationDefaults), 438; got != want {
+	if got, want := len(configurationDefaults), 430; got != want {
 		t.Fatalf("configuration default entries = %d, want %d", got, want)
 	}
 	seen := make(map[string]struct{}, len(configurationDefaults))
@@ -18,11 +18,25 @@ func TestDefaultValuesCoversKeyReference(t *testing.T) {
 		seen[entry.key] = struct{}{}
 	}
 	defaults := DefaultValues()
-	if valueAtPath(defaults, "mode") != "" {
-		t.Fatalf("mode default = %#v, want automatic selection", valueAtPath(defaults, "mode"))
+	if valueAtPath(defaults, "server.admin_path") != "administration" {
+		t.Fatal("PART 5 admin path default is missing")
+	}
+	if deny, ok := valueAtPath(defaults, "web.robots.deny").([]any); !ok || len(deny) != 0 {
+		t.Fatalf("web.robots.deny default = %#v, want an empty list", valueAtPath(defaults, "web.robots.deny"))
+	}
+	for _, key := range []string{"scheduler.i2p_health.enabled", "scheduler.i2p_health.schedule", "scheduler.tor_health.enabled", "scheduler.tor_health.schedule", "tor.enabled", "tor.contact_email", "tor.binary", "tor.expose", "tor.use_network", "i2p.expose", "i2p.binary", "i2p.sam_address", "geoip.tor_behavior", "update.cli_min_version"} {
+		if valueAtPath(defaults, key) != nil {
+			t.Errorf("unsupported optional setting %q is present", key)
+		}
 	}
 	if valueAtPath(defaults, "server.mode") != "production" {
 		t.Fatalf("server.mode default = %#v, want production", valueAtPath(defaults, "server.mode"))
+	}
+	if valueAtPath(defaults, "server.address") != "private" {
+		t.Fatalf("server.address default = %#v, want private", valueAtPath(defaults, "server.address"))
+	}
+	if valueAtPath(defaults, "web.enabled") != true || valueAtPath(defaults, "web.custom_domains.enabled") != true || valueAtPath(defaults, "web.custom_domains.max") != 50 {
+		t.Fatalf("web defaults = enabled:%#v custom:%#v max:%#v", valueAtPath(defaults, "web.enabled"), valueAtPath(defaults, "web.custom_domains.enabled"), valueAtPath(defaults, "web.custom_domains.max"))
 	}
 	if valueAtPath(defaults, "server.port") != "{random}" {
 		t.Fatalf("server.port default = %#v, want {random}", valueAtPath(defaults, "server.port"))

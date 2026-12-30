@@ -1,0 +1,9 @@
+# Module path, SPDX identifier, reviewer and source note. Sources were read on 2026-12-29.
+github.com/alibabacloud-go/alibabacloud-gateway-pop/client Apache-2.0 casjay 2026-12-29 upstream master LICENSE; post-tag repo license statement https://github.com/alibabacloud-go/alibabacloud-gateway-pop/blob/master/LICENSE
+github.com/alibabacloud-go/darabonba-array/client Apache-2.0 casjay 2026-12-29 upstream master README.md License section; post-tag repo license statement https://github.com/alibabacloud-go/darabonba-array/blob/master/README.md
+github.com/alibabacloud-go/darabonba-encode-util/client Apache-2.0 casjay 2026-12-29 upstream master README.md License section; post-tag repo license statement https://github.com/alibabacloud-go/darabonba-encode-util/blob/master/README.md
+github.com/alibabacloud-go/darabonba-map/client Apache-2.0 casjay 2026-12-29 upstream master README.md License section; post-tag repo license statement https://github.com/alibabacloud-go/darabonba-map/blob/master/README.md
+github.com/alibabacloud-go/darabonba-signature-util/client Apache-2.0 casjay 2026-12-29 upstream master README.md License section; post-tag repo license statement https://github.com/alibabacloud-go/darabonba-signature-util/blob/master/README.md
+github.com/alibabacloud-go/darabonba-string/client Apache-2.0 casjay 2026-12-29 upstream v1.0.2 README.md License section https://github.com/alibabacloud-go/darabonba-string/blob/v1.0.2/README.md
+github.com/alibabacloud-go/endpoint-util/service Apache-2.0 casjay 2026-12-29 upstream v1.1.0 README.md License section https://github.com/alibabacloud-go/endpoint-util/blob/v1.1.0/README.md
+modernc.org/mathutil BSD-3-Clause casjay 2026-12-29 upstream v1.7.1 LICENSE https://gitlab.com/cznic/mathutil/-/blob/v1.7.1/LICENSE

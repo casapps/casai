@@ -3,7 +3,6 @@ package config
 import (
 	"errors"
 	"os"
-	"os/user"
 	"path"
 	"runtime"
 	"strings"
@@ -19,8 +18,24 @@ type Directories struct {
 	Backup string
 }
 
-// DefaultDirectories resolves application directories for the current host.
+// DefaultDirectories resolves the invoking user's application directories.
 func DefaultDirectories(internalOrg, internalName string) (Directories, error) {
+	return UserDirectories(internalOrg, internalName)
+}
+
+// UserDirectories resolves the invoking user's paths even when the process is
+// elevated. The server's default user scope and native application use it.
+func UserDirectories(internalOrg, internalName string) (Directories, error) {
+	return resolveDefaultDirectories(internalOrg, internalName, false)
+}
+
+// SystemDirectories resolves privileged service paths independently of the
+// identity that asks for them. Callers must enforce authorization separately.
+func SystemDirectories(internalOrg, internalName string) (Directories, error) {
+	return resolveDefaultDirectories(internalOrg, internalName, true)
+}
+
+func resolveDefaultDirectories(internalOrg, internalName string, privileged bool) (Directories, error) {
 	if !validPathSegment.MatchString(internalOrg) || !validPathSegment.MatchString(internalName) {
 		return Directories{}, errors.New("invalid internal application path")
 	}
@@ -28,15 +43,13 @@ func DefaultDirectories(internalOrg, internalName string) (Directories, error) {
 	if container {
 		return DirectoriesFor(runtime.GOOS, "", false, true, "", "", "", internalOrg, internalName, internalName)
 	}
+	if privileged {
+		return DirectoriesFor(runtime.GOOS, "", true, false, os.Getenv("ProgramData"), os.Getenv("APPDATA"), os.Getenv("LOCALAPPDATA"), internalOrg, internalName, internalName)
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return Directories{}, err
 	}
-	currentUser, err := user.Current()
-	if err != nil {
-		return Directories{}, err
-	}
-	privileged := currentUser.Uid == "0" || runtime.GOOS == "windows" && currentUser.Uid == "S-1-5-18"
 	return DirectoriesFor(runtime.GOOS, home, privileged, container,
 		os.Getenv("ProgramData"), os.Getenv("APPDATA"), os.Getenv("LOCALAPPDATA"), internalOrg, internalName, internalName)
 }
@@ -159,6 +172,14 @@ func isAbsoluteDirectory(goos, value string) bool {
 }
 
 func isContainer() bool {
+	if _, err := os.Stat("/run/systemd/system"); err == nil {
+		return false
+	}
+	if _, err := os.Stat("/sbin/openrc-run"); err == nil {
+		if _, err := os.Stat("/run/openrc"); err == nil {
+			return false
+		}
+	}
 	if os.Getenv("container") != "" || os.Getenv("KUBERNETES_SERVICE_HOST") != "" {
 		return true
 	}

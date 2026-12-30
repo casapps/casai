@@ -148,6 +148,33 @@ func TestWriteEffectiveConfigValueCreatesDefaultAndRejectsOverrides(t *testing.T
 	}
 }
 
+func TestWriteEffectiveConfigValueValidatesSchemaValues(t *testing.T) {
+	configDir := t.TempDir()
+	if err := WriteEffectiveConfigValue(configDir, "web.csrf.enabled", "affirmative", ConfigSource{Kind: "default"}); err != nil {
+		t.Fatalf("WriteEffectiveConfigValue rejected a valid boolean spelling: %v", err)
+	}
+	if err := WriteEffectiveConfigValue(configDir, "web.csrf.enabled", "perhaps", ConfigSource{Kind: "default"}); err == nil {
+		t.Fatal("WriteEffectiveConfigValue accepted an invalid boolean")
+	}
+	if err := WriteEffectiveConfigValue(configDir, "web.csrf.unknown", true, ConfigSource{Kind: "default"}); err == nil {
+		t.Fatal("WriteEffectiveConfigValue accepted an unknown key")
+	}
+}
+
+func TestWriteEffectiveConfigValuePersistsEmptyBlocklistSources(t *testing.T) {
+	configDir := t.TempDir()
+	if err := WriteEffectiveConfigValue(configDir, "security.blocklists.extra_sources", []any{}, ConfigSource{Kind: "default"}); err != nil {
+		t.Fatalf("WriteEffectiveConfigValue rejected an empty blocklist source list: %v", err)
+	}
+	contents, err := os.ReadFile(filepath.Join(configDir, "server.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contents), "extra_sources: []") {
+		t.Fatalf("empty blocklist source list was not persisted:\n%s", contents)
+	}
+}
+
 func TestWriteEffectiveConfigValueMovesCredentialsToSecrets(t *testing.T) {
 	configDir := t.TempDir()
 	basePath := filepath.Join(configDir, "server.yml")

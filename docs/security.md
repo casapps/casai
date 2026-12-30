@@ -16,14 +16,29 @@ are not returned to callers.
 ## Server authentication
 
 The server generates an operator token on first start and displays it once.
-Bearer authentication uses the `Authorization: Bearer ...` header. Tokens in
-query parameters are not credentials. Public health, discovery, and public
-information pages do not require authentication.
+Each OS user receives a separate `sys_` token on first run; the token is kept
+in that user's private `user.token` file and is not printed automatically.
+Use it to sign in at `/server/auth/login`; the session and API access remain
+scoped to that OS user's context. Bearer authentication uses the
+`Authorization: Bearer ...` header. Tokens in query parameters are not
+credentials. Public health, discovery, and public information pages do not
+require authentication.
 
 The primary database stores generated application secrets. The
 `cookie_signing_key` rotates through the daily scheduler once it is 90 days
 old; the previous key is retained for seven days, and each rotation is
 recorded in the security audit log.
+
+Offline scheduler maintenance requires root or the server operator token.
+Manual task runs take the shared scheduler lock and record their result in
+`scheduler_history`. Manual runs and task enable or disable actions are also
+recorded in the scheduler audit log with the local operator identity.
+
+The hash-chained `audit.log` is the authoritative audit record. The database's
+`audit_log` table is a queryable mirror; each mirrored row carries the file
+entry's ULID in `details.audit_id`, while the table's integer ID is local to
+that database. Remote log sinks receive the same redacted audit record after
+each database-backed local audit append succeeds.
 
 Browser preference and consent forms use CSRF tokens. Every server response
 includes request IDs and baseline security headers, including `nosniff`,
@@ -62,10 +77,9 @@ replaced after parsing; a failed feed keeps the last usable copy. The built-in
 FireHOL source cannot be removed or disabled individually.
 
 The MCP endpoint requires the same bearer token as the API on every request.
-It does not accept cookies or create a separate MCP token. Use a system-user
-or owner token for MCP clients; the operator token grants operator access and
-should not be shared with an MCP client. The endpoint checks request origins
-against configured public origins.
+It does not accept cookies or create a separate MCP token. Use the system-user
+token for that OS user's context; never give an MCP client the operator token.
+The endpoint checks request origins against configured public origins.
 
 ## Security-report PGP keys
 

@@ -1,0 +1,388 @@
+{{ define "public.tmpl" }}<!doctype html>
+<html lang="{{ .Language }}" dir="{{ .Direction }}" class="theme-{{ .Theme }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="{{ .Lead }}">
+  <meta name="color-scheme" content="{{ if eq .Theme "auto" }}light dark{{ else }}{{ .Theme }}{{ end }}">
+  {{ if or .IsContact .IsSecurityReport }}<meta name="robots" content="noindex,nofollow">{{ end }}
+  {{ if .ThemeColor }}<meta name="theme-color" content="{{ .ThemeColor }}">{{ end }}
+  <title>{{ .Title }} · {{ .ProjectName }}</title>
+  <meta name="offline-variant" content="{{ .OfflineVariant }}">
+  <meta name="offline-title" content="{{ call .Text "pwa.offline.title" }}">
+  <meta name="offline-message" content="{{ call .Text "pwa.offline.message" }}">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/static/icons/icon-192.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.svg">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="stylesheet" href="/static/common.css?v={{ .AssetStamp }}">
+  <link rel="stylesheet" href="/static/components.css?v={{ .AssetStamp }}">
+  <link rel="stylesheet" href="/static/public.css?v={{ .AssetStamp }}">
+  {{ if .IsSwagger }}<link rel="stylesheet" href="/static/vendor/swagger-ui/5.36.0/swagger-ui.css"><link rel="stylesheet" href="/static/css/docs.css?v={{ .AssetStamp }}">{{ end }}
+  {{ if .IsGraphQL }}<link rel="stylesheet" href="/static/vendor/graphiql/1.4.7/graphiql.min.css"><link rel="stylesheet" href="/static/css/docs.css?v={{ .AssetStamp }}">{{ end }}
+</head>
+<body>
+  <a class="skip-link" href="#main-content">{{ call .Text "nav.skip_content" }}</a>
+  <a class="skip-link" href="#navigation">{{ call .Text "nav.skip_navigation" }}</a>
+  <div class="banner-dock" id="banner-dock" aria-live="polite">
+  {{ if and .ConsentVisible (not .IsSettings) (not .IsSecurityReport) (not .Contact.SecurityMode) }}<div class="cookie-banner" id="cookie-consent" aria-labelledby="consent-title"><div class="cookie-banner-content"><p class="cookie-message" id="consent-title">{{ call .Text "consent.description" }} — <a class="policy-link" href="/server/privacy">{{ call .Text "consent.manage" }}</a></p><div class="cookie-buttons"><form action="/server/consent" method="post"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="return_to" value="{{ .RequestPath }}"><button class="btn btn-secondary" name="choice" value="decline" type="submit">{{ call .Text "consent.decline" }}</button></form><form action="/server/consent" method="post"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="return_to" value="{{ .RequestPath }}"><button class="btn btn-primary" name="choice" value="accept" type="submit">{{ call .Text "consent.accept" }}</button></form></div></div></div>{{ end }}
+  <div class="network-banner alert alert-warning" data-js-network data-online="{{ call .Text "network.online" }}" data-offline="{{ call .Text "network.offline" }}" role="status" hidden>{{ call .Text "network.offline" }}</div>
+  <div class="update-banner" id="update-banner" hidden role="status"><span>{{ call .Text "pwa.update.available" }}</span><div class="cluster"><button class="btn btn-primary" type="button" data-js-update>{{ call .Text "pwa.update.now" }}</button><button class="btn btn-secondary" type="button" data-js-dismiss>{{ call .Text "pwa.update.later" }}</button></div></div>
+  </div>
+  {{ if and .Auth.LoginEnabled (not .Auth.Authenticated) }}<input class="nav-checkbox" type="checkbox" id="nav-toggle" aria-label="{{ call .Text "nav.open" }}">{{ end }}
+  <header class="site-header">
+    <a class="site-brand" href="/">{{ .ProjectName }}</a>
+    <nav id="navigation" class="nav-links{{ if or .Auth.Authenticated (not .Auth.LoginEnabled) }} nav-links-single{{ end }}" aria-label="{{ call .Text "nav.main" }}">
+      {{ if or (not .IsHome) (and .Auth.LoginEnabled (not .Auth.Authenticated)) }}<a class="nav-link" href="/"{{ if eq .RequestPath "/" }} aria-current="page"{{ end }}>{{ call .Text "nav.home" }}</a>{{ end }}
+      {{ if and .Auth.LoginEnabled (not .Auth.Authenticated) }}<a class="nav-link" href="/server/auth/login"{{ if or (eq .RequestPath "/server/auth/login") (eq .RequestPath "/server/login") }} aria-current="page"{{ end }}>{{ call .Text "auth.login" }}</a>{{ end }}
+    </nav>
+    {{ if and .Auth.LoginEnabled (not .Auth.Authenticated) }}<label class="nav-toggle" for="nav-toggle"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h16M4 12h16M4 18h16" fill="none" stroke="currentColor" stroke-width="2"/></svg></label>{{ end }}
+    <div class="site-header-actions">
+      {{ if .Auth.Authenticated }}
+      <details class="profile-menu" data-js-disclosure>
+        <summary class="profile-button" aria-label="{{ call .Text "auth.profile" }}" data-js-disclosure-trigger>
+          <svg class="avatar" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-8 8a8 8 0 0 1 16 0" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"/></svg>
+          <svg class="dropdown-arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/></svg>
+        </summary>
+        <div class="profile-dropdown">
+          <div class="dropdown-header"><span class="profile-name">{{ if .Auth.DisplayName }}{{ .Auth.DisplayName }}{{ else }}{{ .Auth.UserName }}{{ end }}</span></div>
+          <a class="dropdown-item" href="/server/preferences">{{ call .Text "nav.preferences" }}</a>
+          <span class="dropdown-divider" role="separator"></span>
+          <a class="dropdown-item" href="/server/help">{{ call .Text "footer.help" }}</a>
+          <form class="profile-logout-form" action="/server/auth/logout" method="post"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><button class="dropdown-item logout" type="submit">{{ call .Text "auth.logout" }}</button></form>
+          <details class="profile-instance-switcher instance-switcher" data-current-instance="{{ .Auth.CurrentInstanceID }}" data-js-disclosure>
+            <summary class="dropdown-item profile-instance-trigger" aria-label="{{ call .Text "instance.label" }}" data-js-disclosure-trigger><span>{{ if .Auth.CurrentInstance }}{{ .Auth.CurrentInstance }}{{ else }}{{ call .Text "instance.label" }}{{ end }}</span><svg class="dropdown-arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/></svg></summary>
+            <div class="profile-instance-panel">
+              <h2 class="visually-hidden">{{ call .Text "instance.label" }}</h2>
+              {{ if .Auth.Instances }}<ul class="status-list">{{ range .Auth.Instances }}<li><strong>{{ .Title }}</strong><span class="badge badge-info">{{ .Surface }}</span>{{ if .Machine }}<span class="text-muted">{{ .Machine }}</span>{{ end }}<time datetime="{{ rfc3339 .StartedAt }}">{{ call $.FormatTime .StartedAt }}</time><span class="status {{ if .Stale }}status-warning{{ else }}status-ok{{ end }}"><span class="status-icon" aria-hidden="true">{{ if .Stale }}!{{ else }}✓{{ end }}</span>{{ if .Stale }}{{ call $.Text "instance.stale" }}{{ else }}{{ call $.Text "instance.live" }}{{ end }}</span><form action="{{ $.Auth.AttachURL }}" method="post" data-js-instance-switch><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="instance" value="{{ .ID }}"><button class="btn btn-secondary" type="submit">{{ call $.Text "instance.switch" }}</button></form><form action="{{ $.Auth.CloseURL }}" method="post"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="instance" value="{{ .ID }}"><button class="btn btn-ghost" type="submit">{{ call $.Text "instance.close" }}</button></form></li>{{ end }}</ul>{{ else }}<p class="empty-state">{{ call .Text "instance.empty" }}</p>{{ end }}
+              <form action="{{ .Auth.CreateURL }}" method="post"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><button class="btn btn-primary" type="submit">{{ call .Text "instance.new" }}</button></form>
+            </div>
+          </details>
+          {{ if not .IsSettings }}
+          <form action="/server/preferences" method="post" class="theme-toggle-form">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            {{ if eq .Theme "dark" }}<input type="hidden" name="theme" value="light">{{ else if eq .Theme "light" }}<input type="hidden" name="theme" value="auto">{{ else }}<input type="hidden" name="theme" value="dark">{{ end }}
+            <button class="btn btn-secondary theme-button" type="submit" aria-label="{{ call .Text "theme.switch" }}" title="{{ .ThemeLabel }}">{{ call .Text (printf "theme.%s" .Theme) }}</button>
+          </form>
+          {{ end }}
+        </div>
+      </details>
+      {{ else }}
+      <a class="site-header-link" href="/server/preferences" aria-label="{{ call .Text "nav.preferences" }}" title="{{ call .Text "nav.preferences" }}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm8-3.5a8 8 0 0 0-.1-1.3l1.5-1.2-1.5-2.6-1.8.6a7.8 7.8 0 0 0-2.2-1.3L15.6 4h-3.1l-.4 2.2a7.8 7.8 0 0 0-2.2 1.3l-1.8-.6-1.5 2.6 1.5 1.2a8 8 0 0 0 0 2.6l-1.5 1.2 1.5 2.6 1.8-.6a7.8 7.8 0 0 0 2.2 1.3l.4 2.2h3.1l.4-2.2a7.8 7.8 0 0 0 2.2-1.3l1.8.6 1.5-2.6-1.5-1.2a8 8 0 0 0 .1-1.3Z" fill="currentColor"/></svg></a>
+      {{ if not .IsSettings }}
+      <form action="/server/preferences" method="post" class="theme-toggle-form">
+        <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+        {{ if eq .Theme "dark" }}<input type="hidden" name="theme" value="light">{{ else if eq .Theme "light" }}<input type="hidden" name="theme" value="auto">{{ else }}<input type="hidden" name="theme" value="dark">{{ end }}
+        <button class="btn btn-secondary theme-button" type="submit" aria-label="{{ call .Text "theme.switch" }}" title="{{ .ThemeLabel }}">{{ call .Text (printf "theme.%s" .Theme) }}</button>
+      </form>
+      {{ end }}
+      {{ end }}
+    </div>
+  </header>
+  <main id="main-content" class="site-main{{ if .IsHome }} page-home{{ end }}">
+    <div class="container{{ if .IsHome }} stack{{ else if or .IsSwagger .IsGraphQL }} container-lg{{ else }} container-md{{ end }}">
+      <header class="page-header{{ if .IsHome }} page-header--hero text-center stack{{ end }}">
+        {{ if .BreadcrumbHref }}<nav class="breadcrumb" aria-label="{{ call .Text "nav.breadcrumb" }}"><a href="{{ .BreadcrumbHref }}">{{ call .Text "nav.back" }}</a></nav>{{ end }}
+        <h1 class="page-title">{{ .Title }}</h1>
+        <p class="page-lead">{{ .Lead }}</p>
+      </header>
+      {{ if .IsError }}
+      <section class="section-card" aria-labelledby="error-heading">
+        <h2 id="error-heading">{{ call .Text "error.title" }}</h2>
+        <p role="alert">{{ .Lead }}</p>
+        {{ if .OfflineRetryPath }}<p><a href="{{ .OfflineRetryPath }}">{{ call .Text "pwa.offline.retry" }}</a></p>{{ end }}
+      </section>
+      {{ else if .IsLogin }}
+      <section class="section-card" aria-labelledby="login-heading">
+        <h2 id="login-heading">{{ call .Text "page.login.title" }}</h2>
+        {{ if .Auth.LoginError }}<p class="alert alert-error" role="alert">{{ .Auth.LoginError }}</p>{{ end }}
+        <form action="/server/auth/login" method="post" class="settings-form">
+          <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+          <div class="form-group"><label class="form-group-label" for="system-token">{{ call .Text "auth.system_token" }}</label><input class="input api-token" id="system-token" name="token" type="password" autocomplete="current-password" required aria-describedby="system-token-help"><p class="form-group-help" id="system-token-help">{{ call .Text "auth.token_help" }}</p></div>
+          <div class="form-actions"><button class="btn btn-primary" type="submit">{{ call .Text "auth.login" }}</button></div>
+        </form>
+      </section>
+      {{ else if .IsSettings }}
+      <section class="section-card" aria-labelledby="appearance-heading">
+        <h2 id="appearance-heading">{{ call .Text "section.appearance" }}</h2>
+        <form action="/server/preferences" method="post" class="settings-form">
+          <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+          <div class="form-group"><label class="form-group-label" for="theme">{{ call .Text "label.theme" }}</label><select class="input" id="theme" name="theme"><option value="auto"{{ if eq .Theme "auto" }} selected{{ end }}>{{ call .Text "theme.auto" }}</option><option value="dark"{{ if eq .Theme "dark" }} selected{{ end }}>{{ call .Text "theme.dark" }}</option><option value="light"{{ if eq .Theme "light" }} selected{{ end }}>{{ call .Text "theme.light" }}</option></select></div>
+          <div class="form-group"><label class="form-group-label" for="lang">{{ call .Text "label.language" }}</label><select class="input" id="lang" name="lang"><option value="auto" lang="{{ .Language }}"{{ if eq .LanguageChoice "auto" }} selected{{ end }}>{{ .LanguageAutomatic }}</option>{{ range .Languages }}<option value="{{ .Code }}" lang="{{ .Code }}"{{ if eq $.LanguageChoice .Code }} selected{{ end }}>{{ .NativeName }}</option>{{ end }}</select></div>
+          <div class="form-actions"><button class="btn btn-primary" type="submit">{{ call .Text "button.save" }}</button></div>
+        </form>
+      </section>
+      <section class="section-card" aria-labelledby="privacy-preferences-heading">
+        <h2 id="privacy-preferences-heading">{{ call .Text "consent.preferences_title" }}</h2>
+        <p>{{ call .Text "consent.preferences_description" }}</p>
+        <form action="/server/consent" method="post" class="settings-form">
+          <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="return_to" value="/server/preferences">
+          {{ range .ConsentCategories }}<div class="form-group"><label class="form-group-label" for="consent-{{ .Name }}">{{ call $.Text (printf "consent.category.%s" .Name) }}</label><input class="input" id="consent-{{ .Name }}" type="checkbox" name="category" value="{{ .Name }}"{{ if .Accepted }} checked{{ end }}{{ if .Required }} disabled{{ end }}><p class="form-group-help">{{ call $.Text (printf "consent.description.%s" .Name) }}</p></div>{{ end }}
+          <div class="form-actions"><button class="btn btn-primary" type="submit" name="choice" value="save">{{ call .Text "consent.save" }}</button><button class="btn btn-secondary" type="submit" name="choice" value="decline">{{ call .Text "consent.decline_optional" }}</button></div>
+        </form>
+      </section>
+      {{ else if .IsAbout }}
+      <section class="section-card" aria-labelledby="about-description"><h2 id="about-description">{{ call .Text "section.description" }}</h2>{{ if .Tagline }}<p class="tagline">{{ .Tagline }}</p>{{ end }}<p>{{ call .Text "about.description" }}</p>{{ if .HasContent }}<div>{{ .Content }}</div>{{ end }}</section>
+      <section class="section-card" aria-labelledby="about-features"><h2 id="about-features">{{ call .Text "section.capabilities" }}</h2><ul class="feature-list">{{ range .Items }}<li>{{ call $.Text . }}</li>{{ end }}</ul></section>
+      <section class="section-card" aria-labelledby="about-version"><h2 id="about-version">{{ call .Text "about.version" }}</h2><p>{{ call .Text "about.version" }}: {{ .Version }} · {{ call .Text "about.commit" }}: {{ .BuildCommit }} · {{ call .Text "about.build_date" }}: {{ .BuildStamp }}</p>{{ if or .RepositoryURL .DocsURL }}<nav aria-label="{{ call .Text "about.links" }}"><ul class="hub-list">{{ if .RepositoryURL }}<li><a href="{{ .RepositoryURL }}" rel="noopener noreferrer">{{ call .Text "about.repository" }}</a></li>{{ end }}{{ if .DocsURL }}<li><a href="{{ .DocsURL }}" rel="noopener noreferrer">{{ call .Text "footer.docs" }}</a></li>{{ end }}</ul></nav>{{ end }}</section>
+      {{ if .LicenseContent }}<section class="section-card" aria-labelledby="about-licenses"><h2 id="about-licenses">{{ call .Text "about.licenses.title" }}</h2><details><summary>{{ call .Text "about.licenses.open" }}</summary><pre class="license-text">{{ .LicenseContent }}</pre></details></section>{{ end }}
+      <section class="section-card" aria-labelledby="about-attribution"><h2 id="about-attribution">{{ call .Text "about.attribution" }}</h2><p><a href="https://db-ip.com/">IP Geolocation by DB-IP</a></p></section>
+      {{ else if .IsPrivacy }}
+      <article class="privacy-policy">
+        <p class="last-updated">{{ .BuildStamp }}</p>
+        <section class="section-card" aria-labelledby="privacy-summary">
+          <h2 id="privacy-summary">{{ call .Text "privacy.summary" }}</h2>
+          <p>{{ if .Privacy.StoredOnServer }}{{ call .Text "privacy.stored" }}{{ else }}{{ call .Text "privacy.not_stored" }}{{ end }}</p>
+          <p>{{ if .Privacy.Sold }}{{ call .Text "privacy.sold" }} <a href="#ccpa-opt-out">{{ call .Text "privacy.opt_out" }}</a>{{ else }}{{ call .Text "privacy.not_sold" }}{{ end }}</p>
+          <p><a class="btn btn-secondary" href="/server/preferences#privacy-preferences">{{ call .Text "privacy.manage" }}</a></p>
+        </section>
+        <section class="section-card" aria-labelledby="privacy-cookies">
+          <h2 id="privacy-cookies">{{ call .Text "privacy.cookies_title" }}</h2>
+          <dl class="info-list">
+            <div><dt>{{ call .Text "consent.category.essential" }}</dt><dd>{{ index .Privacy.Cookies "essential" }} {{ call .Text "privacy.cookies.offered" }}</dd></div>
+            <div><dt>{{ call .Text "consent.category.preferences" }}</dt><dd>{{ index .Privacy.Cookies "preferences" }} {{ if .Privacy.PreferencesCookiesEnabled }}{{ call .Text "privacy.cookies.offered" }}{{ else }}{{ call .Text "privacy.cookies.disabled" }}{{ end }}</dd></div>
+            <div><dt>{{ call .Text "consent.category.analytics" }}</dt><dd>{{ index .Privacy.Cookies "analytics" }} {{ if .Privacy.AnalyticsCookiesEnabled }}{{ call .Text "privacy.cookies.offered" }}{{ else }}{{ call .Text "privacy.cookies.disabled" }}{{ end }}{{ if .Privacy.AnalyticsEnabled }} <span>{{ .Privacy.TrackingTypeName }}</span>{{ end }}</dd></div>
+          </dl>
+          <div id="cookie-preferences">
+            <h3>{{ call .Text "consent.preferences_title" }}</h3>
+            <p>{{ call .Text "consent.preferences_description" }}</p>
+            <form action="/server/consent" method="post" class="settings-form">
+              <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+              <input type="hidden" name="choice" value="save">
+              <input type="hidden" name="return_to" value="/server/privacy#cookie-preferences">
+              <div class="form-group"><label class="form-group-label"><input class="input" type="checkbox" checked disabled> {{ call .Text "consent.category.essential" }}</label></div>
+              <div class="form-group"><label class="form-group-label"><input class="input" type="checkbox" name="consent_preferences"{{ if .ConsentCategories }}{{ range .ConsentCategories }}{{ if and (eq .Name "preferences") .Accepted }} checked{{ end }}{{ end }}{{ end }}> {{ call .Text "consent.category.preferences" }}</label><p class="form-group-help">{{ call .Text "consent.description.preferences" }}</p></div>
+              <div class="form-group"><label class="form-group-label"><input class="input" type="checkbox" name="consent_analytics"{{ range .ConsentCategories }}{{ if and (eq .Name "analytics") .Accepted }} checked{{ end }}{{ end }}{{ if not .Privacy.AnalyticsCookiesEnabled }} disabled{{ end }}> {{ call .Text "consent.category.analytics" }}</label><p class="form-group-help">{{ call .Text "consent.description.analytics" }}</p></div>
+              <div class="form-actions"><button class="btn btn-primary" type="submit">{{ call .Text "consent.save" }}</button></div>
+            </form>
+          </div>
+        </section>
+        <section class="section-card" aria-labelledby="privacy-collection">
+          <h2 id="privacy-collection">{{ call .Text "privacy.collection_title" }}</h2>
+          <div>{{ markdown .Privacy.Collection }}</div>
+        </section>
+        <section class="section-card" aria-labelledby="privacy-usage">
+          <h2 id="privacy-usage">{{ call .Text "privacy.usage_title" }}</h2>
+          <div>{{ markdown .Privacy.Usage }}</div>
+        </section>
+        <section class="section-card" aria-labelledby="privacy-security">
+          <h2 id="privacy-security">{{ call .Text "privacy.security_title" }}</h2>
+          <div>{{ markdown .Privacy.Security }}</div>
+        </section>
+        <section class="section-card" aria-labelledby="privacy-storage">
+          <h2 id="privacy-storage">{{ call .Text "privacy.storage_title" }}</h2>
+          <p>{{ call .Text "privacy.provider_sharing_notice" }}</p>
+          {{ if .Privacy.Sharing }}
+          <div class="table-wrapper"><table class="data-table"><thead><tr><th scope="col">{{ call .Text "privacy.condition" }}</th><th scope="col">{{ call .Text "privacy.when" }}</th><th scope="col">{{ call .Text "privacy.data_shared" }}</th></tr></thead><tbody>{{ range .Privacy.Sharing }}<tr><th scope="row">{{ .Condition }}</th><td>{{ .When }}</td><td>{{ .Data }}</td></tr>{{ end }}</tbody></table></div>
+          {{ else }}<p>{{ call .Text "privacy.sharing.none" }}</p>{{ end }}
+        </section>
+        <section class="section-card" aria-labelledby="privacy-retention">
+          <h2 id="privacy-retention">{{ call .Text "privacy.retention_title" }}</h2>
+          <p>{{ .Privacy.Retention }}</p>
+        </section>
+        <section class="section-card" aria-labelledby="privacy-third-parties">
+          <h2 id="privacy-third-parties">{{ call .Text "privacy.third_parties_title" }}</h2>
+          {{ if .Privacy.ThirdParties }}
+          <div class="table-wrapper"><table class="data-table"><thead><tr><th scope="col">{{ call .Text "privacy.party" }}</th><th scope="col">{{ call .Text "privacy.purpose" }}</th><th scope="col">{{ call .Text "privacy.data_shared" }}</th><th scope="col">{{ call .Text "privacy.policy" }}</th></tr></thead><tbody>{{ range .Privacy.ThirdParties }}<tr><th scope="row">{{ .Name }}</th><td>{{ .Purpose }}</td><td>{{ .DataSent }}</td><td>{{ if .PolicyURL }}<a href="{{ .PolicyURL }}" rel="noopener noreferrer">{{ call $.Text "privacy.policy" }}</a>{{ end }}</td></tr>{{ end }}</tbody></table></div>
+          {{ else }}<p>{{ call .Text "privacy.no_third_parties" }}</p><p>{{ call .Text "privacy.model_provider_third_party" }}</p>{{ end }}
+        </section>
+        <section class="section-card" aria-labelledby="privacy-rights">
+          <h2 id="privacy-rights">{{ call .Text "privacy.rights_title" }}</h2>
+          <p>{{ call .Text "privacy.rights.session" }}</p>
+          {{ if .Privacy.RetentionExportAvailable }}<p>{{ call .Text "privacy.rights.export" }}</p>{{ end }}
+          {{ if .Privacy.RetentionDeletionAvailable }}<p>{{ call .Text "privacy.rights.deletion" }}</p>{{ end }}
+          <p><a href="/server/preferences#privacy-preferences">{{ call .Text "privacy.manage" }}</a></p>
+        </section>
+        {{ if .Privacy.Sold }}
+        <section id="ccpa-opt-out" class="section-card" aria-labelledby="privacy-ccpa">
+          <h2 id="privacy-ccpa">{{ call .Text "privacy.ccpa.title" }}</h2>
+          <p>{{ call .Text "privacy.ccpa.rights" }}</p>
+          {{ if .Privacy.CCPAOptedOut }}<p class="status status-ok" role="status">{{ call .Text "privacy.ccpa.opted_out" }}</p>{{ end }}
+          <form action="/server/ccpa" method="post" class="settings-form">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <input type="hidden" name="return_to" value="/server/privacy#ccpa-opt-out">
+            {{ if .Privacy.CCPAOptedOut }}<input type="hidden" name="choice" value="opt-in"><button class="btn btn-secondary" type="submit">{{ call .Text "privacy.ccpa.opt_in" }}</button>{{ else }}<input type="hidden" name="choice" value="opt-out"><button class="btn btn-primary" type="submit">{{ call .Text "privacy.ccpa.opt_out" }}</button>{{ end }}
+          </form>
+          <p>{{ call .Text "privacy.ccpa.essential" }}</p>
+        </section>
+        {{ else }}
+        <section id="ccpa-notice" class="section-card" aria-labelledby="privacy-ccpa">
+          <h2 id="privacy-ccpa">{{ call .Text "privacy.ccpa.title" }}</h2>
+          <p>{{ call .Text "privacy.ccpa.no_sale" }}</p>
+        </section>
+        {{ end }}
+        {{ if .HasContent }}<section class="section-card" aria-labelledby="privacy-extension"><h2 id="privacy-extension">{{ call .Text "privacy.extension" }}</h2><div>{{ .Content }}</div></section>{{ end }}
+        <section class="section-card" aria-labelledby="privacy-contact">
+          <h2 id="privacy-contact">{{ call .Text "privacy.contact_title" }}</h2>
+          {{ if .Privacy.DPOEmail }}<p>{{ if .Privacy.DPOName }}{{ .Privacy.DPOName }} · {{ end }}<a href="mailto:{{ .Privacy.DPOEmail }}">{{ .Privacy.DPOEmail }}</a></p>{{ else }}<p>{{ call .Text "privacy.contact.no_dpo" }} <a href="/server/security">{{ call .Text "privacy.dpo" }}</a>.</p>{{ end }}
+        </section>
+      </article>
+      {{ else if .IsTerms }}
+      <section class="section-card" aria-labelledby="terms-heading"><h2 id="terms-heading">{{ call .Text "section.terms" }}</h2>{{ if .HasContent }}<div>{{ .Content }}</div>{{ else }}<dl class="info-list"><div><dt>{{ call .Text "terms.heading.acceptance" }}</dt><dd>{{ call .Text "terms.acceptance" }}</dd></div><div><dt>{{ call .Text "terms.heading.use" }}</dt><dd>{{ call .Text "terms.use" }}</dd></div><div><dt>{{ call .Text "terms.heading.accounts" }}</dt><dd>{{ call .Text "terms.accounts" }}</dd></div><div><dt>{{ call .Text "terms.heading.content" }}</dt><dd>{{ call .Text "terms.content" }}</dd></div><div><dt>{{ call .Text "terms.heading.liability" }}</dt><dd>{{ call .Text "terms.liability" }}</dd></div><div><dt>{{ call .Text "terms.heading.changes" }}</dt><dd>{{ call .Text "terms.changes" }}</dd></div><div><dt>{{ call .Text "terms.heading.termination" }}</dt><dd>{{ call .Text "terms.termination" }}</dd></div><div><dt>{{ call .Text "terms.heading.law" }}</dt><dd>{{ call .Text "terms.law" }}</dd></div></dl>{{ end }}</section>
+      {{ else if .IsHealth }}
+      <section class="section-card" aria-labelledby="health-overview-heading">
+        <h2 id="health-overview-heading">{{ call .Text "section.status" }}</h2>
+        <p class="status-banner status-{{ .HealthStatusClass }}"><span class="status-icon" aria-hidden="true">{{ if eq .HealthStatusClass "ok" }}✅{{ else if eq .HealthStatusClass "warning" }}⚠️{{ else }}❌{{ end }}</span> {{ .HealthStatus }}</p>
+        <dl class="info-list">
+          <div><dt>{{ call .Text "health.project" }}</dt><dd>{{ .Health.Project }}</dd></div>
+          {{ if .Health.Tagline }}<div><dt>{{ call .Text "health.tagline" }}</dt><dd>{{ .Health.Tagline }}</dd></div>{{ end }}
+          {{ if .Health.Description }}<div><dt>{{ call .Text "health.description" }}</dt><dd>{{ .Health.Description }}</dd></div>{{ end }}
+          <div><dt>{{ call .Text "health.version" }}</dt><dd>{{ .Health.Version }}</dd></div>
+          <div><dt>{{ call .Text "health.go_version" }}</dt><dd>{{ .Health.GoVersion }}</dd></div>
+          <div><dt>{{ call .Text "health.build_commit" }}</dt><dd class="hash">{{ .Health.BuildCommit }}</dd></div>
+          <div><dt>{{ call .Text "health.build_date" }}</dt><dd>{{ call $.HealthTime .Health.BuildDate }}</dd></div>
+          <div><dt>{{ call .Text "health.uptime" }}</dt><dd>{{ call $.HealthDuration .Health.Uptime }}</dd></div>
+          <div><dt>{{ call .Text "health.mode" }}</dt><dd>{{ .Health.Mode }}</dd></div>
+          <div><dt>{{ call .Text "health.checked_at" }}</dt><dd><time datetime="{{ rfc3339 .Health.Timestamp }}">{{ call $.FormatTime .Health.Timestamp }}</time></dd></div>
+          {{ if .Health.PendingRestart }}<div><dt>{{ call .Text "health.pending_restart" }}</dt><dd>{{ call .Text "health.yes" }}</dd></div>{{ end }}
+        </dl>
+        {{ if .Health.RestartReason }}<h3>{{ call .Text "health.restart_reason" }}</h3><ul class="feature-list">{{ range .Health.RestartReason }}<li>{{ . }}</li>{{ end }}</ul>{{ end }}
+        {{ if .Health.DegradedReasons }}<h3>{{ call .Text "health.degraded_reasons" }}</h3><ul class="feature-list">{{ range .Health.DegradedReasons }}<li>{{ call $.Text (printf "health.reason.%s" .) }}</li>{{ end }}</ul>{{ end }}
+      </section>
+      {{ if .Health.Maintenance }}<section class="section-card" aria-labelledby="health-maintenance-heading"><h2 id="health-maintenance-heading">{{ call .Text "health.maintenance" }}</h2><dl class="info-list"><div><dt>{{ call .Text "health.maintenance.reason" }}</dt><dd>{{ call .Text (printf "health.reason.%s" .Health.Maintenance.Reason) }}</dd></div><div><dt>{{ call .Text "health.maintenance.message" }}</dt><dd>{{ .Health.Maintenance.Message }}</dd></div><div><dt>{{ call .Text "health.maintenance.since" }}</dt><dd><time datetime="{{ .Health.Maintenance.Since }}">{{ call $.HealthTime .Health.Maintenance.Since }}</time></dd></div><div><dt>{{ call .Text "health.self_healing" }}</dt><dd>{{ if .Health.Maintenance.SelfHealing.Enabled }}{{ call .Text "health.enabled" }}{{ else }}{{ call .Text "health.disabled" }}{{ end }}</dd></div><div><dt>{{ call .Text "health.self_healing.exhausted" }}</dt><dd>{{ if .Health.Maintenance.SelfHealing.Exhausted }}{{ call .Text "health.yes" }}{{ else }}{{ call .Text "health.no" }}{{ end }}</dd></div><div><dt>{{ call .Text "health.self_healing.attempts" }}</dt><dd>{{ .Health.Maintenance.SelfHealing.Attempts }}</dd></div>{{ if .Health.Maintenance.SelfHealing.LastAttempt }}<div><dt>{{ call .Text "health.self_healing.last_attempt" }}</dt><dd><span>{{ call $.HealthTime .Health.Maintenance.SelfHealing.LastAttempt }}</span></dd></div>{{ end }}{{ if .Health.Maintenance.SelfHealing.NextAttempt }}<div><dt>{{ call .Text "health.self_healing.next_attempt" }}</dt><dd><span>{{ call $.HealthTime .Health.Maintenance.SelfHealing.NextAttempt }}</span></dd></div>{{ end }}</dl></section>{{ end }}
+      {{ if .Health.Features }}<section class="section-card" aria-labelledby="health-features-heading"><h2 id="health-features-heading">{{ call .Text "health.features" }}</h2><ul class="feature-list">{{ range .Health.Features }}<li><strong>{{ call $.Text (printf "health.feature.%s" .Key) }}</strong>: {{ call $.Text (printf "health.feature_value.%s" .Value) }}</li>{{ end }}</ul></section>{{ end }}
+      <section class="section-card" aria-labelledby="health-checks-heading"><h2 id="health-checks-heading">{{ call .Text "health.checks" }}</h2>{{ if .Health.Checks }}<div class="table-wrapper"><table class="data-table"><thead><tr><th scope="col">{{ call .Text "health.checks" }}</th><th scope="col">{{ call .Text "section.status" }}</th></tr></thead><tbody>{{ range .Health.Checks }}<tr><th scope="row">{{ .Label }}</th><td><span class="status status-{{ .StatusClass }}"><span class="status-icon" aria-hidden="true">{{ .Icon }}</span> {{ .StatusText }}</span></td></tr>{{ end }}</tbody></table></div>{{ else }}<p class="empty-state">{{ call .Text "health.checks.empty" }}</p>{{ end }}</section>
+      {{ if .Health.Statistics }}<section class="section-card" aria-labelledby="health-stats-heading"><h2 id="health-stats-heading">{{ call .Text "health.stats" }}</h2><dl class="info-list stats-grid">{{ range .Health.Statistics }}<div><dt>{{ .Icon }} {{ call $.Text (printf "health.stat.%s" .Key) }}</dt><dd>{{ .Value }}</dd></div>{{ end }}</dl></section>{{ end }}
+      <section class="section-card" aria-label="{{ call .Text "health.refresh" }}"><p><a href="/server/healthz">{{ call .Text "health.refresh" }}</a></p><p class="auto-refresh" data-js-auto-refresh data-message="{{ call .Text "health.auto_refresh" }}" hidden></p><button class="btn btn-secondary" type="button" data-js-pause-refresh hidden>{{ call .Text "health.pause" }}</button></section>
+      {{ else if .IsSwagger }}
+      <section class="section-card" aria-labelledby="swagger-docs-heading">
+        <h2 id="swagger-docs-heading">{{ call .Text "swagger.card.title" }}</h2>
+        <p>{{ call .Text "swagger.card.description" }}</p>
+        <dl class="info-list"><div><dt>{{ call .Text "swagger.endpoint.label" }}</dt><dd><div class="copy-value"><a class="long-string" href="{{ .OpenAPISpecURL }}"><code class="long-string">{{ .OpenAPISpecURL }}</code></a><button class="btn btn-secondary copy-btn" type="button" data-js-copy data-copied="{{ call .Text "button.copied" }}" hidden>{{ call .Text "button.copy" }}</button><span class="copy-feedback" data-js-copy-feedback data-failure="{{ call .Text "copy.failed" }}" aria-live="polite"></span></div></dd></div></dl>
+        <p>{{ call .Text "swagger.client_help" }}</p>
+        {{ if .TextBrowser }}
+        <h3>{{ call .Text "swagger.operations.title" }}</h3>
+        {{ if .OpenAPIOperations }}<ul class="feature-list docs-operation-list">{{ range .OpenAPIOperations }}<li><code>{{ .Method }}</code> <code class="long-string">{{ .Path }}</code>{{ if .Summary }} — {{ .Summary }}{{ end }}</li>{{ end }}</ul>{{ else }}<p class="empty-state">{{ call .Text "swagger.operations.empty" }}</p>{{ end }}
+        {{ else }}
+        <p class="docs-tool-status" role="status" aria-live="polite" data-js-docs-status data-error="{{ call .Text "docs.load_failed" }}">{{ call .Text "docs.loading" }}</p>
+        <div id="swagger-ui" class="docs-tool" data-spec-url="{{ .OpenAPISpecURL }}" aria-label="{{ call .Text "swagger.card.title" }}" aria-busy="true"></div>
+        <noscript><p role="status">{{ call .Text "swagger.javascript_required" }}</p><p><a href="{{ .OpenAPISpecURL }}">{{ call .Text "swagger.endpoint.label" }}</a></p></noscript>
+        {{ end }}
+      </section>
+      {{ else if .IsGraphQL }}
+      <section class="section-card" aria-labelledby="graphql-docs-heading">
+        <h2 id="graphql-docs-heading">{{ call .Text "graphql.card.title" }}</h2>
+        <dl class="info-list"><div><dt>{{ call .Text "graphql.endpoint.label" }}</dt><dd><a class="long-string" href="{{ .GraphQLEndpoint }}"><code class="long-string">{{ .GraphQLEndpoint }}</code></a></dd></div></dl>
+        {{ if .TextBrowser }}
+        <form class="docs-query-form" method="get" action="{{ .GraphQLEndpoint }}">
+          <label class="form-group-label" for="graphql-query">{{ call .Text "graphql.query.label" }}</label>
+          <textarea class="input code-input" id="graphql-query" name="query" rows="8" required>query {
+  health {
+    status
+  }
+}</textarea>
+          <button class="btn btn-primary" type="submit">{{ call .Text "graphql.query.submit" }}</button>
+        </form>
+        {{ else }}
+        <p class="docs-tool-status" role="status" aria-live="polite" data-js-docs-status data-error="{{ call .Text "docs.load_failed" }}">{{ call .Text "docs.loading" }}</p>
+        <div id="graphiql" class="docs-tool graphiql-container" data-endpoint="{{ .GraphQLEndpoint }}" data-query="query { health { status } }" aria-label="{{ call .Text "graphql.card.title" }}" aria-busy="true"></div>
+        <noscript><p role="status">{{ call .Text "graphql.javascript_required" }}</p><p><a href="{{ .GraphQLEndpoint }}">{{ call .Text "graphql.endpoint.label" }}</a></p></noscript>
+        {{ end }}
+      </section>
+      {{ else if .IsHome }}
+      {{ if .Auth.CurrentInstanceID }}
+      <section class="section-card" aria-labelledby="instance-terminal-title" data-js-instance-terminal data-instance="{{ .Auth.CurrentInstanceID }}" data-events-url="{{ .Auth.StreamURL }}" data-input-url="{{ .Auth.InputURL }}" data-resize-url="{{ .Auth.ResizeURL }}">
+        <h2 id="instance-terminal-title">{{ call .TextFormat "instance.terminal.title" "instance" .Auth.CurrentInstance }}</h2>
+        <p class="text-muted">{{ call .Text "instance.terminal.instructions" }}</p>
+        <p class="status status-warning" role="status" aria-live="polite" data-js-terminal-status data-live="{{ call .Text "instance.terminal.live" }}" data-connecting="{{ call .Text "instance.terminal.connecting" }}" data-disconnected="{{ call .Text "instance.terminal.disconnected" }}" data-send-failed="{{ call .Text "instance.terminal.send_failed" }}">{{ call .Text "instance.terminal.connecting" }}</p>
+        <div class="code-block"><pre class="code-content code-content--wrap" tabindex="0" role="log" aria-label="{{ call .Text "instance.terminal.output" }}" data-js-terminal-output data-no-output="{{ call .Text "instance.terminal.no_output" }}">{{ if .Auth.TerminalOutput }}{{ .Auth.TerminalOutput }}{{ else }}{{ call .Text "instance.terminal.no_output" }}{{ end }}</pre></div>
+        <form action="{{ .Auth.InputURL }}" method="post" class="settings-form" data-js-terminal-form>
+          <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+          <input type="hidden" name="instance" value="{{ .Auth.CurrentInstanceID }}">
+          <input type="hidden" name="stream_id" value="" data-js-terminal-stream>
+          <div class="form-group"><label class="form-group-label" for="instance-terminal-input">{{ call .Text "instance.terminal.input" }}</label><textarea class="input" id="instance-terminal-input" name="input" rows="2" maxlength="4096" required data-js-terminal-input></textarea><p class="form-group-help">{{ call .Text "instance.terminal.input_help" }}</p></div>
+          <div class="form-actions"><button class="btn btn-primary" type="submit">{{ call .Text "instance.terminal.send" }}</button><a class="btn btn-secondary" href="{{ .Auth.RefreshURL }}">{{ call .Text "instance.terminal.refresh" }}</a></div>
+        </form>
+        <noscript><p class="text-muted">{{ call .Text "instance.terminal.no_script" }}</p></noscript>
+      </section>
+      {{ end }}
+      {{ range .HomepageSections }}
+      {{ $section := . }}
+      <section class="stack" id="homepage-section-{{ .ID }}" aria-labelledby="homepage-section-title-{{ .ID }}">
+        <h2 class="text-center" id="homepage-section-title-{{ .ID }}">{{ call $.Text .TitleKey }}</h2>
+        {{ if .DescriptionKey }}<p class="text-muted text-center">{{ call $.Text .DescriptionKey }}</p>{{ end }}
+        {{ range .Commands }}
+        <div class="copy-value" id="homepage-item-{{ $section.ID }}-{{ .ID }}">
+          <div class="code-block">
+          <span class="code-lang">{{ .Lang }}</span>
+          <pre class="code-content code-content--wrap"><code lang="{{ .Lang }}">{{ .Command }}</code></pre>
+          </div>
+          <button class="btn btn-secondary copy-btn" type="button" data-js-copy data-copied="{{ call $.Text "button.copied" }}" hidden>{{ call $.Text "button.copy" }}</button>
+          <span class="copy-feedback" data-js-copy-feedback data-failure="{{ call $.Text "copy.failed" }}" aria-live="polite"></span>
+        </div>
+        {{ end }}
+      </section>
+      {{ end }}
+      {{ else if .IsMCP }}
+      <section class="section-card" id="overview" aria-labelledby="mcp-overview"><h2 id="mcp-overview">{{ call .Text "mcp.overview.title" }}</h2><p>{{ call .Text "mcp.overview.body" }}</p></section>
+      <section class="section-card" id="endpoint" aria-labelledby="mcp-endpoint"><h2 id="mcp-endpoint">{{ call .Text "mcp.endpoint.title" }}</h2><div class="copy-value"><code class="long-string">{{ .MCPURL }}</code><button class="btn btn-secondary copy-btn" type="button" data-js-copy data-copied="{{ call .Text "button.copied" }}" hidden>{{ call .Text "button.copy" }}</button><span class="copy-feedback" data-js-copy-feedback data-failure="{{ call .Text "copy.failed" }}" aria-live="polite"></span></div>{{ range .MCPAliases }}<p class="long-string"><code>{{ . }}</code></p>{{ end }}</section>
+      <section class="section-card" id="authentication" aria-labelledby="mcp-auth"><h2 id="mcp-auth">{{ call .Text "mcp.auth.title" }}</h2><p>{{ call .Text "mcp.auth.body" }}</p></section>
+      <section class="section-card" id="connect" aria-labelledby="mcp-connect"><h2 id="mcp-connect">{{ call .Text "mcp.connect.title" }}</h2><p>{{ call .Text "mcp.connect.body" }}</p><div class="copy-value"><pre class="code-block"><code>claude mcp add --transport http {{ .ProjectName }} {{ .MCPURL }} --header "Authorization: Bearer $MCP_TOKEN"</code></pre><button class="btn btn-secondary copy-btn" type="button" data-js-copy data-copied="{{ call .Text "button.copied" }}" hidden>{{ call .Text "button.copy" }}</button><span class="copy-feedback" data-js-copy-feedback data-failure="{{ call .Text "copy.failed" }}" aria-live="polite"></span></div><div class="copy-value"><pre class="code-block"><code>{"mcpServers":{"{{ .ProjectName }}":{"type":"http","url":"{{ .MCPURL }}","headers":{"Authorization":"Bearer $MCP_TOKEN"}}}}</code></pre><button class="btn btn-secondary copy-btn" type="button" data-js-copy data-copied="{{ call .Text "button.copied" }}" hidden>{{ call .Text "button.copy" }}</button><span class="copy-feedback" data-js-copy-feedback data-failure="{{ call .Text "copy.failed" }}" aria-live="polite"></span></div><div class="copy-value"><pre class="code-block"><code>curl -X POST {{ .MCPURL }} -H "Authorization: Bearer $MCP_TOKEN" -H "MCP-Protocol-Version: 2026-07-28" -H "Mcp-Method: tools/list"</code></pre><button class="btn btn-secondary copy-btn" type="button" data-js-copy data-copied="{{ call .Text "button.copied" }}" hidden>{{ call .Text "button.copy" }}</button><span class="copy-feedback" data-js-copy-feedback data-failure="{{ call .Text "copy.failed" }}" aria-live="polite"></span></div></section>
+      <section class="section-card" id="tools" aria-labelledby="mcp-tools"><h2 id="mcp-tools">{{ call .Text "mcp.tools.title" }}</h2>{{ if .MCPTools }}<div class="table-wrapper"><table class="data-table"><thead><tr><th scope="col">{{ call .Text "mcp.tools.name" }}</th><th scope="col">{{ call .Text "mcp.tools.description" }}</th></tr></thead><tbody>{{ range .MCPTools }}<tr><td><code>{{ .Name }}</code></td><td>{{ markdown .Summary }}</td></tr>{{ end }}</tbody></table></div>{{ else }}<p class="empty-state">{{ call .Text "mcp.tools.empty" }}</p>{{ end }}</section>
+      <section class="section-card" id="limits" aria-labelledby="mcp-limits"><h2 id="mcp-limits">{{ call .Text "mcp.limits.title" }}</h2><p>{{ call .Text "mcp.limits.body" }}</p></section>
+      <section class="section-card" id="troubleshooting" aria-labelledby="mcp-troubleshooting"><h2 id="mcp-troubleshooting">{{ call .Text "mcp.troubleshooting.title" }}</h2><div class="table-wrapper"><table class="data-table"><thead><tr><th scope="col">{{ call .Text "mcp.troubleshooting.issue" }}</th><th scope="col">{{ call .Text "mcp.troubleshooting.resolution" }}</th></tr></thead><tbody><tr><th scope="row"><code>400</code></th><td>{{ call .Text "mcp.troubleshooting.400" }}</td></tr><tr><th scope="row"><code>401</code></th><td>{{ call .Text "mcp.troubleshooting.401" }}</td></tr><tr><th scope="row"><code>403</code></th><td>{{ call .Text "mcp.troubleshooting.403" }}</td></tr><tr><th scope="row"><code>404</code></th><td>{{ call .Text "mcp.troubleshooting.404" }}</td></tr><tr><th scope="row"><code>405</code></th><td>{{ call .Text "mcp.troubleshooting.405" }}</td></tr></tbody></table></div></section>
+      <section class="section-card" id="project" aria-labelledby="mcp-project"><h2 id="mcp-project">{{ call .Text "mcp.project.title" }}</h2>{{ if .MCPProject }}<div>{{ .MCPProject }}</div>{{ else }}<p>{{ call .Text "mcp.project.default" }}</p>{{ end }}</section>
+      <section class="section-card contact-page{{ if .Contact.Review }} contact-review{{ end }}" aria-labelledby="contact-heading"{{ if .Contact.Review }} role="dialog" aria-modal="true"{{ end }}>
+        <p class="alert alert-info">{{ .Contact.Purpose }}</p>
+        {{ if .Contact.Success }}<p class="alert alert-success" role="status">{{ .Contact.SuccessMessage }}</p>
+        {{ else if .Contact.Review }}
+        <h2 id="contact-heading">{{ call .Text "contact.review.title" }}</h2>
+        <dl class="info-list"><div><dt>{{ call .Text "contact.field.email" }}</dt><dd class="long-string">{{ index .Contact.Values "email" }}</dd></div>{{ if .Contact.SecurityMode }}<div><dt>{{ call .Text "security.report.field.vulnerability_summary" }}</dt><dd>{{ index .Contact.Values "vulnerability_summary" }}</dd></div>{{ else }}<div><dt>{{ call .Text "contact.field.type" }}</dt><dd>{{ call .Text (printf "contact.type.%s" .Contact.Type) }}</dd></div><div><dt>{{ call .Text "contact.field.subject" }}</dt><dd>{{ index .Contact.Values "subject" }}</dd></div>{{ end }}</dl>
+        {{ if gt .Contact.ConfirmAfterSeconds 0 }}<p>{{ call .TextFormat "contact.review.wait" "seconds" (printf "%d" .Contact.ConfirmAfterSeconds) }}</p>{{ end }}
+        {{ range $name, $message := .Contact.Errors }}<p class="alert alert-error" role="alert">{{ $message }}</p>{{ end }}
+        <form action="/server/contact" method="post" class="settings-form"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="form_token" value="{{ .Contact.FormToken }}">{{ if not .Contact.SecurityMode }}<input type="hidden" name="type" value="{{ .Contact.Type }}">{{ end }}<input type="hidden" name="step" value="confirm"><input type="hidden" name="review_token" value="{{ .Contact.ReviewToken }}">{{ range .Contact.ConfirmFields }}<input type="hidden" name="{{ .Name }}" value="{{ index $.Contact.Values .Name }}">{{ end }}<div class="form-group"><label class="form-group-label" for="contact-confirmed"><input class="input" id="contact-confirmed" name="confirmed" type="checkbox" value="true" required{{ if .Contact.Confirmed }} checked{{ end }}> {{ call .Text "contact.review.confirmation" }} <span>{{ call .Text "contact.required" }}</span></label></div><div class="form-actions"><button class="btn btn-primary" type="submit">{{ call .Text "contact.confirm" }}</button></div></form>
+        <form action="/server/contact" method="post" class="settings-form"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="form_token" value="{{ .Contact.FormToken }}">{{ if not .Contact.SecurityMode }}<input type="hidden" name="type" value="{{ .Contact.Type }}">{{ end }}<input type="hidden" name="step" value="edit">{{ range .Contact.ConfirmFields }}<input type="hidden" name="{{ .Name }}" value="{{ index $.Contact.Values .Name }}">{{ end }}<button class="btn btn-secondary" type="submit">{{ call .Text "contact.edit" }}</button></form>
+        {{ else if .Contact.Type }}
+        <h2 id="contact-heading">{{ .Title }}</h2>{{ range $name, $message := .Contact.Errors }}<p class="alert alert-error" role="alert">{{ $message }}</p>{{ end }}
+        <form action="/server/contact" method="post" class="settings-form"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">{{ if not .Contact.SecurityMode }}<input type="hidden" name="type" value="{{ .Contact.Type }}">{{ end }}<input type="hidden" name="form_token" value="{{ .Contact.FormToken }}"><input type="hidden" name="step" value="submit">
+          {{ range .Contact.Fields }}{{ if eq .Type "hidden" }}<input type="hidden" name="{{ .Name }}" value="{{ .Value }}">{{ else if ne .Name "captcha" }}<div class="form-group"><label class="form-group-label" for="contact-{{ .Name }}">{{ call $.Text .LabelKey }}{{ if .Required }} <span>{{ call $.Text "contact.required" }}</span>{{ end }}</label>{{ if eq .Type "textarea" }}<textarea class="input" id="contact-{{ .Name }}" name="{{ .Name }}"{{ if .Required }} required{{ end }}{{ if .MaxLength }} maxlength="{{ .MaxLength }}"{{ end }}>{{ .Value }}</textarea>{{ else if eq .Type "select" }}{{ $field := . }}<select class="input" id="contact-{{ .Name }}" name="{{ .Name }}"{{ if .Required }} required{{ end }}><option value="">{{ call $.Text "label.choose" }}</option>{{ range .Options }}<option value="{{ .Value }}"{{ if eq $field.Value .Value }} selected{{ end }}>{{ call $.Text .LabelKey }}</option>{{ end }}</select>{{ else if eq .Type "checkbox" }}<input class="input" id="contact-{{ .Name }}" name="{{ .Name }}" type="checkbox" value="true"{{ if .Required }} required{{ end }}{{ if .Checked }} checked{{ end }}>{{ else }}<input class="input" id="contact-{{ .Name }}" name="{{ .Name }}" type="{{ .Type }}" value="{{ .Value }}"{{ if .Required }} required{{ end }}{{ if .MaxLength }} maxlength="{{ .MaxLength }}"{{ end }}{{ if .MinLength }} minlength="{{ .MinLength }}"{{ end }}>{{ end }}{{ if .HelpKey }}<p class="form-group-help">{{ call $.Text .HelpKey }}</p>{{ end }}{{ if index $.Contact.Errors .Name }}<p class="form-group-help" role="alert">{{ index $.Contact.Errors .Name }}</p>{{ end }}</div>{{ end }}{{ end }}
+          {{ if eq .Contact.Captcha.Provider "simple" }}<input type="hidden" name="captcha_id" value="{{ .Contact.Captcha.ID }}"><div class="form-group"><label class="form-group-label" for="captcha-answer">{{ .Contact.Captcha.Question }} <span>{{ call .Text "contact.required" }}</span></label><input class="input" id="captcha-answer" name="captcha_answer" inputmode="numeric" autocomplete="off" required></div>{{ else if eq .Contact.Captcha.Provider "recaptcha" }}<div class="g-recaptcha" data-sitekey="{{ .Contact.Captcha.SiteKey }}"></div><noscript><p>{{ .Contact.Captcha.FallbackQuestion }}</p><input type="hidden" name="captcha_id" value="{{ .Contact.Captcha.FallbackID }}"><label class="form-group-label" for="captcha-fallback">{{ call .Text "contact.field.captcha" }}</label><input class="input" id="captcha-fallback" name="captcha_answer" inputmode="numeric" autocomplete="off" required></noscript>{{ else if eq .Contact.Captcha.Provider "hcaptcha" }}<div class="h-captcha" data-sitekey="{{ .Contact.Captcha.SiteKey }}"></div><noscript><p>{{ .Contact.Captcha.FallbackQuestion }}</p><input type="hidden" name="captcha_id" value="{{ .Contact.Captcha.FallbackID }}"><label class="form-group-label" for="captcha-fallback">{{ call .Text "contact.field.captcha" }}</label><input class="input" id="captcha-fallback" name="captcha_answer" inputmode="numeric" autocomplete="off" required></noscript>{{ end }}
+          <div class="honeypot" aria-hidden="true"><label for="contact-website">{{ call .Text "contact.honeypot" }}<input id="contact-website" type="text" name="website" value="{{ index .Contact.Values "website" }}" tabindex="-1" autocomplete="off" maxlength="200"></label></div><div class="form-actions"><button class="btn btn-primary" type="submit">{{ call .Text "contact.submit" }}</button></div>
+        </form><p><a href="{{ .Contact.SecurityURL }}">{{ call .Text "contact.security_notice" }}</a></p>
+        {{ else }}
+        <h2 id="contact-heading">{{ call .Text "contact.choose_type" }}</h2><ul class="hub-list">{{ range .Contact.Types }}<li><a class="hub-link" href="/server/contact?type={{ .Code }}"><span class="hub-title">{{ call $.Text .LabelKey }}</span></a></li>{{ end }}</ul><div class="stack"><div><h3 id="security-notice">{{ call .Text "contact.security_title" }}</h3><p><a href="{{ .Contact.SecurityURL }}">{{ call .Text "contact.security_notice" }}</a></p></div><div><h3 id="abuse-notice">{{ call .Text "contact.abuse_title" }}</h3><p>{{ .Contact.AbuseNotice }}{{ if .Contact.AbuseEmail }} {{ call .TextFormat "contact.email_clause" "email" .Contact.AbuseEmail }}{{ end }}</p></div></div>
+        {{ end }}
+      </section>
+      {{ else if .IsSecurity }}
+      <section class="section-card" aria-labelledby="security-contacts-heading">
+        <h2 id="security-contacts-heading">{{ call .Text "security.contacts" }}</h2>
+        {{ if .SecurityOverview.Contacts }}<ol class="feature-list">{{ range .SecurityOverview.Contacts }}<li><strong>{{ call $.Text (printf "security.contact.%s" .Type) }}</strong>: <a class="long-string" href="{{ .Value }}">{{ .Value }}</a></li>{{ end }}</ol>{{ else }}<p class="empty-state">{{ call .Text "security.no_contacts" }}</p>{{ end }}
+        {{ if .SecurityOverview.Expires }}<p><strong>{{ call .Text "security.expires" }}:</strong> <time datetime="{{ .SecurityOverview.Expires }}">{{ .SecurityOverview.Expires }}</time></p>{{ end }}
+        {{ if .SecurityOverview.PGP.Available }}<p><strong>{{ call .Text "security.encryption" }}:</strong> {{ if .SecurityOverview.PGP.URL }}<a href="{{ .SecurityOverview.PGP.URL }}">{{ call .Text "security.pgp_key" }}</a>{{ end }} {{ if .SecurityOverview.PGP.Fingerprint }}<code>{{ .SecurityOverview.PGP.Fingerprint }}</code>{{ end }}</p>{{ end }}
+      </section>
+      <section class="section-card" aria-labelledby="security-reporting-heading"><h2 id="security-reporting-heading">{{ call .Text "security.reporting" }}</h2><p>{{ call .Text "security.reporting.instructions" }}</p>{{ if .SecurityOverview.ReportURL }}<p><a class="btn btn-primary" href="{{ .SecurityOverview.ReportURL }}">{{ call .Text "security.other_reports" }}</a></p>{{ end }}</section>
+      <section class="section-card" aria-labelledby="security-resources-heading"><h2 id="security-resources-heading">{{ call .Text "security.resources" }}</h2><ul class="hub-list">{{ if .SecurityOverview.PolicyURL }}<li><a class="hub-link" href="{{ .SecurityOverview.PolicyURL }}"><span class="hub-title">{{ call .Text "security.policy" }}</span></a></li>{{ end }}{{ if .SecurityOverview.ThanksURL }}<li><a class="hub-link" href="{{ .SecurityOverview.ThanksURL }}"><span class="hub-title">{{ call .Text "security.thanks" }}</span></a></li>{{ end }}<li><a class="hub-link" href="/.well-known/security.txt"><span class="hub-title">{{ call .Text "security.machine_readable" }}</span></a></li>{{ if .SecurityOverview.PGP.URL }}<li><a class="hub-link" href="{{ .SecurityOverview.PGP.URL }}"><span class="hub-title">{{ call .Text "security.pgp_key" }}</span></a></li>{{ end }}</ul></section>
+      {{ else if .IsSecurityPolicy }}
+      <section class="section-card" aria-labelledby="security-policy-heading"><h2 id="security-policy-heading">{{ call .Text "security.policy" }}</h2><div class="prose">{{ .SecurityPolicy }}</div></section>
+      {{ else if .IsSecurityThanks }}
+      <section class="section-card" aria-labelledby="security-thanks-heading"><h2 id="security-thanks-heading">{{ call .Text "security.thanks" }}</h2>{{ if .SecurityThanks }}<div class="table-wrapper"><table class="data-table"><thead><tr><th scope="col">{{ call .Text "security.thanks.credit" }}</th><th scope="col">{{ call .Text "security.thanks.date" }}</th><th scope="col">{{ call .Text "security.thanks.severity" }}</th></tr></thead><tbody>{{ range .SecurityThanks }}<tr><th scope="row">{{ .Credit }}</th><td><time datetime="{{ .Date }}">{{ .Date }}</time></td><td>{{ .Severity }}</td></tr>{{ end }}</tbody></table></div>{{ else }}<p class="empty-state">{{ call .Text "security.thanks.empty" }}</p>{{ end }}</section>
+      {{ else if .IsSecurityReport }}
+      <section class="section-card" aria-labelledby="security-report-status-heading"><h2 id="security-report-status-heading">{{ call .Text "security.report.status.heading" }}</h2><dl class="info-list"><div><dt>{{ call .Text "security.report.tracking_id" }}</dt><dd><code>{{ .SecurityReport.TrackingID }}</code></dd></div><div><dt>{{ call .Text "security.report.status.label" }}</dt><dd><span class="badge badge-info">{{ .SecurityReportStatusLabel }}</span></dd></div><div><dt>{{ call .Text "security.report.severity.label" }}</dt><dd>{{ .SecurityReportSeverityLabel }}</dd></div>{{ if .SecurityReport.ResearcherComment }}<div><dt>{{ call .Text "security.report.comment" }}</dt><dd>{{ .SecurityReport.ResearcherComment }}</dd></div>{{ end }}{{ if .SecurityReport.DisclosureDate }}<div><dt>{{ call .Text "security.report.disclosure_date" }}</dt><dd><time datetime="{{ .SecurityReport.DisclosureDate }}">{{ .SecurityReportDisclosureDate }}</time></dd></div>{{ end }}{{ if .SecurityReport.CVEID }}<div><dt>{{ call .Text "security.report.cve_id" }}</dt><dd><a href="https://www.cve.org/CVERecord?id={{ .SecurityReport.CVEID }}" rel="noopener noreferrer nofollow ugc">{{ .SecurityReport.CVEID }}</a></dd></div>{{ end }}</dl></section>
+      {{ else if .IsHelp }}
+      <section class="section-card" aria-labelledby="help-start"><h2 id="help-start">{{ call .Text "section.information" }}</h2><ul class="feature-list">{{ range .Items }}<li>{{ . }}</li>{{ end }}</ul></section>
+      {{ if .Links }}<section class="section-card" aria-labelledby="help-pages"><h2 id="help-pages">{{ call .Text "nav.help" }}</h2><ul class="hub-list">{{ range .Links }}<li><a class="hub-link" href="{{ .Href }}"><span class="hub-title">{{ .Label }}</span><span class="hub-desc">{{ .Desc }}</span></a></li>{{ end }}</ul></section>{{ end }}
+      <section class="section-card" id="install" aria-labelledby="install-heading"><h2 id="install-heading">{{ call .Text "pwa.install.title" }}</h2><p>{{ call .Text "pwa.install.message" }}</p><button class="btn btn-primary" type="button" data-js-install hidden>{{ call .Text "pwa.install.action" }}</button></section>
+      {{ else }}
+      <section class="section-card" aria-labelledby="details-heading"><h2 id="details-heading">{{ .Section }}</h2>{{ if .HasContent }}<div>{{ .Content }}</div>{{ end }}{{ if .Items }}<ul class="feature-list">{{ range .Items }}<li>{{ call $.Text . }}</li>{{ end }}</ul>{{ end }}{{ if .Links }}<ul class="hub-list">{{ range .Links }}<li><a class="hub-link" href="{{ .Href }}"><span class="hub-title">{{ call $.Text .Label }}</span>{{ if .Desc }}<span class="hub-desc">{{ call $.Text .Desc }}</span>{{ end }}</a></li>{{ end }}</ul>{{ end }}{{ if and (not .HasContent) (not .Items) }}<p>{{ call .Text "state.not_configured" }}</p>{{ end }}</section>
+      {{ end }}
+    </div>
+  </main>
+  <footer class="site-footer"><div class="container container-md footer-content"><nav class="footer-links" aria-label="{{ call .Text "footer.navigation" }}"><a href="/server/about">{{ call .Text "footer.about" }}</a><a href="/server/privacy">{{ call .Text "footer.privacy" }}</a><a href="/server/security">{{ call .Text "security.overview" }}</a><a href="/server/help">{{ call .Text "footer.help" }}</a></nav><p>{{ if .PlatformRepositoryURL }}<a href="{{ .PlatformRepositoryURL }}" target="_blank" rel="noopener noreferrer">{{ call .Text "footer.made_with" }}</a>{{ else }}{{ call .Text "footer.made_with" }}{{ end }} · {{ .Version }}</p><p><a href="/server/healthz">{{ .BuildStamp }}</a></p></div></footer>
+  {{ if and .Auth.LoginEnabled (not .Auth.Authenticated) }}
+  <div class="nav-panel" id="nav-panel">
+    <label for="nav-toggle" class="nav-close"><span aria-hidden="true">×</span><span class="visually-hidden">{{ call .Text "instance.close" }}</span></label>
+    <a class="nav-link" href="/"{{ if eq .RequestPath "/" }} aria-current="page"{{ end }}>{{ call .Text "nav.home" }}</a>
+    <a class="nav-link" href="/server/auth/login"{{ if or (eq .RequestPath "/server/auth/login") (eq .RequestPath "/server/login") }} aria-current="page"{{ end }}>{{ call .Text "auth.login" }}</a>
+  </div>
+  <label for="nav-toggle" class="nav-overlay"></label>
+  {{ end }}
+
+  {{ if and .IsSwagger (not .TextBrowser) }}<script src="/static/vendor/swagger-ui/5.36.0/swagger-ui-bundle.js" defer></script><script src="/static/vendor/swagger-ui/5.36.0/swagger-ui-standalone-preset.js" defer></script><script src="/static/js/docs-theme.js?v={{ .AssetStamp }}" defer></script><script src="/static/js/docs-swagger.js?v={{ .AssetStamp }}" defer></script>{{ end }}
+  {{ if and .IsGraphQL (not .TextBrowser) }}<script src="/static/vendor/react/18.3.1/react.production.min.js" defer></script><script src="/static/vendor/react-dom/18.3.1/react-dom.production.min.js" defer></script><script src="/static/vendor/graphiql/1.4.7/graphiql.min.js" defer></script><script src="/static/js/docs-theme.js?v={{ .AssetStamp }}" defer></script><script src="/static/js/docs-graphql.js?v={{ .AssetStamp }}" defer></script>{{ end }}
+  {{ if and .Contact.Type (eq .Contact.Captcha.Provider "recaptcha") (not .TextBrowser) }}<script src="https://www.google.com/recaptcha/api.js" async defer></script>{{ end }}
+  {{ if and .Contact.Type (eq .Contact.Captcha.Provider "hcaptcha") (not .TextBrowser) }}<script src="https://js.hcaptcha.com/1/api.js" async defer></script>{{ end }}
+  <script src="/static/js/app.js?v={{ .AssetStamp }}" defer></script>
+  {{ if .Auth.Authenticated }}<script src="/static/js/components/instance-switcher.js?v={{ .AssetStamp }}" defer></script>{{ end }}
+</body>
+</html>{{ end }}

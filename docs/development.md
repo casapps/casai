@@ -34,6 +34,11 @@ web test suite in Chromium. GUI smoke checks require the matching host display
 socket and are run with `./tests/gui_smoke.sh x11` and
 `./tests/gui_smoke.sh wayland`.
 
+Run `./tests/database_compatibility.sh` after database driver, schema, or
+timestamp mapping changes and during the quarterly compatibility schedule. It
+starts disposable local SQLite and libSQL test databases and is intentionally
+separate from `make test`.
+
 ## Project layout
 
 Shared application behavior lives under `src/app`, configuration under

@@ -1,7 +1,8 @@
 # casai documentation
 
-casai is a general-purpose AI coding assistant with native CLI, TUI, and
-optional GUI surfaces, plus a server that serves a web frontend and JSON API.
+casai is a general-purpose AI coding assistant. The `casai` application
+provides CLI, TUI, and server modes. Its optional GUI build adds a native
+desktop surface and includes the server.
 
 ## Quick start
 

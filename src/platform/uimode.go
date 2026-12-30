@@ -4,7 +4,10 @@ package platform
 
 import (
 	"os"
+	"runtime"
 	"strings"
+
+	"github.com/casapps/casai/src/config"
 )
 
 // UIMode is the selected presentation surface for this invocation.
@@ -56,8 +59,6 @@ type Env interface {
 	HasAny(keys ...string) bool
 	// ServiceManager reports whether a supported manager owns this process.
 	ServiceManager() bool
-	// ServerRequested reports only the MODE=server environment override.
-	ServerRequested() bool
 	// ForcedUIMode returns an explicit override (CLI flag > config > env),
 	// per AI.md PART 3 → "Override priority".
 	ForcedUIMode() (UIMode, bool)
@@ -72,10 +73,6 @@ func DetectUIMode(env Env, caps Capabilities) UIMode {
 	if forced, ok := env.ForcedUIMode(); ok {
 		return forced
 	}
-	if env.ServerRequested() {
-		return UIModeServer
-	}
-
 	remoteShell := env.HasAny("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "MOSH_IP", "MOSH_KEY")
 	displayAvail := env.Has("WAYLAND_DISPLAY") || env.Has("DISPLAY") ||
 		caps.LocalWindowsSession || caps.LocalMacOSSession
@@ -86,7 +83,7 @@ func DetectUIMode(env Env, caps Capabilities) UIMode {
 
 	plainOrNoninteractive := !caps.StdinTTY || !caps.StdoutTTY ||
 		env.Is("TERM", "dumb") || env.Truthy("CI") ||
-		(env.Truthy("NO_COLOR") && caps.TUIRequiresFormatting) ||
+		(env.Has("NO_COLOR") && caps.TUIRequiresFormatting) ||
 		caps.MachineOutputRequested
 
 	if caps.TUISupported && !plainOrNoninteractive {
@@ -124,12 +121,7 @@ func (e osEnv) Has(key string) bool { return os.Getenv(key) != "" }
 func (e osEnv) Is(key, value string) bool { return os.Getenv(key) == value }
 
 func (e osEnv) Truthy(key string) bool {
-	switch strings.ToLower(os.Getenv(key)) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
+	return config.IsTruthy(os.Getenv(key))
 }
 
 func (e osEnv) HasAny(keys ...string) bool {
@@ -142,11 +134,29 @@ func (e osEnv) HasAny(keys ...string) bool {
 }
 
 func (e osEnv) ServiceManager() bool {
-	return e.HasAny("INVOCATION_ID", "RC_SVCNAME", "SVDIR", "S6_LOGGING")
+	return serviceManagerEnv(os.Getenv, runtime.GOOS)
 }
 
-func (e osEnv) ServerRequested() bool {
-	return strings.EqualFold(strings.TrimSpace(os.Getenv("MODE")), "server")
+func serviceManagerEnv(getenv func(string) string, goos string) bool {
+	for _, key := range []string{
+		"INVOCATION_ID", "JOURNAL_STREAM", "RC_SVCNAME", "RC_SVCDIR", "SVDIR",
+		"RUNSVDIR", "S6_LOGGING", "S6_SERVICES_READY", "S6_STAGE2_HOOK",
+		"INIT_VERSION", "RC_PID",
+	} {
+		if getenv(key) != "" {
+			return true
+		}
+	}
+	switch goos {
+	case "darwin":
+		return getenv("LAUNCH_JOBKEY_LABEL") != "" || getenv("XPC_SERVICE_NAME") != ""
+	case "windows":
+		return strings.EqualFold(strings.TrimSpace(getenv("SESSIONNAME")), "services") || getenv("SERVICE_NAME") != ""
+	case "freebsd", "openbsd", "netbsd", "dragonfly":
+		return getenv("RUNLEVEL") != "" || getenv("PREVLEVEL") != ""
+	default:
+		return getenv("RUNLEVEL") != "" || getenv("PREVLEVEL") != ""
+	}
 }
 
 func (e osEnv) ForcedUIMode() (UIMode, bool) { return e.forced, e.hasForce }

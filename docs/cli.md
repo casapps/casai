@@ -6,6 +6,7 @@
 | --- | --- |
 | `-h`, `--help` | Show command help. |
 | `-v`, `--version` | Show version and build metadata. |
+| `--licenses`, `--credits` | Print the embedded source license, binary license, and third-party attributions with version, commit, and build date, without loading preferences. |
 | `--debug` | Enable debug logging. |
 | `--color auto\|on\|off` | Select terminal color behavior. |
 | `--format table\|json\|plain` | Select command output format. |
@@ -17,6 +18,7 @@
 | Command | Description |
 | --- | --- |
 | `casai ask <prompt>` | Send a one-shot prompt to the configured model. |
+| `casai config set <key> <yaml-value> [--server user\|system] [--config DIR]` | Update a server setting in the file that currently supplies it. |
 | `casai completion <shell>` | Generate completions for bash, zsh, fish, or PowerShell. |
 | `casai --server {user\|system}` | Start the server persona. |
 | `casai --server {user\|system} --service --install` | Install, enable, and start the service. |
@@ -26,6 +28,13 @@
 | `casai --maintenance backup [file] [--include-ssl] [--include-data]` | Create a backup; optional flags include the SSL directory or data directory. |
 | `casai --maintenance backup test [file]` | Verify the default backup set or one named archive without changing live data. |
 | `casai --maintenance restore [file]` | Restore a verified archive while the server is stopped. |
+| `casai --maintenance config show` | Print effective server configuration with each key's winning source; secret values are masked. |
+| `casai --maintenance scheduler list` | List task state, schedule, and last and next run times. |
+| `casai --maintenance scheduler show <id>` | Show one task's configuration and run counts. |
+| `casai --maintenance scheduler history <id>` | Show the latest 20 task runs. |
+| `casai --maintenance scheduler run <id>` | Run a task in the CLI process using the scheduler lock and history. |
+| `casai --maintenance scheduler enable <id>` | Enable a task in its winning configuration file. |
+| `casai --maintenance scheduler disable <id>` | Disable a task that supports being skipped. |
 | `casai --maintenance pgp generate` | Generate the project's encrypted security-report keypair. |
 | `casai --maintenance pgp rotate` | Rotate the keypair and re-encrypt stored PGP reports in one database transaction. |
 | `casai --maintenance pgp publish` | Publish the public key to configured keyservers. |
@@ -37,6 +46,18 @@
 Run `casai --service --help` for service-manager availability and exit codes.
 System service operations require root or Administrator privileges. User
 service operations use the current account's service manager.
+`--maintenance config show` reads user server configuration by default; use
+`--server system` to inspect system configuration as root or Administrator.
+The selected configuration directory follows `--config`, then `CONFIG_DIR`,
+then the platform default. The command does not change configuration files.
+Scheduler maintenance commands require root or the server operator token.
+Manual runs use the task's scheduler implementation, shared database lock,
+and run history. Enable and disable update the winning configuration file;
+the running server applies the change on configuration reload. These actions
+are recorded in the scheduler audit log.
+`casai config set` updates the winning `server.yml`, `server.d/*.yml`, or
+`secrets.yml` source. Settings supplied by environment variables cannot be
+written through the command. Values use YAML scalar or collection syntax.
 
 Encrypted backup tests and restores read `CASAI_BACKUP_PASSWORD` or prompt in
 an interactive terminal. Encrypted restores also require the new scheduled
@@ -48,10 +69,10 @@ PGP maintenance requires root or the operator token. Private-key export,
 import, and deletion also require fresh authentication, a typed confirmation,
 and a reason. Keyserver hosts are configured in `web.security.keyservers`.
 
-The TUI or GUI starts automatically when no command is supplied and the
-corresponding terminal or display is available. In a headless context, the
-binary starts the server. `display.mode` in `cli.yml` can force `auto`, `gui`,
-or `tui`.
+With no command, `casai` starts the GUI in the optional GUI build or the TUI
+when a suitable terminal is available. A headless start runs the server;
+commands such as `ask` use the CLI surface. `display.mode` in `cli.yml` can
+select `auto`, `gui`, or `tui`.
 
 Shell integration examples:
 

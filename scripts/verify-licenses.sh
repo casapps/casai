@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612242031-git
+##@Version           :  202612292100-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created          :  Thursday, December 24, 2026 20:31 EST
 # @@File             :  verify-licenses.sh
 # @@Description      :  Verify Go module license policy and attribution drift
-# @@Changelog        :  Add the required dependency license CI check
+# @@Changelog        :  Enforce source-package license policy and reviewed overrides
 # @@TODO             :  None
 # @@Other            :  Runs go-licenses inside casjaysdev/go:latest
 # @@Resource         :  AI.md PART 1 and PART 24
@@ -23,13 +23,13 @@
 set -eo pipefail
 
 APPNAME="${0##*/}"
-VERSION="202612242031-git"
+VERSION="202612292100-git"
 RUN_USER="${USER:-unknown}"
-SET_UID="${UID:-$(id -u)}"
 SCRIPT_SRC_DIR="${BASH_SOURCE[0]%/*}"
 PROJECT_DIR="$(cd "${SCRIPT_SRC_DIR}/.." && pwd -P)"
 PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/casapps/casai"
 RUN_DIR=""
+printf -v CONTAINER_SUFFIX '%04x%04x' "${RANDOM}" "${RANDOM}"
 
 __cleanup() {
   if [[ -n "${RUN_DIR}" && -d "${RUN_DIR}" ]]; then
@@ -46,42 +46,93 @@ __fail() {
 mkdir -p "${PROJECT_TMP_DIR}/runs"
 RUN_DIR="$(mktemp -d "${PROJECT_TMP_DIR}/runs/casai-XXXXXX")"
 REPORT_FILE="${RUN_DIR}/report.csv"
-COMMITTED_FILE="${RUN_DIR}/committed.csv"
+EXPECTED_FILE="${RUN_DIR}/expected.md"
+COMMITTED_FILE="${RUN_DIR}/committed.md"
+OVERRIDES_FILE="${PROJECT_DIR}/.github/license-overrides.txt"
+EXCEPTIONS_FILE="${PROJECT_DIR}/.github/license-exceptions.txt"
 
-docker run --rm --name "casai-license-${SET_UID}-$$" \
-  -v "${PROJECT_DIR}:/app:ro" -w /app \
+declare -A override_licenses=()
+declare -A override_urls=()
+declare -A approved_modules=()
+ignore_args=()
+if [[ -f "${OVERRIDES_FILE}" ]]; then
+  while read -r module license reviewer_note; do
+    [[ -z "${module:-}" || "${module}" == \#* ]] && continue
+    [[ -n "${license:-}" && -n "${reviewer_note:-}" ]] || __fail "invalid license override for ${module}"
+    [[ -z "${override_licenses[${module}]+set}" ]] || __fail "duplicate license override for ${module}"
+    override_licenses["${module}"]="${license}"
+    if [[ "${reviewer_note}" =~ (https?://[^[:space:]]+) ]]; then
+      override_urls["${module}"]="${BASH_REMATCH[1]}"
+    fi
+    ignore_args+=(--ignore "${module}")
+  done <"${OVERRIDES_FILE}"
+fi
+if [[ -f "${EXCEPTIONS_FILE}" ]]; then
+  while read -r module remainder; do
+    [[ -z "${module:-}" || "${module}" == \#* ]] && continue
+    [[ -z "${remainder:-}" ]] || __fail "license exception must contain only one module path: ${module}"
+    approved_modules["${module}"]=1
+  done <"${EXCEPTIONS_FILE}"
+fi
+
+if ! docker run --rm --name "casai-${CONTAINER_SUFFIX}" \
+  -v "${PROJECT_DIR}:/app:ro" -v "${RUN_DIR}:/license-run" -w /app \
   -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false \
   casjaysdev/go:latest \
-  go-licenses report ./... > "${REPORT_FILE}" || __fail 'go-licenses report failed'
+  sh -c 'command -v go-licenses >/dev/null 2>&1 || { printf "%s\n" "go-licenses not found — use casjaysdev/go:latest" >&2; exit 69; }; go-licenses csv "$@" > /license-run/report.csv && go-licenses save "$@" --save_path=/license-run/third_party_licenses' \
+  verify-licenses ./src/... "${ignore_args[@]}"; then
+  __fail 'go-licenses csv ./src/... failed'
+fi
 
-awk -F, '$1 !~ /^github\.com\/casapps\/casai(\/|$)/ { print }' "${REPORT_FILE}" > "${RUN_DIR}/third-party.csv"
+for module in "${!override_licenses[@]}"; do
+  printf '%s,%s,%s\n' "${module}" "${override_urls[${module}]:-reviewed upstream license}" "${override_licenses[${module}]}" >>"${REPORT_FILE}"
+done
+LC_ALL=C sort "${REPORT_FILE}" -o "${REPORT_FILE}"
 
 while IFS=, read -r module license_url license; do
-  : "${license_url}"
+  [[ "${module}" == github.com/casapps/casai || "${module}" == github.com/casapps/casai/* ]] && continue
+  if [[ -n "${override_licenses[${module}]+set}" ]]; then
+    license="${override_licenses[${module}]}"
+    license_url="reviewed upstream license"
+  fi
   case "${license}" in
-    MIT|Apache-2.0|BSD-2-Clause|BSD-3-Clause|ISC|MPL-2.0|Unlicense|Public-Domain)
+    MIT | BSD-2-Clause | BSD-3-Clause | Apache-2.0 | ISC | MPL-2.0 | Zlib | BSL-1.0 | Unicode-DFS-2016 | Unicode-3.0 | CC0-1.0 | Unlicense | LGPL-2.1-* | LGPL-3.0-* | GPL-2.0-or-later | GPL-3.0-*)
+      ;;
+    AGPL-3.0-* | GPL-2.0)
+      [[ -n "${approved_modules[${module}]+set}" ]] || __fail "license exception required for ${license} module ${module}"
       ;;
     *)
       __fail "disallowed or unidentified license ${license} for ${module}"
       ;;
   esac
-done < "${RUN_DIR}/third-party.csv"
+done <"${REPORT_FILE}"
 
-sed -n '/^<!-- GENERATED: third-party module attributions -->$/,/^<!-- END GENERATED: third-party module attributions -->$/p' \
-  "${PROJECT_DIR}/LICENSE.md" > "${COMMITTED_FILE}"
-if [[ ! -s "${COMMITTED_FILE}" ]]; then
-  __fail 'LICENSE.md has no generated attribution region'
-fi
+while IFS=, read -r module license_url license; do
+  [[ "${module}" == github.com/casapps/casai || "${module}" == github.com/casapps/casai/* ]] && continue
+  if [[ -n "${override_licenses[${module}]+set}" ]]; then
+    license="${override_licenses[${module}]}"
+    license_url="${override_urls[${module}]:-}"
+  fi
+  if [[ "${license_url}" == http://* || "${license_url}" == https://* ]]; then
+    printf '| `%s` | %s | [Upstream notice](%s) |\n' "${module}" "${license}" "${license_url}" >>"${RUN_DIR}/third-party-rows.md"
+  else
+    printf '| `%s` | %s | %s |\n' "${module}" "${license}" "${license_url}" >>"${RUN_DIR}/third-party-rows.md"
+  fi
+done <"${REPORT_FILE}"
 
 {
   printf '%s\n' '<!-- GENERATED: third-party module attributions -->'
-  printf '%s\n' '<!-- Generated by go-licenses from go.sum — do not edit by hand -->'
-  printf '%s\n' '# Third-Party Module Attributions'
-  cat "${RUN_DIR}/third-party.csv"
+  printf '%s\n' '## 3. Attributions' '' '| Dependency | License | Upstream notice |' '|---|---|---|'
+  cat "${RUN_DIR}/third-party-rows.md"
   printf '%s\n' '<!-- END GENERATED: third-party module attributions -->'
-} > "${RUN_DIR}/expected.csv"
+} >"${EXPECTED_FILE}"
 
-diff -u "${COMMITTED_FILE}" "${RUN_DIR}/expected.csv" || __fail 'LICENSE.md attribution region is out of date'
+sed -n '/^<!-- GENERATED: third-party module attributions -->$/,/^<!-- END GENERATED: third-party module attributions -->$/p' \
+  "${PROJECT_DIR}/LICENSE.md" >"${COMMITTED_FILE}"
+if [[ ! -s "${COMMITTED_FILE}" ]]; then
+  __fail 'LICENSE.md has no generated attribution region'
+fi
+diff -u "${COMMITTED_FILE}" "${EXPECTED_FILE}" || __fail 'LICENSE.md attribution region is out of date'
 printf 'License policy and attribution check passed.\n'
 
 # ex: ts=2 sw=2 et filetype=sh

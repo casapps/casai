@@ -1,162 +1,511 @@
-// Command casai is the single entry point for casai's GUI, TUI, and CLI
-// surfaces. It auto-detects which surface to present (AI.md PART 3) unless
-// explicitly overridden by flag, config, or environment.
 package main
 
 import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
-	"strings"
+	"os/signal"
+	"os/user"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"syscall"
+	"time"
 
-	"github.com/casapps/casai/src/platform"
+	"github.com/casapps/casai/src/app"
+	"github.com/casapps/casai/src/config"
 	"github.com/casapps/casai/src/server"
-	"github.com/casapps/casai/src/support"
-	"github.com/casapps/casai/src/ui/cli"
+	"github.com/casapps/casai/src/server/instances"
+	_ "github.com/casapps/casai/src/ui/cli"
+	_ "github.com/casapps/casai/src/ui/gui"
+	_ "github.com/casapps/casai/src/ui/tui"
+	"github.com/spf13/pflag"
 )
-
-// Build info - set via `-ldflags -X main.Version=...` (AI.md PART 6 →
-// "Build Metadata"); ldflags -X only works against string vars declared
-// directly in the target package, so these live here and are copied into
-// the support package (the shared source every UI adapter reads from) in
-// init below.
-var (
-	Version      = "devel"
-	CommitID     = "N/A"
-	BuildEpoch   = "0"
-	OfficialSite = ""
-)
-
-func init() {
-	support.Version = Version
-	support.CommitID = CommitID
-	support.BuildEpoch = BuildEpoch
-	support.OfficialSite = OfficialSite
-	support.DeriveBuildDate()
-}
 
 func main() {
-	os.Exit(run(os.Args[1:]))
-}
-
-// run selects a UI surface and dispatches to it. GUI and TUI adapters are
-// not yet implemented (see TODO.AI.md); until they land, any GUI/TUI
-// selection falls back to the CLI surface, which is the required baseline.
-func run(args []string) int {
-	args, modeCommand := extractUIModeCommand(args)
-	uiFlag := extractUIFlag(args)
-	if modeCommand != "" {
-		if uiFlag != "" && uiFlag != modeCommand {
-			fmt.Fprintf(os.Stderr, "error: interface subcommand %q conflicts with --ui %q\n", modeCommand, uiFlag)
-			return 2
+	if hasSystemWebChildFlag(os.Args[1:]) {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := runSystemWebChild(ctx, os.Args[1:]); err != nil {
+			_, _ = fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(1)
 		}
-		uiFlag = modeCommand
+		return
 	}
-	if exitsWithoutStartup(args) {
-		return cli.Run(args)
-	}
-	if extractServerDirective(args) {
-		uiFlag = "server"
-	} else if uiFlag == "" {
-		configuredMode, err := server.ConfigRuntimeMode(extractConfigDir(args))
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "warning: unable to read runtime mode from configuration:", err)
-		} else {
-			uiFlag = configuredMode
+	if hasSystemRelayChildFlag(os.Args[1:]) {
+		if err := runSystemRelayChild(context.Background(), os.Args[1:]); err != nil {
+			os.Exit(1)
 		}
+		return
 	}
-
-	stdinTTY, stdoutTTY := platform.StdTTYCapabilities()
-	caps := platform.Capabilities{
-		// GUISupported becomes true once src/ui/gui is implemented.
-		GUISupported: false,
-		// TUISupported becomes true once src/ui/tui is implemented.
-		TUISupported:           false,
-		InteractiveLaunch:      stdinTTY && stdoutTTY,
-		StdinTTY:               stdinTTY,
-		StdoutTTY:              stdoutTTY,
-		TUIRequiresFormatting:  true,
-		MachineOutputRequested: false,
+	if serverVersionRequested(os.Args[1:]) {
+		_, _ = fmt.Fprint(os.Stdout, serverVersionText(filepath.Base(os.Args[0]), Version, CommitID, BuildDate))
+		return
 	}
-
-	switch platform.DetectUIMode(platform.NewOSEnv(uiFlag), caps) {
-	case platform.UIModeServer:
-		if err := server.Run(args); err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
-			return 1
+	cfg, err := config.Load(os.Args[1:])
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(78)
+	}
+	cfg.Version = Version
+	cfg.CommitID = CommitID
+	cfg.BuildEpoch = BuildEpoch
+	cfg.OfficialSite = OfficialSite
+	if err := app.Run(context.Background(), cfg); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "error:", err)
+		code := app.ExitCode(err)
+		if code == 0 {
+			code = 1
 		}
-		return 0
-	case platform.UIModeGUI, platform.UIModeTUI:
-		// Neither surface is implemented yet; CLI is the mandatory fallback.
-		return cli.Run(args)
-	default:
-		return cli.Run(args)
+		os.Exit(code)
 	}
 }
 
-func extractUIModeCommand(args []string) ([]string, string) {
-	if len(args) == 0 {
-		return args, ""
+func serverVersionRequested(args []string) bool {
+	flags := pflag.NewFlagSet("casai", pflag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.ParseErrorsAllowlist.UnknownFlags = true
+	flags.SetInterspersed(true)
+	version := flags.BoolP("version", "v", false, "Show version and exit")
+	if err := flags.Parse(args); err != nil {
+		return false
 	}
-	switch args[0] {
-	case "gui", "tui", "cli":
-		return args[1:], args[0]
-	default:
-		return args, ""
-	}
+	return *version
 }
 
-func exitsWithoutStartup(args []string) bool {
-	if len(args) > 0 && (args[0] == "completion" || args[0] == "help") {
-		return true
+func serverVersionText(binaryName, version, commitID, buildDate string) string {
+	binaryName = filepath.Base(binaryName)
+	if binaryName == "" || binaryName == "." {
+		binaryName = "casai"
 	}
+	output := fmt.Sprintf("%s %s (%s)\n", binaryName, version, commitID)
+	if buildDate != "" && buildDate != "N/A" {
+		output += fmt.Sprintf("Built: %s\n", buildDate)
+	}
+	return output
+}
+
+func hasSystemWebChildFlag(args []string) bool {
 	for _, arg := range args {
-		switch arg {
-		case "--help", "-h", "--version", "-v":
+		if arg == instances.SystemWebChildMode {
 			return true
 		}
 	}
 	return false
 }
 
-func extractServerDirective(args []string) bool {
-	if len(args) > 0 && (args[0] == "server" || args[0] == "serve") {
-		return true
+func runSystemWebChild(ctx context.Context, args []string) (runErr error) {
+	filtered := make([]string, 0, len(args)-1)
+	for _, arg := range args {
+		if arg != instances.SystemWebChildMode {
+			filtered = append(filtered, arg)
+		}
 	}
-	for index, arg := range args {
-		switch arg {
-		case "--serve", "--server=true":
+	if len(filtered) < 2 || filtered[0] != "--server" || filtered[1] != "system" {
+		return fmt.Errorf("invalid internal system web-child invocation")
+	}
+	connection, err := instances.OpenInheritedPrivateWebChildChannel()
+	if err != nil {
+		return err
+	}
+	client, err := instances.NewSystemWebChildRPCClient(connection)
+	if err != nil {
+		_ = connection.Close()
+		return err
+	}
+	defer func() {
+		if closeErr := client.Close(); closeErr != nil {
+			runErr = errors.Join(runErr, closeErr)
+		}
+	}()
+	listeners, err := instances.OpenInheritedSystemWebListeners()
+	if err != nil {
+		return err
+	}
+	return server.RunSystemWebChildContext(ctx, filtered, client, listeners)
+}
+
+func hasSystemRelayChildFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == instances.SystemRelayChildMode {
 			return true
-		case "--server":
-			if index+1 == len(args) || strings.HasPrefix(args[index+1], "-") {
-				return true
+		}
+	}
+	return false
+}
+
+type systemRelayChildRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      string          `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
+}
+
+type systemRelayChildResponse struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      string `json:"id"`
+	Result  any    `json:"result,omitempty"`
+	Error   *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
+}
+
+type systemRelayChild struct {
+	instances    *app.LocalInstances
+	relay        *app.ProcessRelay
+	attachments  map[string]*systemRelayAttachment
+	writeMu      sync.Mutex
+	attachmentMu sync.Mutex
+}
+
+type systemRelayAttachment struct {
+	connection     io.ReadWriteCloser
+	reader         *bufio.Reader
+	name, streamID string
+	sequence       uint64
+}
+
+func runSystemRelayChild(ctx context.Context, args []string) error {
+	filtered := make([]string, 0, len(args)-1)
+	for _, arg := range args {
+		if arg != instances.SystemRelayChildMode {
+			filtered = append(filtered, arg)
+		}
+	}
+	if len(filtered) != 2 || filtered[0] != "--server" || filtered[1] != "user" {
+		return fmt.Errorf("invalid internal relay invocation")
+	}
+	cfg, err := config.Load(filtered)
+	if err != nil {
+		return err
+	}
+	local := app.NewLocalInstances(cfg.CLIPaths.SocketDir, nil)
+	relay := app.NewProcessRelay(local, cfg.CLIPaths.SocketDir, cfg.Version)
+	child := &systemRelayChild{instances: local, relay: relay, attachments: make(map[string]*systemRelayAttachment)}
+	defer func() { _ = relay.Close() }()
+	reader := bufio.NewReaderSize(os.Stdin, 66<<10)
+	for {
+		line, err := readSystemRelayLine(reader, 66<<10)
+		if err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			return err
+		}
+		var call systemRelayChildRequest
+		decoder := json.NewDecoder(bytes.NewReader(line))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&call) != nil || decoder.Decode(new(any)) != io.EOF || call.JSONRPC != "2.0" || call.ID == "" || len(call.Params) == 0 || call.Params[0] != '{' {
+			if err := child.write(systemRelayChildResponse{JSONRPC: "2.0", ID: call.ID, Error: &struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			}{Code: -32600, Message: "Invalid request"}}); err != nil {
+				return err
+			}
+			continue
+		}
+		result, callErr := child.dispatch(ctx, call.Method, call.Params)
+		response := systemRelayChildResponse{JSONRPC: "2.0", ID: call.ID, Result: result}
+		if callErr != nil {
+			response.Result = nil
+			response.Error = &struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			}{Code: -32602, Message: "Invalid request"}
+		}
+		if err := child.write(response); err != nil {
+			return err
+		}
+	}
+}
+
+func (child *systemRelayChild) dispatch(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+	switch method {
+	case "socket.list":
+		var params struct{}
+		if decodeSystemParams(raw, &params) != nil {
+			return nil, io.ErrUnexpectedEOF
+		}
+		records, err := child.instances.List(ctx)
+		return map[string]any{"sockets": records}, err
+	case "instance.create":
+		var params struct{}
+		if decodeSystemParams(raw, &params) != nil {
+			return nil, io.ErrUnexpectedEOF
+		}
+		record, err := child.instances.Create(ctx, nil)
+		return map[string]any{"created": err == nil, "socket": record}, err
+	case "instance.attach":
+		var params struct {
+			Name string `json:"name"`
+			Rows int    `json:"rows"`
+			Cols int    `json:"cols"`
+		}
+		if decodeSystemParams(raw, &params) != nil {
+			return nil, io.ErrUnexpectedEOF
+		}
+		path, err := child.instancePath(params.Name)
+		if err != nil {
+			return nil, err
+		}
+		connection, err := child.instances.Dialer.DialContext(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		reader := bufio.NewReader(connection)
+		result, err := child.instanceCall(ctx, connection, reader, "instance.attach", raw)
+		if err != nil {
+			_ = connection.Close()
+			return nil, err
+		}
+		var attached struct {
+			StreamID string `json:"stream_id"`
+			Rows     int    `json:"rows"`
+			Cols     int    `json:"cols"`
+		}
+		if decodeSystemParams(result, &attached) != nil || attached.StreamID == "" {
+			_ = connection.Close()
+			return nil, io.ErrUnexpectedEOF
+		}
+		stream := &systemRelayAttachment{connection: connection, reader: reader, name: params.Name, streamID: attached.StreamID}
+		child.attachmentMu.Lock()
+		child.attachments[attached.StreamID] = stream
+		child.attachmentMu.Unlock()
+		go child.forwardOutput(stream)
+		return map[string]any{"stream_id": attached.StreamID, "rows": attached.Rows, "cols": attached.Cols}, nil
+	case "instance.input", "instance.resize", "instance.detach":
+		var params struct {
+			Name     string `json:"name"`
+			StreamID string `json:"stream_id"`
+			Data     string `json:"data"`
+			Rows     int    `json:"rows"`
+			Cols     int    `json:"cols"`
+		}
+		if decodeSystemParams(raw, &params) != nil {
+			return nil, io.ErrUnexpectedEOF
+		}
+		child.attachmentMu.Lock()
+		attachment := child.attachments[params.StreamID]
+		child.attachmentMu.Unlock()
+		if attachment == nil || attachment.name != params.Name {
+			return nil, io.ErrUnexpectedEOF
+		}
+		if method == "instance.input" {
+			data, err := base64.StdEncoding.DecodeString(params.Data)
+			if err != nil || len(data) > 48<<10 {
+				return nil, io.ErrUnexpectedEOF
 			}
 		}
+		path, err := child.instancePath(params.Name)
+		if err != nil {
+			return nil, err
+		}
+		connection, err := child.instances.Dialer.DialContext(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		result, err := child.instanceCall(ctx, connection, bufio.NewReader(connection), method, raw)
+		_ = connection.Close()
+		if method == "instance.detach" {
+			child.attachmentMu.Lock()
+			delete(child.attachments, params.StreamID)
+			child.attachmentMu.Unlock()
+			_ = attachment.connection.Close()
+		}
+		return result, err
+	case "instance.close":
+		var params struct {
+			Name string `json:"name"`
+		}
+		if decodeSystemParams(raw, &params) != nil {
+			return nil, io.ErrUnexpectedEOF
+		}
+		return map[string]any{"closed": true}, child.instances.Close(ctx, params.Name)
+	case "token.set", "token.revoke", "token.list":
+		return child.callUserBroker(ctx, method, raw)
+	default:
+		return nil, io.ErrUnexpectedEOF
 	}
-	return false
 }
 
-func extractConfigDir(args []string) string {
-	for index, arg := range args {
-		if arg == "--config" && index+1 < len(args) {
-			return args[index+1]
-		}
-		if strings.HasPrefix(arg, "--config=") {
-			return strings.TrimPrefix(arg, "--config=")
+func (child *systemRelayChild) instancePath(name string) (string, error) {
+	if name == "" || len(name) > 64 {
+		return "", io.ErrUnexpectedEOF
+	}
+	for _, character := range name {
+		valid := character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' || character >= '0' && character <= '9' || character == '.' || character == '_' || character == '-'
+		if !valid {
+			return "", io.ErrUnexpectedEOF
 		}
 	}
-	return ""
+	if runtime.GOOS == "windows" {
+		current, err := user.Current()
+		if err != nil {
+			return "", err
+		}
+		return `\\.\pipe\casai-` + current.Username + `-client-` + name, nil
+	}
+	return filepath.Join(child.instances.InstanceDir, "client", name+".sock"), nil
 }
 
-// extractUIFlag does a minimal pre-scan for --ui=<mode>/--ui <mode> so mode
-// detection can honor it before cobra parses the rest of the CLI's flags.
-func extractUIFlag(args []string) string {
-	for i, a := range args {
-		switch {
-		case a == "--ui" && i+1 < len(args):
-			return args[i+1]
-		case len(a) > 5 && a[:5] == "--ui=":
-			return a[5:]
+func (child *systemRelayChild) instanceCall(ctx context.Context, connection io.ReadWriteCloser, reader *bufio.Reader, method string, params json.RawMessage) (json.RawMessage, error) {
+	var id uint64
+	for id == 0 {
+		id = uint64(time.Now().UnixNano())
+	}
+	request, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": fmt.Sprint(id), "method": method, "params": params})
+	if err != nil || len(request)+1 > 66<<10 {
+		return nil, io.ErrShortBuffer
+	}
+	if deadline, ok := connection.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		if d, has := ctx.Deadline(); has {
+			_ = deadline.SetWriteDeadline(d)
 		}
 	}
-	return ""
+	if _, err := connection.Write(append(request, '\n')); err != nil {
+		return nil, err
+	}
+	if deadline, ok := connection.(interface{ SetReadDeadline(time.Time) error }); ok {
+		if d, has := ctx.Deadline(); has {
+			_ = deadline.SetReadDeadline(d)
+		}
+	}
+	line, err := readSystemRelayLine(reader, 66<<10)
+	if err != nil {
+		return nil, err
+	}
+	var response struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      string          `json:"id"`
+		Result  json.RawMessage `json:"result"`
+		Error   json.RawMessage `json:"error"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&response) != nil || response.JSONRPC != "2.0" || response.ID != fmt.Sprint(id) || len(response.Error) != 0 || len(response.Result) == 0 || !json.Valid(response.Result) {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return response.Result, nil
+}
+
+func (child *systemRelayChild) callUserBroker(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
+	paths := child.instances.BrokerPaths
+	if len(paths) == 0 {
+		paths = []string{child.instances.BrokerPath}
+	}
+	var lastErr error
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		connection, err := child.instances.Dialer.DialContext(ctx, path)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		result, callErr := child.instanceCall(ctx, connection, bufio.NewReader(connection), method, params)
+		_ = connection.Close()
+		if callErr == nil {
+			return result, nil
+		}
+		lastErr = callErr
+	}
+	if lastErr == nil {
+		lastErr = io.ErrClosedPipe
+	}
+	return nil, lastErr
+}
+
+func (child *systemRelayChild) forwardOutput(attachment *systemRelayAttachment) {
+	for {
+		line, err := readSystemRelayLine(attachment.reader, 66<<10)
+		if err != nil {
+			_ = attachment.connection.Close()
+			return
+		}
+		var notification struct {
+			JSONRPC string `json:"jsonrpc"`
+			Method  string `json:"method"`
+			Params  struct {
+				Name     string `json:"name"`
+				StreamID string `json:"stream_id"`
+				Sequence uint64 `json:"sequence"`
+				Data     string `json:"data"`
+				EOF      bool   `json:"eof"`
+				ExitCode *int   `json:"exit_code"`
+			} `json:"params"`
+		}
+		decoder := json.NewDecoder(bytes.NewReader(line))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&notification) != nil || decoder.Decode(new(any)) != io.EOF || notification.JSONRPC != "2.0" || notification.Method != "instance.output" || notification.Params.Name != attachment.name || notification.Params.StreamID != attachment.streamID || notification.Params.Sequence != attachment.sequence+1 {
+			_ = attachment.connection.Close()
+			return
+		}
+		data, decodeErr := base64.StdEncoding.DecodeString(notification.Params.Data)
+		if decodeErr != nil || len(data) > 48<<10 {
+			_ = attachment.connection.Close()
+			return
+		}
+		attachment.sequence = notification.Params.Sequence
+		message := map[string]any{"jsonrpc": "2.0", "method": "instance.output", "params": notification.Params}
+		if err := child.write(message); err != nil {
+			_ = attachment.connection.Close()
+			return
+		}
+		if notification.Params.EOF {
+			child.attachmentMu.Lock()
+			delete(child.attachments, attachment.streamID)
+			child.attachmentMu.Unlock()
+			_ = attachment.connection.Close()
+			return
+		}
+	}
+}
+
+func (child *systemRelayChild) write(value any) error {
+	encoded, err := json.Marshal(value)
+	if err != nil || len(encoded)+1 > 66<<10 {
+		return io.ErrShortWrite
+	}
+	child.writeMu.Lock()
+	defer child.writeMu.Unlock()
+	_, err = os.Stdout.Write(append(encoded, '\n'))
+	return err
+}
+
+func decodeSystemParams(raw json.RawMessage, destination any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(destination); err != nil {
+		return err
+	}
+	var trailing any
+	if decoder.Decode(&trailing) != io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+
+func readSystemRelayLine(reader *bufio.Reader, limit int) ([]byte, error) {
+	line := make([]byte, 0, min(limit, 4096))
+	for {
+		fragment, err := reader.ReadSlice('\n')
+		if len(line)+len(fragment) > limit {
+			return nil, io.ErrShortBuffer
+		}
+		line = append(line, fragment...)
+		if err == nil {
+			return line[:len(line)-1], nil
+		}
+		if err != bufio.ErrBufferFull {
+			return nil, err
+		}
+	}
 }

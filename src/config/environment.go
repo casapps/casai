@@ -14,6 +14,7 @@ func EnvironmentOverrides(getenv func(string) string, projectName string, warn f
 	addStringOverride(overrides, "log.dir", getenv("LOG_DIR"))
 	addStringOverride(overrides, "cache.dir", getenv("CACHE_DIR"))
 	addStringOverride(overrides, "backup.dir", getenv("BACKUP_DIR"))
+	addStringOverride(overrides, "provider.api_key", getenv("CASAI_PROVIDER_API_KEY"))
 
 	if mode := strings.ToLower(strings.TrimSpace(getenv("MODE"))); mode != "" {
 		switch mode {
@@ -22,8 +23,6 @@ func EnvironmentOverrides(getenv func(string) string, projectName string, warn f
 		case "dev", "devel":
 			mode = "development"
 		case "production", "development", "debug":
-		case "server":
-			mode = ""
 		default:
 			warnConfig(warn, "ignoring invalid MODE environment value")
 			mode = ""

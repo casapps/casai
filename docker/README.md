@@ -1,8 +1,9 @@
 # Docker
 
-casai ships as one static binary with native and server modes. Docker is used
-to build, test, and run the server. The compose service binds to loopback on
-host port `64580` by default and forwards it to container port `80`; set
+casai provides one application binary with native CLI/TUI and server modes.
+The production image runs the server mode. Docker is used to
+build, test, and run the server. The compose service binds to loopback on host
+port `64580` by default and forwards it to container port `80`; set
 `CASAI_BIND_ADDRESS` and `CASAI_PORT` to change the published host endpoint.
 Configuration and data use named Docker volumes.
 

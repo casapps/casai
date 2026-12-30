@@ -3,8 +3,8 @@ package config
 import "testing"
 
 func TestParseBoolVocabulary(t *testing.T) {
-	truthy := []string{"1", "yes", "true", "enable", "enabled", "on", "yep", "yup", "yeah", "affirmative", "aye", "si", "oui", "da", "hai", "totally", "sure", "ok", "accept", "allow", "grant", "y", "t", "YES"}
-	falsy := []string{"0", "no", "false", "disable", "disabled", "off", "nope", "nah", "nay", "negative", "nein", "non", "niet", "iie", "lie", "noway", "never", "deny", "reject", "block", "revoke", "n", "f"}
+	truthy := []string{"1", "yes", "true", "enable", "enabled", "on", "yep", "yup", "yeah", "affirmative", "aye", "si", "oui", "da", "hai", "totally", "sure", "ok", "accept", "allow", "grant", "y", "t", "always", "okay", "ja", "agree", "approve", "permit", "include", "active", "confirm", "YES"}
+	falsy := []string{"0", "no", "false", "disable", "disabled", "off", "nope", "nah", "nay", "negative", "nein", "non", "niet", "iie", "lie", "noway", "never", "deny", "reject", "block", "revoke", "n", "f", "none", "nix", "nee", "disagree", "decline", "forbid", "exclude", "inactive", "cancel"}
 	for _, value := range truthy {
 		got, err := ParseBool(value)
 		if err != nil || !got {

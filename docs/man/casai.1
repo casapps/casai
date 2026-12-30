@@ -1,65 +1,86 @@
-.TH CASAI 1 "2026-12-24" "casai" "User Commands"
+.TH CASAI 1 "2026-12-29" "casai" "User Commands"
 .SH NAME
-casai \- model-agnostic AI coding assistant
+casai \- AI coding assistant and server
 .SH SYNOPSIS
 .B casai
-[\fB--ui\fR \fImode\fR] [\fB--debug\fR] [\fB--color\fR \fIvalue\fR] [\fB--help\fR] [\fB--version\fR]
+[B--debugR] [B--helpR] [B--licensesR | B--creditsR] [B--versionR]
+[B--serverR {user|system}]
+[B--configR IDIRR] [B--dataR IDIRR]
+[B--cacheR IDIRR] [B--logR IDIRR]
+[B--backupR IDIRR] [B--addressR ISCOPER]
+[B--portR IPORTR]
 .PP
-.B casai {gui|tui|cli}
-[flags]
+.B casai --service
+{start|stop|restart|reload|status|--install|--disable|--uninstall}
 .PP
-.B casai server
-[\fB--config\fR \fIDIR\fR] [\fB--address\fR \fIIP\fR] [\fB--port\fR \fIPORT\fR]
+.B casai config set
+.I key yaml-value
+[--server user|system] [--config DIR]
+.PP
+.B casai --maintenance
+{backup|restore|config show|scheduler|pgp} [IactionR] [IargumentsR]
 .SH DESCRIPTION
-casai is a general-purpose AI coding assistant for Claude Code-compatible workflows and local or remote model providers. The current binary also starts an initial foreground server. Its product APIs and web UI are still being implemented.
-.SH OPTIONS
-.TP
-.BI --ui " mode"
-Request the gui, tui, or cli interface. GUI and TUI requests use the CLI fallback until those surfaces are available.
-.TP
-.BI -h , --help
-Show help and exit.
-.TP
-.BI -v , --version
-Show version and exit.
-.TP
-.B --debug
-Enable debug output. The DEBUG environment variable sets the default when this flag is omitted.
-.TP
-.BI --color " value"
-Choose ANSI color output. Values are auto, on, or off; the documented truthy and falsy boolean values are also accepted. Color requires terminal output, and a non-empty NO_COLOR always disables it. When the flag is omitted, CASAI_OUTPUT_COLOR sets its default.
+casai provides native CLI and TUI surfaces, plus the server web frontend and
+JSON API. When built with the optional GUI tag, it also provides a native GUI
+and retains the full server.
+.PP
+Use Bcasai --licensesR (or B--creditsR) to print the embedded
+source license, binary license, and third-party attributions with version,
+commit, and build date, without loading preferences.
 .SH SERVER
-Run \fBcasai server\fR or \fBcasai serve\fR to start the foreground server. Use \fB--config DIR\fR, \fB--address IP\fR, and \fB--port PORT\fR to override its configuration directory and listener. The port accepts one number or a comma-separated HTTP,HTTPS pair. Port 443 uses HTTPS, and \fBssl.enabled: true\fR enables HTTPS on a single port. TLS is available when a matching certificate is found.
+The default user mode serves one operating-system user's instances. Use
+.B --server system
+to start the machine-wide service; this requires root or Administrator and
+starts a root broker with a restricted web server child. System mode serves
+only enrolled system users.
 .PP
-Binding below port 1024 requires elevated privileges. If the process cannot bind, the error recommends using a port at or above 1024 or the required service privileges.
+Use B--config DIRR, B--address SCOPER, and B--port PORTR to override
+the configuration directory and listener. The default listen scope is
+BprivateR; it accepts comma-separated private, IP, and CIDR entries. The
+port accepts one number or an HTTP,HTTPS pair. Port 443 uses HTTPS, and
+Bssl.enabled: trueR enables HTTPS on a single port. TLS is available when
+a matching certificate is found. Binding below port 1024 requires elevation.
 .PP
-The top-level \fBmode\fR setting in \fBserver.yml\fR or a \fBserver.d/\fR drop-in selects server, gui, tui, or cli mode. \fBMODE=server\fR selects server mode when no config-file mode is set. \fBserver.mode\fR separately selects production, development, or debug posture.
+The health routes are B/server/healthzR and
+B/api/v1/server/healthzR. The root B/healthzR alias is disabled by
+default; set Bhealthz.root.enabled: trueR in Bserver.ymlR or a drop-in
+to enable it. The generated OpenAPI document is available at
+B/api/v1/server/swaggerR.
+.SH SERVICE
+Run Bcasai --service --helpR for available service operations and exit
+codes. System service operations require root or Administrator privileges.
+User service operations use the current account's service manager.
+.SH MAINTENANCE
+Backup and restore operations use Bcasai --maintenance backupR and
+Bcasai --maintenance restoreR.
+Bcasai --maintenance config showR prints the merged server settings and
+their source, with secret values masked. Use B--server systemR as root or
+Administrator to inspect system configuration. Offline PGP commands include
+Bcasai --maintenance pgp generateR, BrotateR, BpublishR,
+Bexport public [path]R, Bexport private pathR, Bimport fileR, and
+BdeleteR. Private-key export, import, and deletion require fresh
+authorization, typed confirmation, and a reason.
+.PP
+Scheduler maintenance supports \fBlist\fR, \fBshow ID\fR, \fBhistory ID\fR,
+\fBrun ID\fR, \fBenable ID\fR, and \fBdisable ID\fR. These commands require
+root or the server operator token. Manual runs use the task handler, shared
+database lock, and run history. Enable and disable write the configuration
+file that supplies the task setting.
 .SH ENVIRONMENT
 .TP
 .B PORT
-Set the server listener to one port or an HTTP,HTTPS port pair.
+Set the server listener to one port or an HTTP,HTTPS pair.
 .TP
 .B LISTEN
-Set the server listener IP address.
+Set the server listen scope (default BprivateR).
 .TP
 .B MODE
-Select server mode when set to server and no top-level mode is configured in server.yml or server.d.
+Set the application posture to production, development, or debug.
 .TP
 .B CONFIG_DIR
-Select the server configuration directory unless --config is supplied.
+Select the server configuration directory unless B--configR is supplied.
 .TP
 .B DEBUG
-Enable debug output when the --debug flag is omitted. Values use the application's boolean vocabulary.
-.TP
-.B NO_COLOR
-When non-empty, disable ANSI color output even when --color requests it.
-.TP
-.B CASAI_OUTPUT_COLOR
-Set the default color choice when --color is omitted.
-.TP
-.B TERM
-The value dumb disables automatic color selection.
-.SH SHELL COMPLETIONS
-Run \fBcasai completion bash\fR, \fBcasai completion zsh\fR, \fBcasai completion fish\fR, or \fBcasai completion powershell\fR to generate a completion script.
+Enable debug output when the B--debugR flag is omitted.
 .SH LICENSE
 MIT. See the LICENSE.md file distributed with the source.

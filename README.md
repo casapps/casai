@@ -9,8 +9,9 @@
 
 casai is a general-purpose AI coding assistant for developers who want
 Claude Code-compatible workflows and the freedom to use local models,
-self-hosted services, or other model providers. One Go binary provides native
-CLI, TUI, and optional GUI surfaces alongside the web frontend and JSON API.
+self-hosted services, or other model providers. One Go application provides
+CLI, TUI, and server modes. An optional GUI build adds a native desktop
+surface while retaining the full server.
 
 ## Features
 
@@ -24,10 +25,11 @@ CLI, TUI, and optional GUI surfaces alongside the web frontend and JSON API.
 
 ## Installation
 
-Download a platform binary from [Releases](https://github.com/casapps/casai/releases)
-or build from source using the Docker toolchain described below. The release
-includes static CLI/server binaries for Linux, macOS, Windows, and FreeBSD;
-the optional GUI artifact is available for Linux, macOS, and Windows.
+Download the `casai` application for your platform from
+[Releases](https://github.com/casapps/casai/releases), or build from source
+using the Docker toolchain described below. Static artifacts with CLI/TUI and
+server modes are provided for Linux, macOS, Windows, and FreeBSD. The optional
+`casai-gui` artifact is available for Linux, macOS, and Windows.
 
 The repository also includes Docker image definitions and compose files under
 `docker/`.
@@ -40,8 +42,13 @@ casai ask <prompt>
 casai --server {user|system} [server flags]
 ```
 
-Help and version are flags: `casai --help` and `casai --version`. Use
-`casai --shell completions bash` or `casai --shell init bash` to configure
+Help, version, and the complete embedded open source license inventory are
+available through `casai --help`, `casai --version`, `casai --licenses`, and
+the `--credits` alias. License views include version, commit, and build date.
+The TUI opens licenses with `l`; the GUI's About → Open Source Licenses view
+and the server's `/server/about` page provide the same text.
+Use `casai --shell completions bash` or
+`casai --shell init bash` to configure
 shell integration. The legacy `casai completion SHELL` command remains
 available.
 
@@ -52,10 +59,11 @@ public endpoint; set it to use a local or hosted endpoint. `provider.timeout`
 defaults to `2m` and must be greater than zero and no more than `10m`. The key
 is never written to `cli.yml` or a project being worked on.
 
-When no command is supplied, casai selects GUI when a supported display is
-available, otherwise TUI when a suitable terminal is available, and server
-mode when neither interactive surface is available. `display.mode` in
-`cli.yml` can select `auto`, `gui`, or `tui`.
+With no command, `casai` selects the GUI in the optional GUI build, otherwise
+the TUI when a suitable terminal is available. In a headless environment it
+starts server mode; use `--server user` or `--server system` to select the
+server scope explicitly. Commands such as `ask` run through the CLI.
+`display.mode` in `cli.yml` can select `auto`, `gui`, or `tui`.
 
 ### GUI
 
@@ -74,15 +82,17 @@ alias controlled by `healthz.root.enabled`.
 Security-report keys use the offline maintenance commands. For example,
 `casai --maintenance pgp generate` creates the project keypair, and
 `casai --maintenance pgp rotate` rotates it while re-encrypting stored PGP
-reports. See the [CLI reference](docs/cli.md) for import, export, publish, and
-delete commands.
+reports. `casai --maintenance config show` prints effective server settings
+and their winning sources while masking credentials. See the
+[CLI reference](docs/cli.md) for import, export, publish, and delete commands.
 
 ## Configuration
 
 Native preferences live in the user's `cli.yml`. Server settings use
 `server.yml`, ordered `server.d/` drop-ins, and `secrets.yml`. See the
 [configuration guide](docs/configuration.md) for precedence, permissions,
-provider settings, and environment variables.
+provider settings, and environment variables. Use `casai config set
+server.port 8443` to update the file currently supplying a setting.
 
 ## Development
 

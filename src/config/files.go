@@ -30,23 +30,67 @@ func LoadFiles(configDir string, defaults map[string]any, explicitEmpty map[stri
 
 // LoadFilesWithSources merges the file layers and reports each effective key's source.
 func LoadFilesWithSources(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, warn func(string)) (map[string]any, map[string]ConfigSource, error) {
-	serverFile, err := migrateLegacyServerFile(configDir, warn)
+	return loadFilesWithSources(configDir, defaults, explicitEmpty, warn, false)
+}
+
+// LoadFilesWithSourcesStrict rejects unparseable or structurally invalid files.
+func LoadFilesWithSourcesStrict(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, warn func(string)) (map[string]any, map[string]ConfigSource, error) {
+	return loadFilesWithSources(configDir, defaults, explicitEmpty, warn, true)
+}
+
+func loadFilesWithSources(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, warn func(string), rejectInvalidFile bool) (map[string]any, map[string]ConfigSource, error) {
+	return loadFilesWithSourcesMode(configDir, defaults, explicitEmpty, warn, rejectInvalidFile, true, true)
+}
+
+func loadFilesWithSourcesMode(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, warn func(string), rejectInvalidFile, migrate, enforcePermissions bool) (map[string]any, map[string]ConfigSource, error) {
+	serverFile := filepath.Join(configDir, "server.yml")
+	var err error
+	if migrate {
+		serverFile, err = migrateLegacyServerFile(configDir, warn)
+	} else if _, statErr := os.Lstat(serverFile); os.IsNotExist(statErr) {
+		legacy := filepath.Join(configDir, "server.yaml")
+		if _, legacyErr := os.Lstat(legacy); legacyErr == nil {
+			serverFile = legacy
+		} else if legacyErr != nil && !os.IsNotExist(legacyErr) {
+			return nil, nil, fmt.Errorf("checking legacy configuration file %q: %w", legacy, legacyErr)
+		}
+	} else if statErr != nil {
+		return nil, nil, fmt.Errorf("checking configuration file %q: %w", serverFile, statErr)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
 	merged := cloneMap(defaults)
 	sources := make(map[string]ConfigSource)
 	markConfigSources(defaults, "", sources, ConfigSource{Kind: "default"})
-	if err := mergeConfigFile(&merged, defaults, serverFile, false, explicitEmpty, sources, warn); err != nil {
+	if err := mergeConfigFile(&merged, defaults, serverFile, false, explicitEmpty, sources, warn, rejectInvalidFile, enforcePermissions); err != nil {
 		return nil, nil, err
 	}
 
-	dropInDir, err := resolveDropInDirectory(configDir, warn)
+	dropInDir := filepath.Join(configDir, "server.d")
+	if migrate {
+		dropInDir, err = resolveDropInDirectory(configDir, warn)
+	} else {
+		currentInfo, currentErr := os.Lstat(dropInDir)
+		if currentErr != nil && !os.IsNotExist(currentErr) {
+			return nil, nil, fmt.Errorf("checking configuration drop-in directory %q: %w", dropInDir, currentErr)
+		}
+		if currentErr != nil || currentInfo == nil {
+			legacy := filepath.Join(configDir, "yaml.d")
+			if _, legacyErr := os.Lstat(legacy); legacyErr == nil {
+				dropInDir = legacy
+			} else if legacyErr != nil && !os.IsNotExist(legacyErr) {
+				return nil, nil, fmt.Errorf("checking legacy configuration directory %q: %w", legacy, legacyErr)
+			}
+		}
+	}
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := enforcePrivatePath(dropInDir, 0o700, true, warn); err != nil {
-		return nil, nil, err
+	if enforcePermissions {
+		if err := enforcePrivatePath(dropInDir, 0o700, true, warn); err != nil {
+			return nil, nil, err
+		}
 	}
 	entries, err := os.ReadDir(dropInDir)
 	if err != nil && !os.IsNotExist(err) {
@@ -64,12 +108,12 @@ func LoadFilesWithSources(configDir string, defaults map[string]any, explicitEmp
 			continue
 		}
 		filePath := filepath.Join(dropInDir, name)
-		if err := mergeConfigFile(&merged, defaults, filePath, false, explicitEmpty, sources, warn); err != nil {
+		if err := mergeConfigFile(&merged, defaults, filePath, false, explicitEmpty, sources, warn, rejectInvalidFile, enforcePermissions); err != nil {
 			return nil, nil, err
 		}
 	}
 
-	if err := mergeConfigFile(&merged, defaults, filepath.Join(configDir, "secrets.yml"), true, explicitEmpty, sources, warn); err != nil {
+	if err := mergeConfigFile(&merged, defaults, filepath.Join(configDir, "secrets.yml"), true, explicitEmpty, sources, warn, rejectInvalidFile, enforcePermissions); err != nil {
 		return nil, nil, err
 	}
 	return merged, sources, nil
@@ -181,7 +225,33 @@ func LoadEffective(configDir string, defaults map[string]any, explicitEmpty map[
 
 // LoadEffectiveWithSources merges every configuration layer and reports winning sources.
 func LoadEffectiveWithSources(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, environmentOverrides map[string]any, flagOverrides map[string]any, warn func(string)) (map[string]any, map[string]ConfigSource, error) {
-	merged, sources, err := LoadFilesWithSources(configDir, defaults, explicitEmpty, warn)
+	return loadEffectiveWithSources(configDir, defaults, explicitEmpty, environmentOverrides, flagOverrides, warn, false)
+}
+
+// LoadEffectiveWithSourcesReadOnly merges settings without migrating legacy paths.
+func LoadEffectiveWithSourcesReadOnly(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, environmentOverrides map[string]any, flagOverrides map[string]any, warn func(string)) (map[string]any, map[string]ConfigSource, error) {
+	return loadEffectiveWithSourcesMode(configDir, defaults, explicitEmpty, environmentOverrides, flagOverrides, warn, false, false)
+}
+
+// LoadEffectiveWithSourcesStrict rejects bad file layers and applies overlays
+// only after all file layers have loaded successfully.
+func LoadEffectiveWithSourcesStrict(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, environmentOverrides map[string]any, flagOverrides map[string]any, warn func(string)) (map[string]any, map[string]ConfigSource, error) {
+	return loadEffectiveWithSources(configDir, defaults, explicitEmpty, environmentOverrides, flagOverrides, warn, true)
+}
+
+func loadEffectiveWithSources(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, environmentOverrides map[string]any, flagOverrides map[string]any, warn func(string), rejectInvalidFile bool) (map[string]any, map[string]ConfigSource, error) {
+	return loadEffectiveWithSourcesMode(configDir, defaults, explicitEmpty, environmentOverrides, flagOverrides, warn, rejectInvalidFile, true)
+}
+
+func loadEffectiveWithSourcesMode(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, environmentOverrides map[string]any, flagOverrides map[string]any, warn func(string), rejectInvalidFile, migrate bool) (map[string]any, map[string]ConfigSource, error) {
+	var merged map[string]any
+	var sources map[string]ConfigSource
+	var err error
+	if rejectInvalidFile {
+		merged, sources, err = loadFilesWithSourcesMode(configDir, defaults, explicitEmpty, warn, true, migrate, migrate)
+	} else {
+		merged, sources, err = loadFilesWithSourcesMode(configDir, defaults, explicitEmpty, warn, false, migrate, migrate)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -190,9 +260,11 @@ func LoadEffectiveWithSources(configDir string, defaults map[string]any, explici
 	return merged, sources, nil
 }
 
-func mergeConfigFile(target *map[string]any, schema map[string]any, filePath string, secretsOnly bool, explicitEmpty map[string]struct{}, sources map[string]ConfigSource, warn func(string)) error {
-	if err := enforcePrivatePath(filePath, 0o600, false, warn); err != nil {
-		return err
+func mergeConfigFile(target *map[string]any, schema map[string]any, filePath string, secretsOnly bool, explicitEmpty map[string]struct{}, sources map[string]ConfigSource, warn func(string), rejectInvalidFile, enforcePermissions bool) error {
+	if enforcePermissions {
+		if err := enforcePrivatePath(filePath, 0o600, false, warn); err != nil {
+			return err
+		}
 	}
 	contents, err := os.ReadFile(filePath)
 	if os.IsNotExist(err) {
@@ -203,10 +275,16 @@ func mergeConfigFile(target *map[string]any, schema map[string]any, filePath str
 	}
 	var document yaml.Node
 	if err := yaml.Unmarshal(contents, &document); err != nil {
+		if rejectInvalidFile {
+			return fmt.Errorf("configuration file %q cannot be parsed: %w", filePath, err)
+		}
 		warnConfig(warn, fmt.Sprintf("ignoring invalid configuration file %q: %v", filePath, err))
 		return nil
 	}
 	if len(document.Content) != 1 || document.Content[0].Kind != yaml.MappingNode {
+		if rejectInvalidFile {
+			return fmt.Errorf("configuration file %q must contain one YAML mapping", filePath)
+		}
 		warnConfig(warn, fmt.Sprintf("ignoring invalid configuration file %q", filePath))
 		return nil
 	}
@@ -216,11 +294,19 @@ func mergeConfigFile(target *map[string]any, schema map[string]any, filePath str
 	mappingSeen := make(map[string]struct{})
 	layer, err := decodeConfigMapping(document.Content[0], "", lines, duplicates, scalarSeen, mappingSeen)
 	if err != nil {
+		if rejectInvalidFile {
+			return fmt.Errorf("configuration file %q cannot be decoded: %w", filePath, err)
+		}
 		warnConfig(warn, fmt.Sprintf("ignoring invalid configuration file %q: %v", filePath, err))
 		return nil
 	}
 	if secretsOnly {
 		layer = filterSecrets(layer, "", lines, filePath, warn)
+	}
+	if rejectInvalidFile {
+		if key, ok := firstStructuralMismatch(schema, layer, "", explicitEmpty); ok {
+			return fmt.Errorf("configuration file %q has the wrong container type for %q", filePath, key)
+		}
 	}
 	layer = expandEnvironmentReferences(layer, os.LookupEnv).(map[string]any)
 	validated := validateConfigLayer(schema, layer, "", lines, duplicates, filePath, explicitEmpty, warn)
@@ -230,6 +316,36 @@ func mergeConfigFile(target *map[string]any, schema map[string]any, filePath str
 	}
 	mergeMapWithSource(*target, validated, "", explicitEmpty, sources, ConfigSource{Kind: kind, Name: filePath})
 	return nil
+}
+
+func firstStructuralMismatch(schema, incoming map[string]any, prefix string, explicitEmpty map[string]struct{}) (string, bool) {
+	for key, value := range incoming {
+		fullKey := key
+		if prefix != "" {
+			fullKey = prefix + "." + key
+		}
+		if value == nil || isEmptyConfigValue(value) && !isExplicitEmpty(fullKey, explicitEmpty) {
+			continue
+		}
+		definition, known := schema[key]
+		if !known {
+			continue
+		}
+		actualMap, actualIsMap := value.(map[string]any)
+		definitionMap, definitionIsMap := definition.(map[string]any)
+		if actualIsMap && !definitionIsMap {
+			return fullKey, true
+		}
+		if !actualIsMap && definitionIsMap && value != nil {
+			return fullKey, true
+		}
+		if actualIsMap && definitionIsMap && len(definitionMap) > 0 {
+			if mismatch, ok := firstStructuralMismatch(definitionMap, actualMap, fullKey, explicitEmpty); ok {
+				return mismatch, true
+			}
+		}
+	}
+	return "", false
 }
 
 func enforcePrivatePath(filePath string, mode os.FileMode, directory bool, warn func(string)) error {
@@ -931,23 +1047,23 @@ type numericRange struct {
 }
 
 var configEnums = map[string]map[string]struct{}{
-	"mode":                      enumSet("server", "gui", "tui", "cli"),
+	"provider.type":             enumSet("openai-compatible", "anthropic-compatible"),
 	"server.mode":               enumSet("production", "development", "debug"),
 	"cache.type":                enumSet("none", "memory", "valkey", "redis"),
 	"db.driver":                 enumSet("sqlite", "libsql"),
 	"log.level":                 enumSet("debug", "info", "warn", "error"),
-	"log.access.type":           enumSet("apache", "nginx", "json", "custom"),
+	"log.access.type":           enumSet("apache", "apache_common", "nginx", "json", "custom"),
 	"log.server.type":           enumSet("text", "json"),
 	"log.error.type":            enumSet("text", "json"),
 	"log.audit.type":            enumSet("json"),
 	"log.debug.type":            enumSet("text", "json"),
 	"log.security.type":         enumSet("fail2ban", "syslog", "cef", "json", "text"),
 	"log.syslog.transport":      enumSet("udp", "tcp", "tls"),
+	"log.syslog.facility":       enumSet("kern", "user", "mail", "daemon", "auth", "syslog", "lpr", "news", "uucp", "cron", "authpriv", "ftp", "local0", "local1", "local2", "local3", "local4", "local5", "local6", "local7"),
 	"ssl.min_version":           enumSet("TLS1.2", "TLS1.3"),
 	"ssl.letsencrypt.challenge": enumSet("http-01", "tls-alpn-01", "dns-01"),
 	"web.csp.mode":              enumSet("enforce", "report-only"),
 	"geoip.unknown_behavior":    enumSet("allow", "block"),
-	"geoip.tor_behavior":        enumSet("allow", "block"),
 	"tracking.type":             enumSet("google", "matomo", "piwik", "owa", "fathom", "plausible", "umami", "simple", "cloudflare", "none"),
 	"third_party.maps.provider": enumSet("openstreetmap", "custom"),
 	"seo.twitter.card":          enumSet("summary", "summary_large_image"),
@@ -977,6 +1093,7 @@ var configDurationRanges = map[string]struct {
 	maximum time.Duration
 }{
 	"url_detection.sample_window": {minimum: time.Minute, maximum: 24 * time.Hour},
+	"provider.timeout":            {minimum: time.Millisecond, maximum: 10 * time.Minute},
 }
 
 func enumSet(values ...string) map[string]struct{} {
@@ -1154,6 +1271,12 @@ func isSecretConfigKey(key string, value any) bool {
 		last = key[separator+1:]
 	}
 	return last == "token" || last == "password" || last == "api_key" || last == "secret" || strings.HasSuffix(last, "_secret_key") || strings.HasSuffix(last, "_password") || strings.HasSuffix(last, "_token") || strings.HasSuffix(last, "_secret")
+}
+
+// IsSecretConfigValue reports whether a configuration value must be masked in
+// operator-facing output.
+func IsSecretConfigValue(key string, value any) bool {
+	return isSecretConfigKey(key, value)
 }
 
 func hasCredentialQueryName(value string) bool {
