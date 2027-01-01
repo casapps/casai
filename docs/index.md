@@ -35,13 +35,14 @@ guide](installation.md) for release binaries and containers.
 
 The server's public help page at `/server/help` covers native sessions,
 provider configuration, remote access, authentication, and common provider and
-server failures. It links to the MCP connection guide at `/server/help/mcp`. The live server
-health page is available at `/server/healthz`.
+server failures. It links to the MCP connection guide at `/server/help/mcp`.
+The live server health page is available at `/server/healthz`.
 
-After signing in as an OS user, `/server/agent` opens a browser coding session
-for that user's live TUI instance. The operator configures the provider in
-server settings. Workspace changes are shown for review and require explicit
-approval before they are applied.
+After signing in as an OS user, `/server/instances` lists and manages that
+user's running instances. `/server/agent` opens a browser coding session for
+that user's live TUI instance. The operator configures the provider in server
+settings. Workspace changes are shown for review and require explicit approval
+before they are applied.
 
 ## Start here
 
