@@ -112,7 +112,8 @@ token.
 Browser pages are available at the matching `/server/...` paths, including
 `/server/about`, `/server/help`, `/server/help/mcp`, `/server/privacy`,
 `/server/terms`, `/server/dpo`, `/server/security`,
-`/server/security/policy`, and `/server/security/thanks`. The homepage is `/`; the
+`/server/security/policy`, `/server/security/thanks`, and the authenticated
+`/server/instances` page. The homepage is `/`; the
 health page is `/server/healthz`. The emailed security-report status page
 (`/server/security/report/{tracking_id}`) is token-gated and has no API mirror.
 Text browsers such as Lynx and w3m receive the same server-rendered pages with
