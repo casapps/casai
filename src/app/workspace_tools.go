@@ -7,6 +7,8 @@ import (
 	"io"
 	"sort"
 	"unicode/utf8"
+
+	modelprovider "github.com/casapps/casai/src/common/provider"
 )
 
 const (
@@ -14,22 +16,9 @@ const (
 	maxToolCallsPerResponse = 4
 )
 
-type ToolDefinition struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	Parameters  map[string]any `json:"parameters"`
-}
-
-type ToolCall struct {
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	Arguments json.RawMessage `json:"arguments"`
-}
-
-type AgentResponse struct {
-	Content   string
-	ToolCalls []ToolCall
-}
+type ToolDefinition = modelprovider.ToolDefinition
+type ToolCall = modelprovider.ToolCall
+type AgentResponse = modelprovider.AgentResponse
 
 func workspaceToolDefinitions() []ToolDefinition {
 	return []ToolDefinition{

@@ -135,7 +135,7 @@ func TestExitErrorAndUnavailableBroker(t *testing.T) {
 	if ExitCode(errors.New("failure")) != 1 {
 		t.Fatal("generic failure did not use exit status 1")
 	}
-	if _, err := startLocalInstanceBroker(context.Background(), config.CLIPaths{}, nil); err == nil {
+	if _, err := startLocalInstanceBroker(context.Background(), config.CLIPaths{}, nil, nil); err == nil {
 		t.Fatal("nil instance manager was accepted")
 	}
 }

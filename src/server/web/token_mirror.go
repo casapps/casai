@@ -48,7 +48,7 @@ func (mirror *TokenMirror) SyncOnce(ctx context.Context) (bool, error) {
 	if event == nil {
 		return false, nil
 	}
-	if event.Sequence != cursor+1 || event.Username == "" || event.Generation == 0 || event.CreatedAt <= 0 || event.LastSeenAt != nil && *event.LastSeenAt < 0 || event.Scope != "web" && event.Scope != "agent" || event.Scope == "web" && event.Name != "" || event.Scope == "agent" && event.Name == "" {
+	if event.Sequence != cursor+1 || event.Username == "" || event.UID == "" || event.Generation == 0 || event.CreatedAt <= 0 || event.LastSeenAt != nil && *event.LastSeenAt < 0 || event.Scope != "web" && event.Scope != "agent" || event.Scope == "web" && event.Name != "" || event.Scope == "agent" && event.Name == "" {
 		return false, errors.New("broker returned an invalid token mirror event")
 	}
 	if err := mirror.Store.ApplyTokenMirrorEvent(ctx, *event); err != nil {

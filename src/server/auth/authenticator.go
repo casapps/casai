@@ -210,7 +210,7 @@ func RequirePrimaryOwner(actor Actor) error {
 	return ErrInsufficientScope
 }
 
-// RequireOperator gates endpoints that require server.token itself.
+// RequireOperator gates endpoints that require the global operator token.
 func RequireOperator(actor Actor) error {
 	if actor.Kind == KindOperator && actor.Scope == ScopeGlobal && actor.Subject == "operator" {
 		return nil

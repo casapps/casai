@@ -2,9 +2,7 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"os"
 	"os/user"
 	"path/filepath"
 	"testing"
@@ -123,14 +121,11 @@ func TestMaintenancePGPGuardWritesAuthoritativeAuditLog(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	content, err := os.ReadFile(filepath.Join(logDir, "audit.log"))
-	if err != nil {
-		t.Fatal(err)
+	records := readAuditRecordsForTest(t, filepath.Join(logDir, "audit.log"))
+	if len(records) != 1 {
+		t.Fatalf("authoritative PGP audit records = %#v", records)
 	}
-	var event map[string]any
-	if err := json.Unmarshal(content, &event); err != nil {
-		t.Fatalf("audit log event is not JSON: %v", err)
-	}
+	event := records[0]
 	details, ok := event["details"].(map[string]any)
 	if event["event"] != "security.private_key_exported" || !ok || details["source"] != "local" || details["reason"] != "backup" || details["outcome"] != "success" {
 		t.Fatalf("authoritative PGP audit event = %#v", event)

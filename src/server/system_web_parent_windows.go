@@ -16,7 +16,6 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"golang.org/x/term"
 
 	"github.com/casapps/casai/src/config"
 	"github.com/casapps/casai/src/server/instances"
@@ -52,11 +51,6 @@ func runPlatformSystemWebParent(ctx context.Context, overrides startupOverrides)
 			return fmt.Errorf("save selected system server port: %w", err)
 		}
 	}
-	if settings.operatorTokenCreated {
-		if err := writeOperatorTokenDisclosure(os.Stdout, settings.operatorToken, term.IsTerminal(int(os.Stdout.Fd()))); err != nil {
-			return fmt.Errorf("display generated operator token: %w", err)
-		}
-	}
 	registryPath := filepath.Join(settings.directories.Data, "broker", "instances.json")
 	if err := os.MkdirAll(filepath.Dir(registryPath), 0o700); err != nil {
 		return fmt.Errorf("prepare LocalSystem instance registry: %w", err)
@@ -64,7 +58,11 @@ func runPlatformSystemWebParent(ctx context.Context, overrides startupOverrides)
 	if err := setWindowsBrokerPathACL(filepath.Dir(registryPath)); err != nil {
 		return fmt.Errorf("protect LocalSystem instance registry: %w", err)
 	}
-	instanceBroker, err := instances.StartSystemBroker("", registryPath)
+	instanceBroker, err := instances.StartSystemBroker("", registryPath, func() any {
+		statusContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return statusDocumentForSettings(statusContext, settings)
+	})
 	if err != nil {
 		return fmt.Errorf("start LocalSystem instance broker: %w", err)
 	}
@@ -82,7 +80,11 @@ func runPlatformSystemWebParent(ctx context.Context, overrides startupOverrides)
 	if err != nil {
 		return fmt.Errorf("resolve system server executable: %w", err)
 	}
-	command := exec.Command(binary, append(systemWebChildArguments(overrides), instances.SystemWebChildMode)...)
+	arguments := append(systemWebChildArguments(overrides), instances.SystemWebChildMode)
+	if settings.operatorTokenCreated {
+		arguments = append(arguments, instances.SystemWebChildTokenCreated)
+	}
+	command := exec.Command(binary, arguments...)
 	command.Env = os.Environ()
 	command.Dir = settings.directories.Data
 	command.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(restrictedToken)}

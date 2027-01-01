@@ -1,4 +1,4 @@
-//go:build !gui || (!linux && !darwin && !windows)
+//go:build !linux && !darwin && !windows
 
 package gui
 
@@ -12,7 +12,7 @@ import (
 
 func TestGUIUnavailableBuildContract(t *testing.T) {
 	if IsGUICompiled() || IsGUIAvailable() {
-		t.Fatal("a binary without the GUI build tag reports GUI support")
+		t.Fatal("an unsupported target reports GUI support")
 	}
 	broker := NewApprovalBroker()
 	if broker == nil || broker.Approve(app.FileChange{}, nil) {

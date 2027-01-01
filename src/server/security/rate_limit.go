@@ -414,7 +414,7 @@ func (limiter *RateLimiter) consume(ctx context.Context, key string, maximum int
 		cacheEffective, cacheErr = limiter.consumeCache(ctx, key, window, now)
 	}
 	effective := localEffective
-	if cacheErr == nil && limiter.cache != nil && limiter.counter != nil {
+	if cacheErr == nil && limiter.cache != nil && limiter.counter != nil && !cacheUsingFallback(limiter.cache) {
 		effective = cacheEffective
 	}
 	retry := int(math.Ceil(window.Seconds() - float64(now.Unix()%int64(window/time.Second))))
@@ -426,6 +426,11 @@ func (limiter *RateLimiter) consume(ctx context.Context, key string, maximum int
 		return int64(math.Ceil(effective)), retry, fallbackErr
 	}
 	return int64(math.Ceil(effective)), retry, fallbackErr
+}
+
+func cacheUsingFallback(store servercache.Store) bool {
+	fallback, ok := store.(interface{ UsingFallback() bool })
+	return ok && fallback.UsingFallback()
 }
 
 func (limiter *RateLimiter) loadCounter(ctx context.Context, key string) {
@@ -521,6 +526,19 @@ func (limiter *RateLimiter) warnBackend(warnf func(string, ...any), err error) {
 }
 
 func (limiter *RateLimiter) AuthenticationAttempt(request *http.Request, failed bool, limits Limits) (bool, int) {
+	return limiter.authenticationAttempt(request, failed, limits, "")
+}
+
+func (limiter *RateLimiter) AuthenticationAttemptWithPrefixHash(request *http.Request, failed bool, limits Limits, prefixHash string) (bool, int) {
+	if len(prefixHash) != 8 {
+		prefixHash = ""
+	} else if _, err := hex.DecodeString(prefixHash); err != nil {
+		prefixHash = ""
+	}
+	return limiter.authenticationAttempt(request, failed, limits, prefixHash)
+}
+
+func (limiter *RateLimiter) authenticationAttempt(request *http.Request, failed bool, limits Limits, prefixHash string) (bool, int) {
 	if limiter == nil || request == nil || geoip.IsAllowlisted(request.Context()) {
 		return false, 0
 	}
@@ -540,8 +558,11 @@ func (limiter *RateLimiter) AuthenticationAttempt(request *http.Request, failed 
 	if err != nil {
 		return false, retry
 	}
-	credential, credentialErr := auth.ParseBearer(request.Header.Get("Authorization"))
-	if credentialErr == nil {
+	if prefixHash != "" {
+		if prefixCount, prefixRetry, _ := limiter.consume(request.Context(), "auth:prefix:"+prefixHash, limits.AuthPrefixLimit, limits.AuthFailureWindow); prefixCount > int64(limits.AuthPrefixLimit) {
+			return true, prefixRetry
+		}
+	} else if credential, credentialErr := auth.ParseBearer(request.Header.Get("Authorization")); credentialErr == nil {
 		if _, _, parseErr := auth.ParseToken(credential.Raw); parseErr == nil && len(credential.Raw) >= 8 {
 			prefix := credential.Raw[:8]
 			known, lookupErr := limiter.store.HasStoredTokenPrefix(request.Context(), prefix)

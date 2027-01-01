@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/casapps/casai/src/server/auth"
 )
@@ -95,6 +96,7 @@ type Options struct {
 	Warnf                 func(string, ...any)
 	AuthenticationAttempt func(*http.Request, bool) (bool, int)
 	AuthenticationResult  func(method, status string)
+	AuthenticationFailure func(*http.Request, string)
 }
 
 // RegisterTemplateRoutes mounts the public discovery endpoints whose payload
@@ -148,6 +150,8 @@ type Registry struct {
 	options Options
 	routes  []Route
 	byKey   map[string]Route
+	now     func() time.Time
+	sleep   func(time.Duration)
 }
 
 var (
@@ -157,7 +161,7 @@ var (
 
 // NewRegistry creates an empty route registry.
 func NewRegistry(options Options) *Registry {
-	return &Registry{options: options, byKey: make(map[string]Route)}
+	return &Registry{options: options, byKey: make(map[string]Route), now: time.Now, sleep: time.Sleep}
 }
 
 // Register adds one explicit route. GET implicitly accepts HEAD at dispatch.
@@ -226,7 +230,7 @@ func (registry *Registry) RegisterHealthRoutes(provider HealthProvider) error {
 	}
 	for _, route := range []Route{
 		{Path: canonicalPath, Method: http.MethodGet, Handler: handler, HeadHandler: handler, Description: "Public health snapshot", Contract: baseContract},
-		{Path: canonicalPath + ".txt", Method: http.MethodGet, Handler: handler, HeadHandler: handler, Description: "Public health snapshot as text", Contract: APIContract{OperationID: "getHealthText", Summary: "Health status as plain text", Tags: []string{"server"}, GraphQLSkip: "Document", Responses: map[string]ResponseContract{"200": {Description: "Flat public health snapshot", ContentType: "text/plain", Schema: DataSchema{Type: "string"}}, "503": {Description: "Health information is temporarily unavailable", Schema: errorResponseSchema()}}}},
+		{Path: canonicalPath + ".txt", Method: http.MethodGet, Handler: handler, HeadHandler: handler, Description: "Public health snapshot as text", Contract: APIContract{OperationID: "getHealthText", Summary: "Health status as plain text", Tags: []string{"server"}, Responses: map[string]ResponseContract{"200": {Description: "Flat public health snapshot", ContentType: "text/plain", Schema: DataSchema{Type: "string"}}, "503": {Description: "Health information is temporarily unavailable", Schema: errorResponseSchema()}}}},
 		{Path: "/api/healthz", Method: http.MethodGet, Handler: handler, HeadHandler: handler, AliasOf: canonicalPath, Description: "Direct API health alias", Contract: APIContract{OperationID: "getHealthAlias", Summary: "Health status alias", Tags: []string{"server"}, Responses: map[string]ResponseContract{"200": {Description: "Public health snapshot", Schema: provider.PublicHealthSchema()}, "503": {Description: "Health information is temporarily unavailable", Schema: errorResponseSchema()}}}},
 	} {
 		if err := registry.Register(route); err != nil {
@@ -264,6 +268,7 @@ func (registry *Registry) Handler() http.Handler {
 }
 
 func (registry *Registry) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	requestStarted := registry.now()
 	method := r.Method
 	route, ok := registry.find(method, r.URL.Path)
 	if !ok && method == http.MethodHead {
@@ -283,22 +288,27 @@ func (registry *Registry) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed", nil)
 		return
 	}
-	mcpEndpoint := contains(route.Contract.Tags, "mcp") && route.Contract.MCPExclude
+	mcpEndpoint := containsString(route.Contract.Tags, "mcp") && route.Contract.MCPExclude
 	if mcpEndpoint && !registry.mcpOriginAllowed(r) {
 		writeMCPError(w, http.StatusForbidden, nil, -32003, "Origin is not allowed")
 		return
 	}
 	if route.Auth == AuthBearer {
+		baseWriter := w
 		if registry.options.AuthenticationAttempt != nil {
 			if limited, retry := registry.options.AuthenticationAttempt(r, false); limited {
 				writeAuthenticationRateLimit(w, r, mcpEndpoint, retry)
 				return
 			}
 		}
+		w = newResponseTimeFloorWriter(baseWriter, requestStarted, registry.now, registry.sleep)
 		if registry.options.Authenticator == nil {
+			if registry.options.AuthenticationFailure != nil {
+				registry.options.AuthenticationFailure(r, "authenticator_unavailable")
+			}
 			if registry.options.AuthenticationAttempt != nil {
 				if limited, retry := registry.options.AuthenticationAttempt(r, true); limited {
-					writeAuthenticationRateLimit(w, r, mcpEndpoint, retry)
+					writeAuthenticationRateLimit(baseWriter, r, mcpEndpoint, retry)
 					return
 				}
 			}
@@ -312,12 +322,15 @@ func (registry *Registry) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		actor, err := registry.options.Authenticator.AuthenticateBearer(r.Header.Get("Authorization"))
 		if err != nil {
+			if registry.options.AuthenticationFailure != nil {
+				registry.options.AuthenticationFailure(r, "invalid_or_unrecognized_credential")
+			}
 			if registry.options.AuthenticationResult != nil {
 				registry.options.AuthenticationResult("bearer", "failure")
 			}
 			if registry.options.AuthenticationAttempt != nil {
 				if limited, retry := registry.options.AuthenticationAttempt(r, true); limited {
-					writeAuthenticationRateLimit(w, r, mcpEndpoint, retry)
+					writeAuthenticationRateLimit(baseWriter, r, mcpEndpoint, retry)
 					return
 				}
 			}
@@ -339,11 +352,67 @@ func (registry *Registry) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		r = r.WithContext(WithActor(r.Context(), actor))
 	}
+	floorWriter, _ := w.(*responseTimeFloorWriter)
 	if method == http.MethodHead {
 		route.HeadHandler.ServeHTTP(headResponseWriter{ResponseWriter: w}, r)
+		if floorWriter != nil {
+			floorWriter.finish()
+		}
 		return
 	}
 	route.Handler.ServeHTTP(w, r)
+	if floorWriter != nil {
+		floorWriter.finish()
+	}
+}
+
+type responseTimeFloorWriter struct {
+	http.ResponseWriter
+	started   time.Time
+	committed bool
+	now       func() time.Time
+	sleep     func(time.Duration)
+}
+
+func newResponseTimeFloorWriter(writer http.ResponseWriter, started time.Time, now func() time.Time, sleep func(time.Duration)) *responseTimeFloorWriter {
+	return &responseTimeFloorWriter{ResponseWriter: writer, started: started, now: now, sleep: sleep}
+}
+
+func (writer *responseTimeFloorWriter) WriteHeader(status int) {
+	if writer.committed {
+		return
+	}
+	if remaining := 100*time.Millisecond - writer.now().Sub(writer.started); remaining > 0 {
+		writer.sleep(remaining)
+	}
+	writer.committed = true
+	writer.ResponseWriter.WriteHeader(status)
+}
+
+func (writer *responseTimeFloorWriter) Write(body []byte) (int, error) {
+	if !writer.committed {
+		writer.WriteHeader(http.StatusOK)
+	}
+	return writer.ResponseWriter.Write(body)
+}
+
+func (writer *responseTimeFloorWriter) Flush() {
+	if !writer.committed {
+		writer.WriteHeader(http.StatusOK)
+	}
+	if flusher, ok := writer.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (writer *responseTimeFloorWriter) Unwrap() http.ResponseWriter {
+	return writer.ResponseWriter
+}
+
+func (writer *responseTimeFloorWriter) finish() {
+	if !writer.committed {
+		writer.WriteHeader(http.StatusOK)
+	}
 }
 
 func writeAuthenticationRateLimit(writer http.ResponseWriter, request *http.Request, mcpEndpoint bool, retry int) {
@@ -449,6 +518,15 @@ func matchPath(pattern, actual string) bool {
 func hasMethod(methods []string, method string) bool {
 	for _, candidate := range methods {
 		if candidate == method {
+			return true
+		}
+	}
+	return false
+}
+
+func containsString(values []string, value string) bool {
+	for _, candidate := range values {
+		if candidate == value {
 			return true
 		}
 	}

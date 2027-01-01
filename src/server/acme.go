@@ -15,8 +15,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -63,6 +65,9 @@ func (user *acmeUser) GetPrivateKey() crypto.Signer { return user.key }
 
 type acmeManager struct {
 	settings         acmeSettings
+	settingsMu       sync.RWMutex
+	renewalRequired  bool
+	settingsVersion  uint64
 	mu               sync.RWMutex
 	attemptMu        sync.Mutex
 	http             map[string]challengeValue
@@ -71,7 +76,7 @@ type acmeManager struct {
 	onDNSIssued      func(time.Time) error
 	onAttemptState   func(context.Context, time.Time, *string) error
 	onRenewalFailed  func(context.Context, acmeRenewalFailure) error
-	onRenewalSuccess func()
+	onRenewalSuccess func(context.Context, *tls.Certificate)
 }
 
 type acmeRenewalFailure struct {
@@ -80,26 +85,34 @@ type acmeRenewalFailure struct {
 	expiresAt *time.Time
 }
 
+type acmeRequestError struct {
+	class string
+}
+
+func (err acmeRequestError) Error() string {
+	return "requesting Let's Encrypt certificate failed"
+}
+
 type renewalNoticeLimiter struct {
-	mu       sync.Mutex
-	lastSent time.Time
+	mu          sync.Mutex
+	lastAttempt time.Time
 }
 
 func (limiter *renewalNoticeLimiter) CanSend(now time.Time) bool {
 	limiter.mu.Lock()
 	defer limiter.mu.Unlock()
-	return limiter.lastSent.IsZero() || now.Sub(limiter.lastSent) >= 24*time.Hour
+	return limiter.lastAttempt.IsZero() || now.Sub(limiter.lastAttempt) >= 24*time.Hour
 }
 
-func (limiter *renewalNoticeLimiter) MarkSent(now time.Time) {
+func (limiter *renewalNoticeLimiter) MarkAttempted(now time.Time) {
 	limiter.mu.Lock()
-	limiter.lastSent = now
+	limiter.lastAttempt = now
 	limiter.mu.Unlock()
 }
 
 func (limiter *renewalNoticeLimiter) Reset() {
 	limiter.mu.Lock()
-	limiter.lastSent = time.Time{}
+	limiter.lastAttempt = time.Time{}
 	limiter.mu.Unlock()
 }
 
@@ -109,49 +122,132 @@ type challengeValue struct {
 }
 
 func newACMEManager(settings acmeSettings) (*acmeManager, error) {
+	settings, err := normalizeACMESettings(settings)
+	if err != nil {
+		return nil, err
+	}
 	if !settings.enabled {
 		return nil, nil
 	}
+	return newACMEManagerState(settings), nil
+}
+
+func newDormantACMEManager(settings acmeSettings) (*acmeManager, error) {
+	settings.enabled = false
+	normalized, err := normalizeACMESettings(settings)
+	if err != nil {
+		return nil, err
+	}
+	return newACMEManagerState(normalized), nil
+}
+
+func newACMEManagerState(settings acmeSettings) *acmeManager {
+	return &acmeManager{settings: settings, http: make(map[string]challengeValue), alpn: make(map[string]tls.Certificate)}
+}
+
+func normalizeACMESettings(settings acmeSettings) (acmeSettings, error) {
+	settings.domains = append([]string(nil), settings.domains...)
+	settings.dnsCreds = cloneStringMap(settings.dnsCreds)
+	if !settings.enabled {
+		return settings, nil
+	}
 	settings.challenge = strings.ToLower(strings.TrimSpace(settings.challenge))
 	if settings.challenge != "http-01" && settings.challenge != "tls-alpn-01" && settings.challenge != "dns-01" {
-		return nil, errors.New("unsupported Let's Encrypt challenge type")
+		return acmeSettings{}, errors.New("unsupported Let's Encrypt challenge type")
 	}
 	if len(settings.domains) == 0 {
-		return nil, errors.New("let's Encrypt requires at least one configured domain")
+		return acmeSettings{}, errors.New("let's Encrypt requires at least one configured domain")
 	}
 	if len(settings.domains) > 100 {
-		return nil, errors.New("let's Encrypt accepts at most 100 domains")
+		return acmeSettings{}, errors.New("let's Encrypt accepts at most 100 domains")
 	}
 	seenDomains := make(map[string]struct{}, len(settings.domains))
 	for index, domain := range settings.domains {
 		domain = strings.TrimSpace(strings.ToLower(domain))
 		if strings.ContainsAny(domain, "/?#@") || strings.Contains(domain, "://") {
-			return nil, errors.New("let's Encrypt domain configuration contains an invalid host")
+			return acmeSettings{}, errors.New("let's Encrypt domain configuration contains an invalid host")
 		}
 		validationHost := strings.TrimPrefix(domain, "*.")
 		validationHost = normalizeFQDN(validationHost)
 		if !validRedirectHost(validationHost) || strings.Contains(domain, "*") && !strings.HasPrefix(domain, "*.") {
-			return nil, errors.New("let's Encrypt domain configuration contains an invalid host")
+			return acmeSettings{}, errors.New("let's Encrypt domain configuration contains an invalid host")
 		}
 		canonical := validationHost
 		if strings.HasPrefix(domain, "*.") {
 			canonical = "*." + validationHost
 		}
 		if _, exists := seenDomains[canonical]; exists {
-			return nil, errors.New("let's Encrypt domain configuration contains duplicates")
+			return acmeSettings{}, errors.New("let's Encrypt domain configuration contains duplicates")
 		}
 		seenDomains[canonical] = struct{}{}
 		settings.domains[index] = canonical
 	}
 	if settings.challenge == "dns-01" {
 		if strings.TrimSpace(settings.dnsProvider) == "" {
-			return nil, errors.New("DNS-01 requires ssl.letsencrypt.dns_provider")
+			return acmeSettings{}, errors.New("DNS-01 requires ssl.letsencrypt.dns.provider")
 		}
 		if _, err := newDNSChallengeProvider(settings.dnsProvider, settings.dnsCreds); err != nil {
-			return nil, err
+			return acmeSettings{}, err
 		}
 	}
-	return &acmeManager{settings: settings, http: make(map[string]challengeValue), alpn: make(map[string]tls.Certificate)}, nil
+	return settings, nil
+}
+
+func (manager *acmeManager) Reconfigure(settings acmeSettings) error {
+	if manager == nil {
+		return nil
+	}
+	normalized, err := normalizeACMESettings(settings)
+	if err != nil {
+		return err
+	}
+	manager.attemptMu.Lock()
+	defer manager.attemptMu.Unlock()
+	manager.settingsMu.Lock()
+	defer manager.settingsMu.Unlock()
+	previous := manager.settings
+	if reflect.DeepEqual(previous, normalized) {
+		return nil
+	}
+	manager.settings = normalized
+	manager.settingsVersion++
+	if normalized.enabled && (!previous.enabled || !sameStringSet(previous.domains, normalized.domains)) {
+		manager.renewalRequired = true
+	}
+	return nil
+}
+
+func cloneStringMap(values map[string]string) map[string]string {
+	if len(values) == 0 {
+		return nil
+	}
+	cloned := make(map[string]string, len(values))
+	for key, value := range values {
+		cloned[key] = value
+	}
+	return cloned
+}
+
+func cloneACMESettings(settings acmeSettings) acmeSettings {
+	settings.domains = append([]string(nil), settings.domains...)
+	settings.dnsCreds = cloneStringMap(settings.dnsCreds)
+	return settings
+}
+
+func sameStringSet(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	leftCopy := append([]string(nil), left...)
+	rightCopy := append([]string(nil), right...)
+	sort.Strings(leftCopy)
+	sort.Strings(rightCopy)
+	for index := range leftCopy {
+		if leftCopy[index] != rightCopy[index] {
+			return false
+		}
+	}
+	return true
 }
 
 func newDNSChallengeProvider(name string, credentials map[string]string) (challenge.Provider, error) {
@@ -211,16 +307,25 @@ func uniqueSorted(values []string) []string {
 
 func (manager *acmeManager) HTTPHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if request.Method == http.MethodGet && strings.HasPrefix(request.URL.Path, "/.well-known/acme-challenge/") {
+		if strings.HasPrefix(request.URL.Path, "/.well-known/acme-challenge/") {
 			token := strings.TrimPrefix(request.URL.Path, "/.well-known/acme-challenge/")
 			if token != "" && !strings.Contains(token, "/") {
 				manager.mu.RLock()
 				entry, ok := manager.http[token]
 				manager.mu.RUnlock()
 				if ok && strings.EqualFold(requestRedirectHost(request.Host, []string{entry.domain}), entry.domain) {
+					if request.Method != http.MethodGet && request.Method != http.MethodHead {
+						writer.Header().Set("Allow", "GET, HEAD")
+						http.Error(writer, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+						return
+					}
 					writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
 					writer.Header().Set("Cache-Control", "no-store")
-					_, _ = writer.Write([]byte(entry.value))
+					writer.Header().Set("Content-Length", strconv.Itoa(len(entry.value)))
+					writer.WriteHeader(http.StatusOK)
+					if request.Method == http.MethodGet {
+						_, _ = writer.Write([]byte(entry.value))
+					}
 					return
 				}
 			}
@@ -230,13 +335,16 @@ func (manager *acmeManager) HTTPHandler(next http.Handler) http.Handler {
 }
 
 func (manager *acmeManager) Present(ctx context.Context, domain, token, keyAuth string) error {
-	if manager.settings.challenge == "http-01" {
+	manager.settingsMu.RLock()
+	challengeType := manager.settings.challenge
+	manager.settingsMu.RUnlock()
+	if challengeType == "http-01" {
 		manager.mu.Lock()
 		manager.http[token] = challengeValue{domain: normalizeFQDN(domain), value: keyAuth}
 		manager.mu.Unlock()
 		return nil
 	}
-	if manager.settings.challenge == "tls-alpn-01" {
+	if challengeType == "tls-alpn-01" {
 		certificate, err := tlsalpn01.ChallengeCert(domain, keyAuth)
 		if err != nil {
 			return fmt.Errorf("creating TLS-ALPN challenge certificate: %w", err)
@@ -250,12 +358,15 @@ func (manager *acmeManager) Present(ctx context.Context, domain, token, keyAuth 
 }
 
 func (manager *acmeManager) CleanUp(_ context.Context, domain, token, _ string) error {
+	manager.settingsMu.RLock()
+	challengeType := manager.settings.challenge
+	manager.settingsMu.RUnlock()
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
-	if manager.settings.challenge == "http-01" {
+	if challengeType == "http-01" {
 		delete(manager.http, token)
 	}
-	if manager.settings.challenge == "tls-alpn-01" {
+	if challengeType == "tls-alpn-01" {
 		delete(manager.alpn, normalizeFQDN(domain))
 	}
 	return nil
@@ -275,6 +386,15 @@ func (manager *acmeManager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Cer
 	return nil, errors.New("server TLS certificate is not available")
 }
 
+func (manager *acmeManager) currentCertificate() *tls.Certificate {
+	if manager == nil {
+		return nil
+	}
+	manager.mu.RLock()
+	defer manager.mu.RUnlock()
+	return manager.cert
+}
+
 func (manager *acmeManager) EnsureCertificate(ctx context.Context) error {
 	return manager.ensureCertificate(ctx, false)
 }
@@ -291,11 +411,19 @@ func (manager *acmeManager) ensureCertificate(ctx context.Context, renewal bool)
 	defer manager.attemptMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
+	manager.settingsMu.RLock()
+	settings := cloneACMESettings(manager.settings)
+	forceRenewal := manager.renewalRequired
+	settingsVersion := manager.settingsVersion
+	manager.settingsMu.RUnlock()
+	if !settings.enabled {
+		return nil
+	}
 	manager.mu.RLock()
-	if manager.cert != nil && time.Until(manager.cert.Leaf.NotAfter) > 30*24*time.Hour {
+	if !forceRenewal && manager.cert != nil && manager.cert.Leaf != nil && time.Until(manager.cert.Leaf.NotAfter) > 30*24*time.Hour {
 		manager.mu.RUnlock()
 		if renewal && manager.onRenewalSuccess != nil {
-			manager.onRenewalSuccess()
+			manager.onRenewalSuccess(ctx, nil)
 		}
 		return nil
 	}
@@ -306,7 +434,7 @@ func (manager *acmeManager) ensureCertificate(ctx context.Context, renewal bool)
 			return fmt.Errorf("recording ACME attempt time: %w", err)
 		}
 	}
-	if err := manager.obtainCertificate(ctx); err != nil {
+	if err := manager.obtainCertificate(ctx, settings); err != nil {
 		code := acmeErrorClass(err)
 		if manager.onAttemptState != nil {
 			if stateErr := manager.onAttemptState(ctx, attemptedAt, &code); stateErr != nil {
@@ -314,13 +442,18 @@ func (manager *acmeManager) ensureCertificate(ctx context.Context, renewal bool)
 			}
 		}
 		if renewal && manager.onRenewalFailed != nil {
-			failure := manager.renewalFailure(code)
+			failure := manager.renewalFailure(code, settings)
 			if notifyErr := manager.onRenewalFailed(ctx, failure); notifyErr != nil {
 				err = errors.Join(err, fmt.Errorf("recording ACME renewal failure event: %w", notifyErr))
 			}
 		}
 		return err
 	}
+	manager.settingsMu.Lock()
+	if manager.settingsVersion == settingsVersion {
+		manager.renewalRequired = false
+	}
+	manager.settingsMu.Unlock()
 	if manager.onAttemptState != nil {
 		cleared := ""
 		if err := manager.onAttemptState(ctx, attemptedAt, &cleared); err != nil {
@@ -328,22 +461,25 @@ func (manager *acmeManager) ensureCertificate(ctx context.Context, renewal bool)
 		}
 	}
 	if renewal && manager.onRenewalSuccess != nil {
-		manager.onRenewalSuccess()
+		manager.mu.RLock()
+		certificate := manager.cert
+		manager.mu.RUnlock()
+		manager.onRenewalSuccess(ctx, certificate)
 	}
 	return nil
 }
 
-func (manager *acmeManager) obtainCertificate(ctx context.Context) error {
-	user, err := manager.loadUser(ctx)
+func (manager *acmeManager) obtainCertificate(ctx context.Context, settings acmeSettings) error {
+	user, err := manager.loadUser(ctx, settings)
 	if err != nil {
 		return err
 	}
-	configuration := acmeClientConfig(user, manager.settings)
+	configuration := acmeClientConfig(user, settings)
 	client, err := lego.NewClient(configuration)
 	if err != nil {
 		return fmt.Errorf("creating ACME client: %w", err)
 	}
-	switch manager.settings.challenge {
+	switch settings.challenge {
 	case "http-01":
 		if err := client.Challenge.SetHTTP01Provider(manager); err != nil {
 			return fmt.Errorf("setting HTTP-01 provider: %w", err)
@@ -353,7 +489,7 @@ func (manager *acmeManager) obtainCertificate(ctx context.Context) error {
 			return fmt.Errorf("setting TLS-ALPN-01 provider: %w", err)
 		}
 	case "dns-01":
-		provider, err := newDNSChallengeProvider(manager.settings.dnsProvider, manager.settings.dnsCreds)
+		provider, err := newDNSChallengeProvider(settings.dnsProvider, settings.dnsCreds)
 		if err != nil {
 			return err
 		}
@@ -361,18 +497,18 @@ func (manager *acmeManager) obtainCertificate(ctx context.Context) error {
 			return fmt.Errorf("setting DNS-01 provider: %w", err)
 		}
 	}
-	request := certificate.ObtainRequest{Domains: append([]string(nil), manager.settings.domains...), Bundle: true}
-	if manager.settings.email != "" {
-		request.EmailAddresses = []string{manager.settings.email}
+	request := certificate.ObtainRequest{Domains: append([]string(nil), settings.domains...), Bundle: true}
+	if settings.email != "" {
+		request.EmailAddresses = []string{settings.email}
 	}
 	resource, err := client.Certificate.Obtain(ctx, request)
 	if err != nil {
-		return fmt.Errorf("requesting Let's Encrypt certificate failed")
+		return acmeRequestError{class: acmeErrorClass(err)}
 	}
-	if err := manager.saveCertificate(resource); err != nil {
+	if err := manager.saveCertificate(resource, settings); err != nil {
 		return err
 	}
-	if manager.settings.challenge == "dns-01" && manager.onDNSIssued != nil {
+	if settings.challenge == "dns-01" && manager.onDNSIssued != nil {
 		if err := manager.onDNSIssued(time.Now().UTC()); err != nil {
 			return fmt.Errorf("recording DNS challenge validation: %w", err)
 		}
@@ -389,8 +525,8 @@ func acmeClientConfig(user *acmeUser, settings acmeSettings) *lego.Config {
 	return configuration
 }
 
-func (manager *acmeManager) renewalFailure(code string) acmeRenewalFailure {
-	failure := acmeRenewalFailure{fqdn: manager.settings.fqdn, errorCode: code}
+func (manager *acmeManager) renewalFailure(code string, settings acmeSettings) acmeRenewalFailure {
+	failure := acmeRenewalFailure{fqdn: settings.fqdn, errorCode: code}
 	manager.mu.RLock()
 	if manager.cert != nil && manager.cert.Leaf != nil {
 		expiresAt := manager.cert.Leaf.NotAfter.UTC()
@@ -401,6 +537,10 @@ func (manager *acmeManager) renewalFailure(code string) acmeRenewalFailure {
 }
 
 func acmeErrorClass(err error) string {
+	var requestError acmeRequestError
+	if errors.As(err, &requestError) && requestError.class != "" {
+		return requestError.class
+	}
 	detail := strings.ToLower(err.Error())
 	switch {
 	case errors.Is(err, context.DeadlineExceeded), strings.Contains(detail, "timeout"):
@@ -420,8 +560,8 @@ func acmeErrorClass(err error) string {
 	}
 }
 
-func (manager *acmeManager) loadUser(ctx context.Context) (*acmeUser, error) {
-	accountDir := filepath.Join(manager.settings.configDir, "ssl", "letsencrypt")
+func (manager *acmeManager) loadUser(ctx context.Context, settings acmeSettings) (*acmeUser, error) {
+	accountDir := filepath.Join(settings.configDir, "ssl", "letsencrypt")
 	if err := os.MkdirAll(accountDir, 0o700); err != nil {
 		return nil, fmt.Errorf("creating ACME account directory: %w", err)
 	}
@@ -461,7 +601,7 @@ func (manager *acmeManager) loadUser(ctx context.Context) (*acmeUser, error) {
 	} else {
 		return nil, fmt.Errorf("checking ACME account key: %w", keyStatErr)
 	}
-	user := &acmeUser{email: manager.settings.email, key: key}
+	user := &acmeUser{email: settings.email, key: key}
 	accountPath := filepath.Join(accountDir, "account.json")
 	accountBytes, readErr := os.ReadFile(accountPath)
 	if readErr == nil {
@@ -473,7 +613,7 @@ func (manager *acmeManager) loadUser(ctx context.Context) (*acmeUser, error) {
 	if !os.IsNotExist(readErr) {
 		return nil, fmt.Errorf("reading ACME registration: %w", readErr)
 	}
-	configuration := acmeClientConfig(user, manager.settings)
+	configuration := acmeClientConfig(user, settings)
 	client, err := lego.NewClient(configuration)
 	if err != nil {
 		return nil, fmt.Errorf("creating ACME registration client: %w", err)
@@ -493,7 +633,7 @@ func (manager *acmeManager) loadUser(ctx context.Context) (*acmeUser, error) {
 	return user, nil
 }
 
-func (manager *acmeManager) saveCertificate(resource *certificate.Resource) error {
+func (manager *acmeManager) saveCertificate(resource *certificate.Resource, settings acmeSettings) error {
 	validated, err := tls.X509KeyPair(resource.Certificate, resource.PrivateKey)
 	if err != nil || len(validated.Certificate) == 0 {
 		return errors.New("ACME returned an invalid certificate and key pair")
@@ -502,11 +642,11 @@ func (manager *acmeManager) saveCertificate(resource *certificate.Resource) erro
 	if err != nil {
 		return errors.New("ACME returned an invalid leaf certificate")
 	}
-	domain := manager.settings.fqdn
+	domain := settings.fqdn
 	if domain == "" {
-		domain = strings.TrimPrefix(manager.settings.domains[0], "*.")
+		domain = strings.TrimPrefix(settings.domains[0], "*.")
 	}
-	directory := filepath.Join(manager.settings.configDir, "ssl", "letsencrypt", domain)
+	directory := filepath.Join(settings.configDir, "ssl", "letsencrypt", domain)
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return fmt.Errorf("creating certificate directory: %w", err)
 	}

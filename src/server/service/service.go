@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -117,6 +118,9 @@ func New(ctx context.Context, spec Spec, runner Runner, fs FS, privileged bool) 
 	if err != nil {
 		return nil, err
 	}
+	if spec.ScanDir == "" && (kind == Runit || kind == S6) {
+		spec.ScanDir = discoverScanDir(ctx, kind, runner, fs)
+	}
 	user := !privileged
 	if user {
 		switch kind {
@@ -148,7 +152,7 @@ func Detect(ctx context.Context, goos string, r Runner, fs FS) (ManagerKind, err
 		if exists(fs, "/sbin/openrc-run") && exists(fs, "/run/openrc") {
 			return OpenRC, nil
 		}
-		if exists(fs, "/etc/runit") || commandExists(ctx, r, "sv") {
+		if processRunning(ctx, r, "runsvdir") {
 			return Runit, nil
 		}
 		if commandExists(ctx, r, "s6-svc") && processRunning(ctx, r, "s6-svscan") {
@@ -170,6 +174,53 @@ func Detect(ctx context.Context, goos string, r Runner, fs FS) (ManagerKind, err
 	return "", ErrUnavailable
 }
 func exists(fs FS, p string) bool { _, e := fs.Stat(p); return e == nil }
+
+func discoverScanDir(ctx context.Context, kind ManagerKind, runner Runner, fs FS) string {
+	process := "runsvdir"
+	fallbacks := []string{"/var/service", "/etc/service", "/service"}
+	defaultPath := "/var/service"
+	if kind == S6 {
+		process = "s6-svscan"
+		fallbacks = []string{"/run/service"}
+		defaultPath = "/run/service"
+	}
+	if output, err := runner.Run(ctx, "pgrep", "-x", process); err == nil {
+		if reader, ok := fs.(readFileFS); ok {
+			for _, pid := range strings.Fields(string(output)) {
+				if _, err := strconv.Atoi(pid); err != nil {
+					continue
+				}
+				data, err := reader.ReadFile(filepath.Join("/proc", pid, "cmdline"))
+				if err != nil {
+					continue
+				}
+				arguments := strings.Split(string(data), "\x00")
+				for _, argument := range arguments[1:] {
+					if argument != "" && !strings.HasPrefix(argument, "-") {
+						return filepath.Clean(argument)
+					}
+				}
+			}
+		}
+	}
+	for _, path := range fallbacks {
+		if info, err := fs.Stat(path); err == nil && info.IsDir() {
+			return path
+		}
+	}
+	return defaultPath
+}
+
+func (m *Manager) scanDirectory() string {
+	if m.Spec.ScanDir != "" {
+		return m.Spec.ScanDir
+	}
+	if m.Kind == S6 {
+		return "/run/service"
+	}
+	return "/var/service"
+}
+
 func serviceShellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
@@ -256,16 +307,24 @@ func (m *Manager) Render() (string, error) {
 		}
 		return "[Unit]\nDescription=" + s.ProjectName + " service\n" + doc + "After=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nExecStart=" + args + "\nRestart=on-failure\nRestartSec=5\nStandardOutput=journal\nStandardError=journal\n" + pre + "ProtectSystem=false\nProtectHome=no\nPrivateTmp=no\nKillMode=process\n" + rw + "\n[Install]\nWantedBy=multi-user.target\n", nil
 	case OpenRC:
-		paths := []string{filepath.Dir(s.PIDDir), s.PIDDir, s.LogDir}
-		quotedPaths := make([]string, 0, len(paths))
-		for _, path := range paths {
+		parentPaths := []string{filepath.Dir(s.PIDDir), filepath.Dir(s.LogDir)}
+		userPaths := []string{s.PIDDir, s.LogDir}
+		quotedParents := make([]string, 0, len(parentPaths))
+		quotedUsers := make([]string, 0, len(userPaths))
+		for _, path := range parentPaths {
 			if path != "" {
-				quotedPaths = append(quotedPaths, q(path))
+				quotedParents = append(quotedParents, q(path))
 			}
 		}
-		return "#!/sbin/openrc-run\nname=\"" + s.InternalName + "\"\ndescription=\"" + s.AppName + "\"\ncommand=" + q(s.BinaryPath) + "\ncommand_args=\"--server system\"\npidfile=\"/var/run/" + s.InternalOrg + "-" + s.InternalName + ".pid\"\ncommand_background=true\noutput_log=" + q(filepath.Join(s.LogDir, "server.log")) + "\nerror_log=" + q(filepath.Join(s.LogDir, "error.log")) + "\n\ndepend() { need net; after firewall; use dns logger; }\n\nstart_pre() { checkpath -d -m 0755 " + strings.Join(quotedPaths, " ") + "; }\n", nil
+		for _, path := range userPaths {
+			if path != "" {
+				quotedUsers = append(quotedUsers, q(path))
+			}
+		}
+		pre := "checkpath -d -m 0755 " + strings.Join(quotedParents, " ") + "; checkpath -d -m 0755 -o " + s.InternalName + ":" + s.InternalName + " " + strings.Join(quotedUsers, " ")
+		return "#!/sbin/openrc-run\nname=\"" + s.InternalName + "\"\ndescription=\"" + s.AppName + "\"\ncommand=" + q(s.BinaryPath) + "\ncommand_args=\"--server system\"\npidfile=\"/var/run/" + s.InternalOrg + "-" + s.InternalName + ".pid\"\ncommand_background=true\noutput_log=" + q(filepath.Join(s.LogDir, "server.log")) + "\nerror_log=" + q(filepath.Join(s.LogDir, "error.log")) + "\n\ndepend() { need net; after firewall; use dns logger; }\n\nstart_pre() { " + pre + "; }\n", nil
 	case SysVinit:
-		return "#!/bin/sh\n### BEGIN INIT INFO\n# Provides:          " + s.InternalName + "\n# Required-Start:    $network $remote_fs $syslog\n# Default-Start:     2 3 4 5\n# Default-Stop:      0 1 6\n# Short-Description: " + s.AppName + "\n### END INIT INFO\nNAME=" + s.InternalName + "\nDAEMON=" + s.BinaryPath + "\nPIDFILE=/var/run/" + s.InternalOrg + "-" + s.InternalName + ".pid\ncase \"$1\" in\nstart) start-stop-daemon --start --quiet --background --make-pidfile --pidfile \"$PIDFILE\" --exec \"$DAEMON\" -- --server system ;;\nstop) start-stop-daemon --stop --quiet --pidfile \"$PIDFILE\" --retry 30 ;;\nrestart) \"$0\" stop; sleep 1; \"$0\" start ;;\nstatus) start-stop-daemon --status --pidfile \"$PIDFILE\" ;;\n*) echo 'Usage: " + s.InternalName + " {start|stop|restart|status}' >&2; exit 2 ;;\nesac\n", nil
+		return "#!/bin/sh\n### BEGIN INIT INFO\n# Provides:          " + s.InternalName + "\n# Required-Start:    $network $remote_fs $syslog\n# Required-Stop:     $network $remote_fs $syslog\n# Default-Start:     2 3 4 5\n# Default-Stop:      0 1 6\n# Short-Description: " + s.AppName + "\n### END INIT INFO\nNAME=" + s.InternalName + "\nDAEMON=" + q(s.BinaryPath) + "\nDAEMON_USER=" + s.InternalName + "\nPIDFILE=/var/run/" + s.InternalOrg + "-" + s.InternalName + ".pid\nLOGFILE=" + q(filepath.Join(s.LogDir, "server.log")) + "\ncase \"$1\" in\nstart) mkdir -p \"$(dirname \"$LOGFILE\")\"; chown -R \"$DAEMON_USER:$DAEMON_USER\" \"$(dirname \"$LOGFILE\")\"; start-stop-daemon --start --quiet --background --make-pidfile --pidfile \"$PIDFILE\" --exec \"$DAEMON\" --no-close >> \"$LOGFILE\" 2>&1 ;;\nstop) start-stop-daemon --stop --quiet --pidfile \"$PIDFILE\" --retry 30; rm -f \"$PIDFILE\" ;;\nrestart) \"$0\" stop; sleep 1; \"$0\" start ;;\nstatus) if [ -f \"$PIDFILE\" ] && kill -0 \"$(cat \"$PIDFILE\")\" 2>/dev/null; then echo \"$NAME is running (pid $(cat \"$PIDFILE\"))\"; exit 0; else echo \"$NAME is stopped\"; exit 3; fi ;;\n*) echo 'Usage: " + s.InternalName + " {start|stop|restart|status}' >&2; exit 2 ;;\nesac\nexit 0\n", nil
 	case Runit, S6:
 		logcmd := "svlogd -tt " + q(s.LogDir)
 		if m.Kind == S6 {
@@ -386,10 +445,7 @@ func (m *Manager) enable(ctx context.Context) error {
 		}
 		return e
 	case Runit, S6:
-		scan := m.Spec.ScanDir
-		if scan == "" {
-			scan = "/var/service"
-		}
+		scan := m.scanDirectory()
 		if e := m.FS.Symlink(m.DefinitionPath(), filepath.Join(scan, m.Spec.InternalName)); e != nil && !errors.Is(e, os.ErrExist) {
 			return e
 		}
@@ -402,7 +458,7 @@ func (m *Manager) enable(ctx context.Context) error {
 		_, e := m.Runner.Run(ctx, "launchctl", "load", m.DefinitionPath())
 		return e
 	case LaunchAgent:
-		_, e := m.Runner.Run(ctx, "launchctl", "bootstrap", "gui/"+os.Getenv("UID"), m.DefinitionPath())
+		_, e := m.Runner.Run(ctx, "launchctl", "bootstrap", "gui/"+strconv.Itoa(os.Getuid()), m.DefinitionPath())
 		return e
 	case BSDRCD:
 		_, e := m.Runner.Run(ctx, "sysrc", m.Spec.InternalName+"_enable=YES")
@@ -479,15 +535,15 @@ func (m *Manager) Action(ctx context.Context, action string) ([]byte, error) {
 	case Runit:
 		name = "sv"
 		verb := map[string]string{"start": "up", "stop": "down", "restart": "restart", "status": "status"}[action]
-		args = []string{verb, filepath.Join(m.Spec.ScanDir, m.Spec.InternalName)}
+		args = []string{verb, filepath.Join(m.scanDirectory(), m.Spec.InternalName)}
 	case S6:
 		name = "s6-svc"
 		verb := map[string]string{"start": "-u", "stop": "-d", "restart": "-r", "status": ""}[action]
 		if action == "status" {
 			name = "s6-svstat"
-			args = []string{filepath.Join(m.Spec.ScanDir, m.Spec.InternalName)}
+			args = []string{filepath.Join(m.scanDirectory(), m.Spec.InternalName)}
 		} else {
-			args = []string{verb, filepath.Join(m.Spec.ScanDir, m.Spec.InternalName)}
+			args = []string{verb, filepath.Join(m.scanDirectory(), m.Spec.InternalName)}
 		}
 	case BSDRCD:
 		name = m.DefinitionPath()
@@ -508,13 +564,16 @@ func (m *Manager) Action(ctx context.Context, action string) ([]byte, error) {
 		}
 	case LaunchAgent:
 		name = "launchctl"
+		target := "gui/" + strconv.Itoa(os.Getuid()) + "/io.github." + m.Spec.InternalOrg + "." + m.Spec.InternalName
 		switch action {
 		case "start":
-			args = []string{"kickstart", "gui/" + os.Getenv("UID") + "/io.github." + m.Spec.InternalOrg + "." + m.Spec.InternalName}
+			args = []string{"kickstart", target}
+		case "restart":
+			args = []string{"kickstart", "-k", target}
 		case "stop":
-			args = []string{"bootout", "gui/" + os.Getenv("UID"), m.DefinitionPath()}
+			args = []string{"bootout", "gui/" + strconv.Itoa(os.Getuid()), m.DefinitionPath()}
 		case "status":
-			args = []string{"print", "gui/" + os.Getenv("UID") + "/io.github." + m.Spec.InternalOrg + "." + m.Spec.InternalName}
+			args = []string{"print", "gui/" + strconv.Itoa(os.Getuid()) + "/io.github." + m.Spec.InternalOrg + "." + m.Spec.InternalName}
 		default:
 			return nil, errors.New("launch agents do not support this action")
 		}
@@ -683,10 +742,7 @@ func (m *Manager) refreshSupervisedDefinition(ctx context.Context, directory str
 		changed = true
 	}
 	if changed && m.Kind == S6 {
-		scan := m.Spec.ScanDir
-		if scan == "" {
-			scan = "/var/service"
-		}
+		scan := m.scanDirectory()
 		if _, err := m.Runner.Run(ctx, "s6-svscanctl", "-a", scan); err != nil {
 			return false, fmt.Errorf("reload s6 service scan: %w", err)
 		}
@@ -710,20 +766,21 @@ func (m *Manager) Disable(ctx context.Context) error {
 		_, e := m.Runner.Run(ctx, "rc-update", "del", m.Spec.InternalName, "default")
 		return e
 	case Runit, S6:
-		link := filepath.Join(m.Spec.ScanDir, m.Spec.InternalName)
+		scan := m.scanDirectory()
+		link := filepath.Join(scan, m.Spec.InternalName)
 		e := m.FS.Remove(link)
 		if e != nil && !errors.Is(e, os.ErrNotExist) {
 			return e
 		}
 		if m.Kind == S6 {
-			_, e = m.Runner.Run(ctx, "s6-svscanctl", "-a", m.Spec.ScanDir)
+			_, e = m.Runner.Run(ctx, "s6-svscanctl", "-a", scan)
 		}
 		return e
 	case Launchd:
 		_, e := m.Runner.Run(ctx, "launchctl", "unload", m.DefinitionPath())
 		return e
 	case LaunchAgent:
-		_, e := m.Runner.Run(ctx, "launchctl", "bootout", "gui/"+os.Getenv("UID"), m.DefinitionPath())
+		_, e := m.Runner.Run(ctx, "launchctl", "bootout", "gui/"+strconv.Itoa(os.Getuid()), m.DefinitionPath())
 		return e
 	case BSDRCD:
 		_, e := m.Runner.Run(ctx, "sysrc", m.Spec.InternalName+"_enable=NO")

@@ -119,14 +119,19 @@ func runMaintenanceConfig(args []string, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	configSource := config.ConfigSource{Kind: "default"}
-	if hasFlag(startup, "config") {
-		configSource = config.ConfigSource{Kind: "flag", Name: "--config"}
-	} else if os.Getenv("CONFIG_DIR") != "" {
-		configSource = config.ConfigSource{Kind: "environment", Name: "CONFIG_DIR"}
+	if os.Getenv("CONFIG_DIR") != "" || hasFlag(startup, "config") {
+		group, ok := settings.values["environment"].(map[string]any)
+		if !ok {
+			group = make(map[string]any)
+		}
+		group["CONFIG_DIR"] = overrides.configDir
+		settings.values["environment"] = group
+		source := config.ConfigSource{Kind: "environment"}
+		if hasFlag(startup, "config") {
+			source = config.ConfigSource{Kind: "flag", Name: "--config"}
+		}
+		settings.sources["environment.CONFIG_DIR"] = source
 	}
-	setDottedValue(settings.values, "config.dir", overrides.configDir)
-	settings.sources["config.dir"] = configSource
 	if databaseDir := os.Getenv("DATABASE_DIR"); databaseDir != "" {
 		group, ok := settings.values["environment"].(map[string]any)
 		if !ok {
@@ -136,6 +141,21 @@ func runMaintenanceConfig(args []string, output io.Writer) error {
 		settings.values["environment"] = group
 		settings.sources["environment.DATABASE_DIR"] = config.ConfigSource{Kind: "environment"}
 	}
+	group, ok := settings.values["environment"].(map[string]any)
+	if !ok {
+		group = make(map[string]any)
+	}
+	if domain := strings.TrimSpace(os.Getenv("DOMAIN")); domain != "" {
+		group["DOMAIN"] = domain
+		settings.sources["environment.DOMAIN"] = config.ConfigSource{Kind: "environment"}
+	}
+	group["TZ"] = resolveServerTimeZone(os.Getenv, nil).String()
+	settings.values["environment"] = group
+	source := "default"
+	if strings.TrimSpace(os.Getenv("TZ")) != "" {
+		source = "environment"
+	}
+	settings.sources["environment.TZ"] = config.ConfigSource{Kind: source}
 	return writeMaintenanceConfig(settings.values, settings.sources, output)
 }
 
@@ -178,23 +198,21 @@ func maintenanceEnvironmentName(key string) string {
 		return "PORT"
 	case "server.address":
 		return "LISTEN"
-	case "server.fqdn":
-		return "DOMAIN"
 	case "server.mode":
 		return "MODE"
 	case "data.dir":
 		return "DATA_DIR"
 	case "cache.dir":
 		return "CACHE_DIR"
-	case "log.dir":
+	case "logging.dir":
 		return "LOG_DIR"
 	case "backup.dir":
 		return "BACKUP_DIR"
 	case "provider.api_key":
 		return "CASAI_PROVIDER_API_KEY"
-	case "output.color":
+	case "terminal.color":
 		return "CASAI_OUTPUT_COLOR"
-	case "output.emoji":
+	case "terminal.emoji":
 		return "CASAI_OUTPUT_EMOJI"
 	default:
 		return ""

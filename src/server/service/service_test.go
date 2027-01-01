@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,22 @@ func (f *fakeRunner) Run(_ context.Context, n string, args ...string) ([]byte, e
 		return nil, errors.New("injected failure")
 	}
 	return []byte("ok"), nil
+}
+
+type processRunner struct {
+	fakeRunner
+	processOutput []byte
+}
+
+func (f *processRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if name == "pgrep" {
+		f.calls = append(f.calls, append([]string{name}, args...))
+		if f.fail == name {
+			return nil, errors.New("injected failure")
+		}
+		return append([]byte(nil), f.processOutput...), nil
+	}
+	return f.fakeRunner.Run(ctx, name, args...)
 }
 
 type fakeFS struct {
@@ -106,6 +123,47 @@ func TestDetectLinuxOrderAndOpenRCAvoidsSysV(t *testing.T) {
 	}
 }
 
+func TestDetectDoesNotSelectInstalledButInactiveRunit(t *testing.T) {
+	fs := newFakeFS()
+	fs.files["/etc/runit"] = os.ModeDir | 0755
+	fs.files["/etc/init.d"] = os.ModeDir | 0755
+	runner := &fakeRunner{fail: "pgrep"}
+	kind, err := Detect(context.Background(), "linux", runner, fs)
+	if err != nil || kind != SysVinit {
+		t.Fatalf("Detect() = %q, %v; want SysVinit when runit is not running", kind, err)
+	}
+}
+
+func TestDiscoverScanDirUsesRunningSupervisorArgument(t *testing.T) {
+	for _, test := range []struct {
+		kind    ManagerKind
+		process string
+		want    string
+	}{
+		{Runit, "runsvdir", "/custom/runit/services"},
+		{S6, "s6-svscan", "/custom/s6/services"},
+	} {
+		t.Run(string(test.kind), func(t *testing.T) {
+			fs := newFakeFS()
+			fs.data["/proc/42/cmdline"] = []byte("/usr/bin/" + test.process + "\x00--verbose\x00" + test.want + "\x00")
+			runner := &processRunner{processOutput: []byte("42\n")}
+			if got := discoverScanDir(context.Background(), test.kind, runner, fs); got != test.want {
+				t.Fatalf("discoverScanDir() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestDiscoverRunitScanDirUsesFirstExistingFallback(t *testing.T) {
+	fs := newFakeFS()
+	fs.files["/etc/service"] = os.ModeDir | 0755
+	fs.files["/service"] = os.ModeDir | 0755
+	runner := &processRunner{fakeRunner: fakeRunner{fail: "pgrep"}}
+	if got := discoverScanDir(context.Background(), Runit, runner, fs); got != "/etc/service" {
+		t.Fatalf("discoverScanDir() = %q, want first existing fallback", got)
+	}
+}
+
 func TestRenderSystemdIncludesSystemModeAndWritablePaths(t *testing.T) {
 	m := &Manager{Spec: testSpec(), Kind: Systemd}
 	got, e := m.Render()
@@ -125,9 +183,29 @@ func TestRenderOpenRCCreatesPIDDirectoryParentBeforeChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "checkpath -d -m 0755 '/var/run/casapps' '/var/run/casapps/casai' '/var/log/casapps/casai'"
-	if !strings.Contains(definition, want) {
-		t.Fatalf("OpenRC start_pre does not create the PID parent before its child: %s", definition)
+	for _, want := range []string{
+		"checkpath -d -m 0755 '/var/run/casapps' '/var/log/casapps'",
+		"checkpath -d -m 0755 -o casai:casai '/var/run/casapps/casai' '/var/log/casapps/casai'",
+	} {
+		if !strings.Contains(definition, want) {
+			t.Fatalf("OpenRC start_pre missing %q: %s", want, definition)
+		}
+	}
+}
+
+func TestRenderSysVCreatesAndOwnsLogDirectory(t *testing.T) {
+	manager := &Manager{Spec: testSpec(), Kind: SysVinit}
+	definition, err := manager.Render()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"DAEMON_USER=casai", "mkdir -p \"$(dirname \"$LOGFILE\")\"",
+		"chown -R \"$DAEMON_USER:$DAEMON_USER\"", "--no-close >> \"$LOGFILE\" 2>&1",
+	} {
+		if !strings.Contains(definition, want) {
+			t.Errorf("SysV definition missing %q: %s", want, definition)
+		}
 	}
 }
 
@@ -297,7 +375,7 @@ func TestManagerActionCoversServiceBackends(t *testing.T) {
 			}
 			for _, action := range []string{"start", "stop", "restart", "reload", "status"} {
 				_, err := manager.Action(context.Background(), action)
-				if (kind == Launchd || kind == LaunchAgent || kind == TaskScheduler) && action == "restart" {
+				if (kind == Launchd || kind == TaskScheduler) && action == "restart" {
 					if err == nil {
 						t.Errorf("%s unexpectedly supports %s", kind, action)
 					}
@@ -311,6 +389,18 @@ func TestManagerActionCoversServiceBackends(t *testing.T) {
 				t.Fatal("unsupported service action succeeded")
 			}
 		})
+	}
+}
+
+func TestLaunchAgentRestartUsesKickstartKill(t *testing.T) {
+	runner := &fakeRunner{}
+	manager := &Manager{Spec: testSpec(), Kind: LaunchAgent, Runner: runner}
+	if err := manager.Restart(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"launchctl", "kickstart", "-k", "gui/" + strconv.Itoa(os.Getuid()) + "/io.github.casapps.casai"}
+	if len(runner.calls) != 1 || strings.Join(runner.calls[0], "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("launch agent restart call = %#v, want %#v", runner.calls, want)
 	}
 }
 

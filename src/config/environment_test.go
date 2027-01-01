@@ -25,12 +25,12 @@ func TestEnvironmentOverridesUsesEveryStartKeys(t *testing.T) {
 	}
 	got := EnvironmentOverrides(func(key string) string { return values[key] }, "casai", func(string) {})
 	want := map[string]any{
-		"server":   map[string]any{"port": "64580", "address": "127.0.0.1", "fqdn": "casai.example", "mode": "development"},
+		"server":   map[string]any{"port": "64580", "address": "127.0.0.1", "mode": "development"},
 		"data":     map[string]any{"dir": "/srv/casai/data"},
-		"log":      map[string]any{"dir": "/srv/casai/log"},
+		"logging":  map[string]any{"dir": "/srv/casai/log"},
 		"cache":    map[string]any{"dir": "/srv/casai/cache"},
 		"backup":   map[string]any{"dir": "/srv/casai/backup"},
-		"output":   map[string]any{"color": "off", "emoji": "no"},
+		"terminal": map[string]any{"color": "off", "emoji": "no"},
 		"provider": map[string]any{"api_key": "provider-secret"},
 	}
 	if !reflect.DeepEqual(got, want) {

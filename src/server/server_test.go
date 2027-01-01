@@ -1,20 +1,38 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/casapps/casai/src/server/api"
 	"github.com/casapps/casai/src/server/auth"
+	"github.com/casapps/casai/src/server/database"
 	"github.com/casapps/casai/src/server/web"
 )
+
+func TestAuditUserAgentMiddlewareAddsRequestContext(t *testing.T) {
+	seen := ""
+	source := ""
+	handler := auditUserAgentMiddleware(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		seen = database.AuditUserAgentFromContext(request.Context())
+		source = database.AuditSourceFromContext(request.Context())
+	}))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/action", nil)
+	request.Header.Set("User-Agent", "client/2.0")
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+	if seen != "client/2.0" || source != "api" {
+		t.Fatalf("audit request context = (%q, %q), want (client/2.0, api)", seen, source)
+	}
+}
 
 func TestNewHandlerHealthRoutes(t *testing.T) {
 	for _, route := range []string{"/server/healthz", "/api/v1/server/healthz"} {
@@ -179,10 +197,121 @@ func TestReportingHeadersApplyToPagesAndAPIResponses(t *testing.T) {
 	}
 }
 
+func TestProductionMiddlewareOrderAndRequestIDReuse(t *testing.T) {
+	const operator = "adm_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	const requestID = "00000000-0000-4000-8000-000000000001"
+	var order []string
+	var innerRequestID string
+	wrap := func(name string) func(http.Handler) http.Handler {
+		return func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				order = append(order, name)
+				next.ServeHTTP(writer, request)
+			})
+		}
+	}
+	options := web.Options{
+		MetricsMiddleware: func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				if got := api.RequestID(request.Context()); got != requestID || request.Header.Get("X-Request-ID") != requestID {
+					t.Errorf("logging received request ID %q and header %q", got, request.Header.Get("X-Request-ID"))
+				}
+				order = append(order, "logging")
+				next.ServeHTTP(writer, request)
+			})
+		},
+		SecurityHeadersFor: func(*http.Request) http.Header {
+			order = append(order, "security-headers")
+			return http.Header{"X-Test-Security": []string{"present"}}
+		},
+		AllowlistMiddleware: wrap("allowlist"),
+		BlocklistMiddleware: wrap("blocklist"),
+		RateLimitMiddleware: wrap("rate-limit"),
+		GeoIPMiddleware:     wrap("geoip"),
+		AuthenticationResult: func(_ string, status string) {
+			if status == "success" {
+				order = append(order, "authentication")
+			}
+		},
+		AuthenticationAttempt: func(request *http.Request, _ bool) (bool, int) {
+			innerRequestID = api.RequestID(request.Context())
+			return false, 0
+		},
+	}
+	handler := NewHandlerWithOptions(false, auth.NewAuthenticator(operator, nil), options)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/auth/check", nil)
+	request.Header.Set("X-Request-ID", requestID)
+	request.Header.Set("Authorization", "Bearer "+operator)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	want := []string{"logging", "security-headers", "allowlist", "blocklist", "rate-limit", "geoip", "authentication"}
+	if response.Code != http.StatusOK || response.Header().Get("X-Request-ID") != requestID || response.Header().Get("X-Test-Security") != "present" {
+		t.Fatalf("response = %d headers %#v", response.Code, response.Header())
+	}
+	if !reflect.DeepEqual(order, want) {
+		t.Fatalf("production middleware order = %#v, want %#v", order, want)
+	}
+	if innerRequestID != requestID {
+		t.Fatalf("API middleware replaced request ID with %q, want the validated ID %q", innerRequestID, requestID)
+	}
+}
+
+func TestProductionMiddlewareAttachesRequestIDToNormalizationAndPathErrors(t *testing.T) {
+	const requestID = "00000000-0000-4000-8000-000000000001"
+	var logged int
+	handler := NewHandlerWithOptions(false, nil, web.Options{
+		SecurityHeadersFor: func(*http.Request) http.Header {
+			return http.Header{"X-Test-Security": []string{"present"}}
+		},
+		ReportingHeadersFor: func(*http.Request) http.Header {
+			return http.Header{"Reporting-Endpoints": []string{`default="https://example.test/reports"`}}
+		},
+		MetricsMiddleware: func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				logged++
+				if api.RequestID(request.Context()) != requestID {
+					t.Errorf("logging did not receive request ID: %q", api.RequestID(request.Context()))
+				}
+				next.ServeHTTP(writer, request)
+			})
+		},
+	})
+	for _, test := range []struct {
+		name     string
+		method   string
+		path     string
+		status   int
+		location string
+	}{
+		{name: "normalization redirect", method: http.MethodPost, path: "/api/v1/server/healthz/?source=test", status: http.StatusPermanentRedirect, location: "/api/v1/server/healthz?source=test"},
+		{name: "traversal rejection", method: http.MethodGet, path: "/api/v1/%2e%2e/secret", status: http.StatusBadRequest},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(test.method, test.path, nil)
+			request.Header.Set("X-Request-ID", requestID)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != test.status || response.Header().Get("X-Request-ID") != requestID {
+				t.Fatalf("response = %d headers %#v, want status %d and request ID", response.Code, response.Header(), test.status)
+			}
+			if test.location != "" && response.Header().Get("Location") != test.location {
+				t.Fatalf("Location = %q, want %q", response.Header().Get("Location"), test.location)
+			}
+			if response.Header().Get("X-Test-Security") != "present" || response.Header().Get("Reporting-Endpoints") == "" {
+				t.Errorf("early response omitted security or reporting headers: %#v", response.Header())
+			}
+		})
+	}
+	if logged != 2 {
+		t.Fatalf("logging ran %d times, want once for each early response", logged)
+	}
+}
+
 func TestSecurityHeadersFollowAI11DefaultsAndCSPMode(t *testing.T) {
-	request := httptest.NewRequest(http.MethodGet, "https://casai.example.test/server/about", nil)
+	t.Setenv("DOMAIN", "casai.example.com,alias.example.net")
+	request := httptest.NewRequest(http.MethodGet, "https://casai.example.com/server/about", nil)
 	publicURLs := func(*http.Request) []string {
-		return []string{"https://casai.example.test", "https://alias.example.test"}
+		return []string{"https://casai.example.com", "https://alias.example.net"}
 	}
 	headers := securityHeadersFor(request, publicURLs, nil)
 	for name, want := range map[string]string{
@@ -202,39 +331,52 @@ func TestSecurityHeadersFollowAI11DefaultsAndCSPMode(t *testing.T) {
 		}
 	}
 	policy := headers.Get("Content-Security-Policy")
-	for _, directive := range []string{"default-src 'self'", "script-src 'self'", "connect-src 'self' https://casai.example.test https://alias.example.test", "frame-ancestors 'self' https://casai.example.test https://alias.example.test", "upgrade-insecure-requests", "report-to default", "report-uri /api/v1/server/reports/csp"} {
+	for _, directive := range []string{"default-src 'self'", "script-src 'self'", "frame-ancestors 'self'", "upgrade-insecure-requests", "report-to default", "report-uri /api/v1/server/reports/csp"} {
 		if !strings.Contains(policy, directive) {
 			t.Errorf("CSP omitted %q: %s", directive, policy)
+		}
+	}
+	for _, origin := range []string{"https://alias.example.net", "https://casai.example.com"} {
+		if !strings.Contains(policy, origin) {
+			t.Errorf("CSP connect-src omitted %q: %s", origin, policy)
 		}
 	}
 	if got := securityHeadersFor(request, publicURLs, map[string]any{"web": map[string]any{"csp": map[string]any{"enabled": true, "mode": "report-only", "reports_enabled": false}}}); got.Get("Content-Security-Policy-Report-Only") == "" || got.Get("Content-Security-Policy") != "" || strings.Contains(got.Get("Content-Security-Policy-Report-Only"), "report-uri") {
 		t.Fatalf("report-only CSP settings were not applied: %#v", got)
 	}
-	if got := securityHeadersFor(request, publicURLs, map[string]any{"web": map[string]any{"headers": map[string]any{"origin_agent_cluster": false}}}); got.Get("Origin-Agent-Cluster") != "?1" {
-		t.Fatalf("mandatory Origin-Agent-Cluster header was disabled: %#v", got)
+	if got := securityHeadersFor(request, publicURLs, map[string]any{"web": map[string]any{"headers": map[string]any{"origin_agent_cluster": false}}}); got.Get("Origin-Agent-Cluster") != "" {
+		t.Fatalf("Origin-Agent-Cluster should be omitted when disabled: %#v", got)
+	}
+	if got := securityHeadersFor(request, publicURLs, nil); got.Get("Origin-Agent-Cluster") != "?1" {
+		t.Fatalf("Origin-Agent-Cluster default = %q, want ?1", got.Get("Origin-Agent-Cluster"))
 	}
 }
 
 func TestContactCaptchaCSPIsProviderAndPageScoped(t *testing.T) {
-	values := map[string]any{"page": map[string]any{"contact": map[string]any{
-		"captcha": "recaptcha", "captcha_site_key": "public-site-key", "captcha_secret_key": "private-secret",
-	}}}
+	values := map[string]any{"page": map[string]any{"contact": map[string]any{"captcha": map[string]any{
+		"provider": "recaptcha", "site_key": "public-site-key", "secret_key": "private-secret",
+	}}}}
 	contactRequest := httptest.NewRequest(http.MethodGet, "https://casai.example.test/server/contact", nil)
 	policy := securityHeadersFor(contactRequest, nil, values).Get("Content-Security-Policy")
 	for _, directive := range []string{
 		"script-src 'self' https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/",
 		"frame-src 'self' https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/",
-		"connect-src 'self' https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/",
 	} {
 		if !strings.Contains(policy, directive) {
 			t.Errorf("configured reCAPTCHA policy omitted %q: %s", directive, policy)
+		}
+	}
+	connectDirective := strings.Split(strings.SplitN(policy, "connect-src ", 2)[1], ";")[0]
+	for _, origin := range []string{"https://www.google.com/recaptcha/", "https://www.gstatic.com/recaptcha/"} {
+		if !strings.Contains(connectDirective, origin) {
+			t.Errorf("configured reCAPTCHA connect-src omitted %q: %s", origin, policy)
 		}
 	}
 	otherRequest := httptest.NewRequest(http.MethodGet, "https://casai.example.test/server/privacy", nil)
 	if otherPolicy := securityHeadersFor(otherRequest, nil, values).Get("Content-Security-Policy"); strings.Contains(otherPolicy, "google.com") || strings.Contains(otherPolicy, "gstatic.com") {
 		t.Fatalf("reCAPTCHA hosts leaked to a page without the widget: %s", otherPolicy)
 	}
-	values["page"].(map[string]any)["contact"].(map[string]any)["captcha"] = "hcaptcha"
+	values["page"].(map[string]any)["contact"].(map[string]any)["captcha"].(map[string]any)["provider"] = "hcaptcha"
 	hcaptchaPolicy := securityHeadersFor(contactRequest, nil, values).Get("Content-Security-Policy")
 	if !strings.Contains(hcaptchaPolicy, "https://hcaptcha.com https://*.hcaptcha.com") || strings.Contains(hcaptchaPolicy, "google.com") {
 		t.Fatalf("hCaptcha policy did not remain provider-specific: %s", hcaptchaPolicy)
@@ -268,7 +410,7 @@ func TestCSPReportLoggingHonorsEnabledAndSampleRate(t *testing.T) {
 
 func TestSecurityEventLoggerAppendsPrivateJSONEvents(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "security.log")
-	securityEventLogger(path, nil)("security.browser_report", "ip", "192.0.2.10", "route", "nel", "report_count", 2)
+	securityEventLogger(path, "json", nil)("security.browser_report", "ip", "192.0.2.10", "route", "nel", "report_count", 2)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -351,45 +493,19 @@ func TestHealthPayloadNegotiatesAcrossMachineRoutes(t *testing.T) {
 	}
 }
 
-func TestOpenAPIRouteReflectsRegisteredPageAndHealthRoutes(t *testing.T) {
-	response := httptest.NewRecorder()
-	NewHandler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/server/swagger", nil))
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET OpenAPI returned %d: %s", response.Code, response.Body.String())
-	}
-	if response.Header().Get("Content-Type") != "application/json; charset=utf-8" {
-		t.Fatalf("OpenAPI Content-Type = %q", response.Header().Get("Content-Type"))
-	}
-	for _, route := range []string{"/api/v1/server/healthz", "/api/v1/server/about", "/api/v1/server/help/mcp", "/api/v1/server/security", "/api/v1/server/security/policy", "/api/v1/server/security/thanks", "/api/v1/server/auth/check", "/api/v1/server/reports/{name}"} {
-		if !strings.Contains(response.Body.String(), route) {
-			t.Errorf("OpenAPI document omitted registered route %q", route)
-		}
-	}
-	for _, mediaType := range []string{"application/csp-report", "application/json", "application/reports+json"} {
-		if !strings.Contains(response.Body.String(), mediaType) {
-			t.Errorf("OpenAPI document omitted report request media type %q", mediaType)
-		}
-	}
-	if !strings.Contains(response.Body.String(), `"BearerAuth"`) || !strings.Contains(response.Body.String(), `"requestBody"`) {
-		t.Fatal("OpenAPI document omitted bearer or report request-body contract")
-	}
-}
-
-func TestOpenAPIUnversionedAliasMatchesCanonicalResponse(t *testing.T) {
+func TestHealthUnversionedAliasMatchesCanonicalResponse(t *testing.T) {
 	handler := NewHandler()
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/swagger", nil)
+	requestID := "00000000-0000-4000-8000-000000000002"
+	canonicalRequest := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
+	canonicalRequest.Header.Set("X-Request-ID", requestID)
 	canonical := httptest.NewRecorder()
-	handler.ServeHTTP(canonical, request)
+	handler.ServeHTTP(canonical, canonicalRequest)
+	aliasRequest := httptest.NewRequest(http.MethodGet, "/api/healthz", nil)
+	aliasRequest.Header.Set("X-Request-ID", requestID)
 	alias := httptest.NewRecorder()
-	handler.ServeHTTP(alias, httptest.NewRequest(http.MethodGet, "/api/swagger", nil))
-	if alias.Code != canonical.Code {
-		t.Fatalf("alias status = %d, canonical status = %d", alias.Code, canonical.Code)
-	}
-	if alias.Header().Get("Content-Type") != canonical.Header().Get("Content-Type") {
-		t.Fatalf("alias Content-Type = %q, canonical Content-Type = %q", alias.Header().Get("Content-Type"), canonical.Header().Get("Content-Type"))
-	}
-	if alias.Body.String() != canonical.Body.String() {
-		t.Fatal("OpenAPI alias response body differs from its canonical route")
+	handler.ServeHTTP(alias, aliasRequest)
+	if alias.Code != canonical.Code || !reflect.DeepEqual(alias.Header(), canonical.Header()) || alias.Body.String() != canonical.Body.String() {
+		t.Fatalf("health alias differs: canonical=%d %#v %q; alias=%d %#v %q", canonical.Code, canonical.Header(), canonical.Body.String(), alias.Code, alias.Header(), alias.Body.String())
 	}
 }
 
@@ -421,6 +537,235 @@ func TestProjectAdminNetworkRoutesAreAbsent(t *testing.T) {
 	}
 }
 
+func TestCORSDefaultPreflightUsesRegisteredRouteMethods(t *testing.T) {
+	handler := NewHandler()
+	request := httptest.NewRequest(http.MethodOptions, "/api/v1/server/healthz", nil)
+	request.Header.Set("Origin", "https://outside.example.test")
+	request.Header.Set("Access-Control-Request-Method", http.MethodGet)
+	request.Header.Set("Access-Control-Request-Headers", "authorization")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("known-route preflight status = %d, want 204", response.Code)
+	}
+	if response.Header().Get("Access-Control-Allow-Origin") != "*" || response.Header().Get("Access-Control-Allow-Credentials") != "" {
+		t.Fatalf("wildcard CORS headers = %#v", response.Header())
+	}
+	if response.Header().Get("Access-Control-Allow-Methods") != "GET, HEAD, OPTIONS" {
+		t.Fatalf("health preflight methods = %q", response.Header().Get("Access-Control-Allow-Methods"))
+	}
+	if response.Header().Get("Access-Control-Allow-Headers") != corsAllowedHeaders || response.Header().Get("Access-Control-Max-Age") != "86400" {
+		t.Fatalf("preflight header policy = %#v", response.Header())
+	}
+	if response.Body.Len() != 0 {
+		t.Fatalf("preflight body = %q, want empty", response.Body.String())
+	}
+}
+
+func TestCORSListPolicyAddsDomainAndRejectsUnknownRouteOrMethod(t *testing.T) {
+	t.Setenv("DOMAIN", "domain.example.com")
+	handler := NewHandlerWithOptions(false, nil, web.Options{CORSPolicy: "https://listed.example.test", CORSConfigured: true})
+	preflight := func(path, origin, method string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodOptions, path, nil)
+		request.Header.Set("Origin", origin)
+		request.Header.Set("Access-Control-Request-Method", method)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	listed := preflight("/api/v1/server/healthz", "https://listed.example.test", http.MethodGet)
+	if listed.Code != http.StatusNoContent || listed.Header().Get("Access-Control-Allow-Origin") != "https://listed.example.test" || listed.Header().Get("Access-Control-Allow-Credentials") != "true" || !strings.Contains(listed.Header().Get("Vary"), "Origin") {
+		t.Fatalf("listed-origin preflight = %d %#v", listed.Code, listed.Header())
+	}
+	domain := preflight("/api/v1/server/healthz", "https://domain.example.com", http.MethodGet)
+	if domain.Code != http.StatusNoContent || domain.Header().Get("Access-Control-Allow-Origin") != "https://domain.example.com" {
+		t.Fatalf("DOMAIN additive preflight = %d %#v", domain.Code, domain.Header())
+	}
+	private := NewHandlerWithOptions(false, nil, web.Options{CORSPolicy: "http://127.0.0.1:8080", CORSConfigured: true})
+	privateRequest := httptest.NewRequest(http.MethodOptions, "/api/v1/server/healthz", nil)
+	privateRequest.Header.Set("Origin", "http://127.0.0.1:8080")
+	privateRequest.Header.Set("Access-Control-Request-Method", http.MethodGet)
+	privateResponse := httptest.NewRecorder()
+	private.ServeHTTP(privateResponse, privateRequest)
+	if privateResponse.Code != http.StatusNoContent || privateResponse.Header().Get("Access-Control-Allow-Origin") != "http://127.0.0.1:8080" {
+		t.Fatalf("explicit private origin = %d %#v", privateResponse.Code, privateResponse.Header())
+	}
+	unknown := preflight("/not-registered", "https://listed.example.test", http.MethodGet)
+	if unknown.Code != http.StatusNotFound || unknown.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("unknown-route preflight = %d %#v", unknown.Code, unknown.Header())
+	}
+	wrongMethod := preflight("/api/v1/server/healthz", "https://listed.example.test", http.MethodDelete)
+	if wrongMethod.Code != http.StatusMethodNotAllowed || wrongMethod.Header().Get("Access-Control-Allow-Origin") != "" || wrongMethod.Header().Get("Allow") != "GET, HEAD, OPTIONS" {
+		t.Fatalf("unsupported-method preflight = %d %#v", wrongMethod.Code, wrongMethod.Header())
+	}
+	denied := preflight("/api/v1/server/healthz", "https://unlisted.example.test", http.MethodGet)
+	if denied.Code != http.StatusForbidden || denied.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("unlisted-origin preflight = %d %#v", denied.Code, denied.Header())
+	}
+	malformed := preflight("/api/v1/server/healthz", "null", http.MethodGet)
+	if malformed.Code != http.StatusForbidden || malformed.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("malformed-origin preflight = %d %#v", malformed.Code, malformed.Header())
+	}
+}
+
+func TestCORSActualMethodAndDisabledPolicy(t *testing.T) {
+	handler := NewHandlerWithOptions(false, nil, web.Options{CORSPolicy: "https://allowed.example.test", CORSConfigured: true})
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/healthz", nil)
+	request.Header.Set("Origin", "https://allowed.example.test")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusMethodNotAllowed || response.Header().Get("Access-Control-Allow-Origin") != "https://allowed.example.test" || response.Header().Get("Access-Control-Allow-Credentials") != "true" {
+		t.Fatalf("actual unsupported method = %d %#v", response.Code, response.Header())
+	}
+	disabled := NewHandlerWithOptions(false, nil, web.Options{CORSPolicy: "", CORSConfigured: true})
+	preflight := httptest.NewRequest(http.MethodOptions, "/api/v1/server/healthz", nil)
+	preflight.Header.Set("Origin", "https://allowed.example.test")
+	preflight.Header.Set("Access-Control-Request-Method", http.MethodGet)
+	response = httptest.NewRecorder()
+	disabled.ServeHTTP(response, preflight)
+	if response.Header().Get("Access-Control-Allow-Origin") != "" || response.Header().Get("Access-Control-Allow-Methods") != "" {
+		t.Fatalf("disabled CORS emitted headers: %#v", response.Header())
+	}
+}
+
+func TestCORSLearnedTrustedOriginAndLivePolicy(t *testing.T) {
+	previousLearner := currentOriginLearner()
+	learner, err := NewOriginLearner(newMemoryOriginStore(), nil, 1, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := learner.Observe(context.Background(), true, "learned.example.com:8443", "http", time.Now().UTC()); err != nil || !stored {
+		t.Fatalf("trusted origin observation = (%t, %v), want persisted origin", stored, err)
+	}
+	setOriginLearner(learner)
+	t.Cleanup(func() { setOriginLearner(previousLearner) })
+
+	policy := ""
+	handler := NewHandlerWithOptions(false, nil, web.Options{CORSPolicyFor: func(*http.Request) string { return policy }})
+	request := httptest.NewRequest(http.MethodOptions, "/api/v1/server/healthz", nil)
+	request.Header.Set("Origin", "http://learned.example.com:8443")
+	request.Header.Set("Access-Control-Request-Method", http.MethodGet)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("empty live policy emitted CORS: %#v", response.Header())
+	}
+	policy = "remote"
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusNoContent || response.Header().Get("Access-Control-Allow-Origin") != "http://learned.example.com:8443" || response.Header().Get("Access-Control-Allow-Credentials") != "true" {
+		t.Fatalf("learned trusted origin preflight = %d %#v", response.Code, response.Header())
+	}
+}
+
+func TestCanonicalCORSOriginRejectsMalformedValues(t *testing.T) {
+	for _, invalid := range []string{"null", "https://example.test/path", "https://example.test?x=1", "https://user@example.test", "https://example.test:99999", "https://*.example.test", "javascript://example.test"} {
+		if normalized, ok := canonicalCORSOrigin(invalid); ok {
+			t.Errorf("canonicalCORSOrigin(%q) = %q, want invalid", invalid, normalized)
+		}
+	}
+	if normalized, ok := canonicalCORSOrigin("HTTP://127.0.0.1:80"); !ok || normalized != "http://127.0.0.1" {
+		t.Fatalf("private/default-port origin canonicalized to (%q, %t)", normalized, ok)
+	}
+}
+
+func TestCORSMethodPolicyCoversRegisteredAndOptionalRoutes(t *testing.T) {
+	emptyHandler := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	options := web.Options{
+		CORSPolicy:         "https://cors.example.test",
+		CORSConfigured:     true,
+		ContactEnabled:     true,
+		InstanceAction:     emptyHandler,
+		MetricsEnabled:     true,
+		MetricsRootEnabled: true,
+		MetricsPrometheus:  emptyHandler,
+		MetricsGrafana:     emptyHandler,
+		MetricsLoki:        emptyHandler,
+	}
+	handler, routes := newHandlerWithRouteInventory(true, nil, options)
+	for _, route := range routes {
+		path := route.Path
+		for strings.Contains(path, "{") {
+			start := strings.IndexByte(path, '{')
+			end := strings.IndexByte(path[start:], '}')
+			if end < 0 {
+				t.Fatalf("registered route has an invalid placeholder: %q", route.Path)
+			}
+			path = path[:start] + "sample" + path[start+end+1:]
+		}
+		methods := corsRouteMethods(path, routes, options, true)
+		if !containsMethod(methods, route.Method) {
+			t.Errorf("CORS methods for %s omit registered %s: %v", path, route.Method, methods)
+		}
+		if route.Method == http.MethodGet && !containsMethod(methods, http.MethodHead) {
+			t.Errorf("CORS methods for GET %s omit implicit HEAD: %v", path, methods)
+		}
+		request := httptest.NewRequest(http.MethodOptions, path, nil)
+		request.Header.Set("Origin", "https://cors.example.test")
+		request.Header.Set("Access-Control-Request-Method", route.Method)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusNoContent || !containsMethod(strings.Split(response.Header().Get("Access-Control-Allow-Methods"), ", "), route.Method) {
+			t.Errorf("registered route preflight %s %s = %d %q", route.Method, path, response.Code, response.Header().Get("Access-Control-Allow-Methods"))
+		}
+		if route.Method == http.MethodGet && !route.StateChangingGet {
+			getRequest := httptest.NewRequest(http.MethodGet, path, nil)
+			getResponse := httptest.NewRecorder()
+			handler.ServeHTTP(getResponse, getRequest)
+			headRequest := httptest.NewRequest(http.MethodHead, path, nil)
+			headResponse := httptest.NewRecorder()
+			handler.ServeHTTP(headResponse, headRequest)
+			if headResponse.Code != getResponse.Code {
+				t.Errorf("HEAD %s status %d differs from GET status %d", path, headResponse.Code, getResponse.Code)
+			}
+			if headResponse.Header().Get("Content-Type") != getResponse.Header().Get("Content-Type") {
+				t.Errorf("HEAD %s Content-Type %q differs from GET %q", path, headResponse.Header().Get("Content-Type"), getResponse.Header().Get("Content-Type"))
+			}
+			if headResponse.Body.Len() != 0 || headResponse.Header().Get("Set-Cookie") != "" {
+				t.Errorf("HEAD %s emitted body %q or Set-Cookie %q", path, headResponse.Body.String(), headResponse.Header().Get("Set-Cookie"))
+			}
+		}
+	}
+	for _, route := range []struct {
+		path   string
+		method string
+	}{
+		{"/server/preferences", http.MethodGet},
+		{"/server/preferences", http.MethodPost},
+		{"/server/preferences/sync", http.MethodPost},
+		{"/server/auth/login", http.MethodPost},
+		{"/server/auth/logout", http.MethodPost},
+		{"/server/consent", http.MethodPost},
+		{"/server/ccpa", http.MethodPost},
+		{"/server/announcements/dismiss", http.MethodPost},
+		{"/server/contact", http.MethodGet},
+		{"/server/contact", http.MethodPost},
+		{"/server/preferences/sync/import", http.MethodGet},
+		{"/server/agent/message", http.MethodPost},
+		{"/server/instances/input", http.MethodPost},
+		{"/server/instances/stream", http.MethodGet},
+		{"/server/metrics/grafana", http.MethodGet},
+		{"/metrics/loki", http.MethodGet},
+		{"/healthz", http.MethodGet},
+	} {
+		methods := corsRouteMethods(route.path, routes, options, true)
+		if !containsMethod(methods, route.method) {
+			t.Errorf("optional route %s methods %v omit %s", route.path, methods, route.method)
+		}
+		if route.method == http.MethodGet && !containsMethod(methods, http.MethodHead) {
+			t.Errorf("optional route %s methods %v omit implicit HEAD", route.path, methods)
+		}
+		request := httptest.NewRequest(http.MethodOptions, route.path, nil)
+		request.Header.Set("Origin", "https://cors.example.test")
+		request.Header.Set("Access-Control-Request-Method", route.method)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusNoContent || !containsMethod(strings.Split(response.Header().Get("Access-Control-Allow-Methods"), ", "), route.method) {
+			t.Errorf("public route preflight %s %s = %d %q", route.method, route.path, response.Code, response.Header().Get("Access-Control-Allow-Methods"))
+		}
+	}
+}
+
 func TestSecurityPageContractsDescribePublishedJSONShapes(t *testing.T) {
 	overview := pageRouteContract("security", true).Responses["200"].Schema.Properties["data"]
 	for _, field := range []string{"contacts", "expires", "pgp", "policy_url", "thanks_url"} {
@@ -446,13 +791,7 @@ func TestSecurityPageContractsDescribePublishedJSONShapes(t *testing.T) {
 	if !pgp["url"].Nullable || !pgp["fingerprint"].Nullable {
 		t.Errorf("security PGP key metadata must allow null when no key is available: %#v", pgp)
 	}
-	fields, err := api.BuildGraphQLFields([]api.Route{{Path: "/api/v1/server/security", Method: http.MethodGet, Handler: http.NotFoundHandler(), HeadHandler: http.NotFoundHandler(), Contract: pageRouteContract("security", true)}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(fields) != 1 || strings.Contains(fields[0].Result.Definition, "policyUrl: String!") || strings.Contains(fields[0].Result.Definition, "url: String!") {
-		t.Errorf("nullable security URLs became non-null GraphQL fields: %#v", fields)
-	}
+
 	policy := pageRouteContract("security/policy", true).Responses["200"].Schema.Properties["data"]
 	if policy.Properties["policy"].Type != "string" {
 		t.Errorf("security policy schema = %#v", policy.Properties["policy"])
@@ -463,26 +802,11 @@ func TestSecurityPageContractsDescribePublishedJSONShapes(t *testing.T) {
 	}
 }
 
-func TestPublicPageContractsDescribeTheirEnvelopeAndGraphQLRead(t *testing.T) {
+func TestPublicPageContractsDescribeTheirEnvelope(t *testing.T) {
 	contract := pageRouteContract("about", true)
 	schema := contract.Responses["200"].Schema
 	if schema.Properties["ok"].Type != "boolean" || schema.Properties["data"].Properties["title"].Type != "string" {
 		t.Fatalf("about response schema does not describe its success envelope: %#v", schema)
-	}
-	fields, err := api.BuildGraphQLFields([]api.Route{{Path: "/api/v1/server/about", Method: http.MethodGet, Handler: http.NotFoundHandler(), HeadHandler: http.NotFoundHandler(), Contract: contract}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(fields) != 1 || fields[0].Name != "about" || fields[0].Result.Expression != "AboutPageData" {
-		t.Fatalf("about GraphQL projection = %#v", fields)
-	}
-	contact := pageRouteContract("contact", true)
-	contactFields, err := api.BuildGraphQLFields([]api.Route{{Path: "/api/v1/server/contact", Method: http.MethodGet, Handler: http.NotFoundHandler(), HeadHandler: http.NotFoundHandler(), Contract: contact}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if contact.GraphQLSkip != "Stateful" || len(contactFields) != 0 {
-		t.Fatalf("stateful contact page was exposed in GraphQL: skip=%q fields=%#v", contact.GraphQLSkip, contactFields)
 	}
 }
 
@@ -497,29 +821,6 @@ func TestMCPRootAliasUsesTheAPIRegistryAndRequiresAuthentication(t *testing.T) {
 	handler.ServeHTTP(post, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)))
 	if post.Code != http.StatusUnauthorized || !strings.Contains(post.Body.String(), `"error":{"code":-32001`) {
 		t.Fatalf("unauthenticated POST /mcp result = %d %s", post.Code, post.Body.String())
-	}
-}
-
-func TestGraphQLServerRouteAndAliasDispatchPublicAPIRead(t *testing.T) {
-	handler := NewHandler()
-	paths := []string{"/api/v1/server/graphql", "/api/graphql"}
-	var canonical *httptest.ResponseRecorder
-	for _, route := range paths {
-		request := httptest.NewRequest(http.MethodPost, route, strings.NewReader(`{"query":"{ apiRoot { name api } }"}`))
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-Request-ID", "graphql-route-parity")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"name": "casai"`) {
-			t.Fatalf("POST %s returned %d: %s", route, response.Code, response.Body.String())
-		}
-		if canonical == nil {
-			canonical = response
-			continue
-		}
-		if response.Code != canonical.Code || response.Body.String() != canonical.Body.String() {
-			t.Fatalf("GraphQL alias response differs from canonical: %d %s", response.Code, response.Body.String())
-		}
 	}
 }
 

@@ -20,12 +20,7 @@ versioned API root is `/api/v1`.
 
 ## Protocol status
 
-The server includes an MCP help page at `/server/help/mcp`, an interactive
-Swagger UI at `/server/docs/swagger`, and an interactive GraphiQL explorer at
-`/server/docs/graphql`. The OpenAPI document is served at
-`/api/v1/server/swagger`, with `/api/swagger` as its direct alias. Query-only
-GraphQL is served at `/api/v1/server/graphql` and its `/api/graphql` alias; it
-exposes public reads and supports GET and POST requests. MCP Streamable HTTP is
+The server includes an MCP help page at `/server/help/mcp`. MCP Streamable HTTP is
 available at `/api/v1/server/mcp`, `/api/mcp`, and `/mcp` and uses the same
 bearer authentication as the API. MCP accepts POST only, requires protocol
 version `2026-07-28`, and has no initialize handshake or session state. Use a

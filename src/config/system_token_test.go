@@ -1,10 +1,36 @@
 package config
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
+
+func TestLockSystemTokenSerializesConcurrentRotations(t *testing.T) {
+	directory := t.TempDir()
+	first, err := LockSystemToken(context.Background(), directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if second, err := LockSystemToken(ctx, directory); err == nil {
+		_ = second.Close()
+		t.Fatal("second process acquired the system token lock while it was held")
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	third, err := LockSystemToken(context.Background(), directory)
+	if err != nil {
+		t.Fatalf("token lock was not released: %v", err)
+	}
+	if err := third.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestLoadOrCreateSystemTokenCreatesPrivateStableToken(t *testing.T) {
 	directory := t.TempDir()
@@ -79,5 +105,58 @@ func TestLoadOrCreateSystemTokenRejectsInvalidAndLinkedFiles(t *testing.T) {
 		return "", nil
 	}); err == nil {
 		t.Fatal("linked token file was accepted")
+	}
+}
+
+func TestReplaceSystemTokenIsAtomicPrivateAndRequiresExpectedCurrentValue(t *testing.T) {
+	directory := t.TempDir()
+	current := "sys_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	replacement := "sys_abcdefghijklmnopqrstuvwxyz012345"
+	if err := os.WriteFile(filepath.Join(directory, "user.token"), []byte(current), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReplaceSystemToken(directory, current, replacement); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadOrCreateSystemToken(directory, func() (string, error) {
+		t.Fatal("replacement token was missing")
+		return "", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != replacement {
+		t.Fatalf("stored token = %q, want replacement", got)
+	}
+	info, err := os.Stat(filepath.Join(directory, "user.token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("user.token mode = %04o, want 0600", info.Mode().Perm())
+	}
+	if err := ReplaceSystemToken(directory, current, "sys_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef"); err == nil {
+		t.Fatal("replacement accepted a stale expected token")
+	}
+}
+
+func TestReplaceSystemTokenRejectsInvalidReplacementAndLinkedFile(t *testing.T) {
+	directory := t.TempDir()
+	current := "sys_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	if err := os.WriteFile(filepath.Join(directory, "user.token"), []byte(current), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReplaceSystemToken(directory, current, "own_0123456789ABCDEFGHIJKLMNOPQRSTUV"); err == nil {
+		t.Fatal("replacement accepted a non-system token")
+	}
+	path := filepath.Join(directory, "user.token")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(directory, "missing"), path); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := ReplaceSystemToken(directory, current, "sys_abcdefghijklmnopqrstuvwxyz012345"); err == nil {
+		t.Fatal("replacement followed a linked token path")
 	}
 }

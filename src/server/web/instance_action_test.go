@@ -103,7 +103,7 @@ func TestInstanceActionRequiresResolvedSessionIdentity(t *testing.T) {
 
 func TestInstanceListUsesOnlyResolvedUserAndIsNotCached(t *testing.T) {
 	backend := &instanceActionBackendStub{}
-	handler := NewInstanceActionHandler(backend, fixedInstanceUser("alice"))
+	handler := NewInstanceActionHandler(backend, fixedInstanceUser("alice"), csrfTestSecretFor)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/server/instances", nil))
 	if response.Code != http.StatusOK || backend.listedUser != "alice" || response.Header().Get("Cache-Control") != "no-store" {
@@ -117,39 +117,55 @@ func TestInstanceListUsesOnlyResolvedUserAndIsNotCached(t *testing.T) {
 	}
 }
 
-func TestInstanceListIsMountedThroughPublicHandler(t *testing.T) {
-	backend := &instanceActionBackendStub{}
-	inner := NewInstanceActionHandler(backend, fixedInstanceUser("alice"))
-	handler := NewHandler(Options{InstanceAction: inner})
+func TestInstanceListPageIsMountedThroughPublicHandler(t *testing.T) {
+	inner := NewInstanceActionHandler(&instanceActionBackendStub{}, fixedInstanceUser("alice"), csrfTestSecretFor)
+	handler := NewHandler(Options{
+		IsAuthenticated: func(*http.Request) bool { return true },
+		AuthFor: func(*http.Request, string) AuthPageData {
+			return AuthPageData{Authenticated: true, Instances: []InstanceData{{ID: "Build", Title: "Build workspace", Surface: "TUI"}}, CreateURL: "/server/instances/create"}
+		},
+		InstanceAction: inner,
+	})
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/server/instances", nil))
-	if response.Code != http.StatusOK || backend.listedUser != "alice" {
-		t.Fatalf("status=%d listedUser=%q", response.Code, backend.listedUser)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Build workspace") || !strings.Contains(response.Body.String(), "/server/instances/create") {
+		t.Fatalf("status=%d body=%q", response.Code, response.Body.String())
 	}
 }
 
 func TestInstanceActionsRequireCSRFAndUseResolvedOwner(t *testing.T) {
 	backend := &instanceActionBackendStub{}
-	handler := NewInstanceActionHandler(backend, fixedInstanceUser("alice"))
+	handler := NewInstanceActionHandler(backend, fixedInstanceUser("alice"), csrfTestSecretFor)
 	withoutCSRF := httptest.NewRecorder()
 	handler.ServeHTTP(withoutCSRF, httptest.NewRequest(http.MethodPost, "/server/instances/close", strings.NewReader("instance=Build&user=bob")))
 	if withoutCSRF.Code != http.StatusForbidden || backend.closedUser != "" {
 		t.Fatalf("missing CSRF status=%d closedUser=%q", withoutCSRF.Code, backend.closedUser)
 	}
-	response := postInstanceAction(handler, "/server/instances/close", "csrf_token=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&instance=Build&user=bob")
+	response := postInstanceAction(handler, "/server/instances/close", "csrf_token="+csrfTestToken+"&instance=Build&user=bob")
 	if response.Code != http.StatusSeeOther || backend.closedUser != "alice" || backend.closedID != "Build" {
 		t.Fatalf("status=%d closed=%q/%q", response.Code, backend.closedUser, backend.closedID)
 	}
 }
 
+func TestInstanceActionLogsCSRFFailure(t *testing.T) {
+	var loggedPath string
+	handler := NewInstanceActionHandlerWithCSRF(&instanceActionBackendStub{}, fixedInstanceUser("alice"), csrfTestSecretFor, func(request *http.Request) {
+		loggedPath = request.URL.Path
+	})
+	response := postInstanceAction(handler, "/server/instances/close", "instance=Build")
+	if response.Code != http.StatusForbidden || loggedPath != "/server/instances/close" {
+		t.Fatalf("status=%d loggedPath=%q", response.Code, loggedPath)
+	}
+}
+
 func TestInstanceCreateAndAttachRedirectToSelectedInstance(t *testing.T) {
 	backend := &instanceActionBackendStub{}
-	handler := NewInstanceActionHandler(backend, fixedInstanceUser("alice"))
-	create := postInstanceAction(handler, "/server/instances/create", "csrf_token=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	handler := NewInstanceActionHandler(backend, fixedInstanceUser("alice"), csrfTestSecretFor)
+	create := postInstanceAction(handler, "/server/instances/create", "csrf_token="+csrfTestToken)
 	if create.Code != http.StatusSeeOther || create.Header().Get("Location") != "/?instance=NewBuild" || backend.createdUser != "alice" {
 		t.Fatalf("create status=%d location=%q user=%q", create.Code, create.Header().Get("Location"), backend.createdUser)
 	}
-	attach := postInstanceAction(handler, "/server/instances/attach", "csrf_token=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&instance=Build")
+	attach := postInstanceAction(handler, "/server/instances/attach", "csrf_token="+csrfTestToken+"&instance=Build")
 	if attach.Code != http.StatusSeeOther || attach.Header().Get("Location") != "/?instance=Build" || backend.attachedUser != "alice" || backend.attachedID != "Build" {
 		t.Fatalf("attach status=%d location=%q owner=%q id=%q", attach.Code, attach.Header().Get("Location"), backend.attachedUser, backend.attachedID)
 	}
@@ -157,12 +173,12 @@ func TestInstanceCreateAndAttachRedirectToSelectedInstance(t *testing.T) {
 
 func TestInstanceActionRejectsCrossSiteRedirectAndInvalidNames(t *testing.T) {
 	backend := &instanceActionBackendStub{}
-	handler := NewInstanceActionHandler(backend, fixedInstanceUser("alice"))
-	response := postInstanceAction(handler, "/server/instances/attach", "csrf_token=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&instance=../secret&return_to=https%3A%2F%2Fevil.example")
+	handler := NewInstanceActionHandler(backend, fixedInstanceUser("alice"), csrfTestSecretFor)
+	response := postInstanceAction(handler, "/server/instances/attach", "csrf_token="+csrfTestToken+"&instance=../secret&return_to=https%3A%2F%2Fevil.example")
 	if response.Code != http.StatusBadRequest || backend.attachedUser != "" {
 		t.Fatalf("status=%d attachedUser=%q", response.Code, backend.attachedUser)
 	}
-	response = postInstanceAction(handler, "/server/instances/create", "csrf_token=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&return_to=%2F%2Fevil.example")
+	response = postInstanceAction(handler, "/server/instances/create", "csrf_token="+csrfTestToken+"&return_to=%2F%2Fevil.example")
 	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/?instance=NewBuild" {
 		t.Fatalf("status=%d location=%q", response.Code, response.Header().Get("Location"))
 	}
@@ -170,17 +186,17 @@ func TestInstanceActionRejectsCrossSiteRedirectAndInvalidNames(t *testing.T) {
 
 func TestInstanceDetachRequiresCSRFAndUsesResolvedOwner(t *testing.T) {
 	backend := &instanceActionBackendStub{}
-	handler := NewInstanceActionHandler(backend, fixedInstanceUser("alice"))
+	handler := NewInstanceActionHandler(backend, fixedInstanceUser("alice"), csrfTestSecretFor)
 	withoutCSRF := httptest.NewRecorder()
 	handler.ServeHTTP(withoutCSRF, httptest.NewRequest(http.MethodPost, "/server/instances/detach", strings.NewReader("instance=Build&stream_id=s-1")))
 	if withoutCSRF.Code != http.StatusForbidden || backend.detachedUser != "" {
 		t.Fatalf("missing CSRF status=%d detachedUser=%q", withoutCSRF.Code, backend.detachedUser)
 	}
-	response := postInstanceAction(handler, "/server/instances/detach", "csrf_token=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&instance=Build&stream_id=s-1&user=bob")
+	response := postInstanceAction(handler, "/server/instances/detach", "csrf_token="+csrfTestToken+"&instance=Build&stream_id=s-1&user=bob")
 	if response.Code != http.StatusNoContent || backend.detachedUser != "alice" || backend.detachedID != "Build" || backend.detachedStream != "s-1" {
 		t.Fatalf("status=%d detached=%q/%q/%q", response.Code, backend.detachedUser, backend.detachedID, backend.detachedStream)
 	}
-	invalid := postInstanceAction(handler, "/server/instances/detach", "csrf_token=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&instance=../bad&stream_id=s-1")
+	invalid := postInstanceAction(handler, "/server/instances/detach", "csrf_token="+csrfTestToken+"&instance=../bad&stream_id=s-1")
 	if invalid.Code != http.StatusBadRequest {
 		t.Fatalf("invalid detach status=%d", invalid.Code)
 	}
@@ -188,17 +204,17 @@ func TestInstanceDetachRequiresCSRFAndUsesResolvedOwner(t *testing.T) {
 
 func TestInstanceInputAndResizeAreOwnerScopedAndValidated(t *testing.T) {
 	backend := &instanceActionBackendStub{}
-	handler := NewInstanceActionHandler(backend, fixedInstanceUser("alice"))
+	handler := NewInstanceActionHandler(backend, fixedInstanceUser("alice"), csrfTestSecretFor)
 	data := base64.StdEncoding.EncodeToString([]byte("hello\r\n"))
-	input := postInstanceAction(handler, "/server/instances/input", "csrf_token=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&instance=Build&stream_id=s-1&data="+url.QueryEscape(data)+"&user=bob")
+	input := postInstanceAction(handler, "/server/instances/input", "csrf_token="+csrfTestToken+"&instance=Build&stream_id=s-1&data="+url.QueryEscape(data)+"&user=bob")
 	if input.Code != http.StatusNoContent || backend.inputUser != "alice" || backend.inputStream != "Build:s-1" || string(backend.inputData) != "hello\r\n" {
 		t.Fatalf("input status=%d owner=%q stream=%q data=%q", input.Code, backend.inputUser, backend.inputStream, backend.inputData)
 	}
-	resize := postInstanceAction(handler, "/server/instances/resize", "csrf_token=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&instance=Build&stream_id=s-1&rows=40&cols=120")
+	resize := postInstanceAction(handler, "/server/instances/resize", "csrf_token="+csrfTestToken+"&instance=Build&stream_id=s-1&rows=40&cols=120")
 	if resize.Code != http.StatusOK || backend.resizeUser != "alice" || backend.resizeStream != "Build:s-1" || backend.resizeRows != 40 || backend.resizeCols != 120 {
 		t.Fatalf("resize status=%d owner=%q size=%dx%d", resize.Code, backend.resizeUser, backend.resizeRows, backend.resizeCols)
 	}
-	noJavaScriptInput := postInstanceAction(handler, "/server/instances/input", "csrf_token=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&instance=Build&data="+url.QueryEscape(data))
+	noJavaScriptInput := postInstanceAction(handler, "/server/instances/input", "csrf_token="+csrfTestToken+"&instance=Build&data="+url.QueryEscape(data))
 	if noJavaScriptInput.Code != http.StatusNoContent || backend.inputUser != "alice" || backend.inputStream != "Build:" {
 		t.Fatalf("no-JavaScript input status=%d owner=%q stream=%q", noJavaScriptInput.Code, backend.inputUser, backend.inputStream)
 	}
@@ -206,7 +222,7 @@ func TestInstanceInputAndResizeAreOwnerScopedAndValidated(t *testing.T) {
 
 func TestInstanceStreamSendsReadyOutputAndEOFEvents(t *testing.T) {
 	backend := &instanceActionBackendStub{stream: &instanceStreamStub{id: "s-1", reader: bytes.NewReader([]byte("terminal output"))}}
-	handler := NewInstanceActionHandler(backend, fixedInstanceUser("alice"))
+	handler := NewInstanceActionHandler(backend, fixedInstanceUser("alice"), csrfTestSecretFor)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/server/instances/stream?instance=Build", nil))
 	body := response.Body.String()
@@ -218,9 +234,22 @@ func TestInstanceStreamSendsReadyOutputAndEOFEvents(t *testing.T) {
 	}
 }
 
+func TestInstanceStreamHEADDoesNotCreateAnAttachment(t *testing.T) {
+	backend := &instanceActionBackendStub{}
+	handler := NewInstanceActionHandler(backend, fixedInstanceUser("alice"), csrfTestSecretFor)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodHead, "/server/instances/stream?instance=Build", nil))
+	if response.Code != http.StatusOK || response.Body.Len() != 0 || response.Header().Get("Content-Type") != "text/event-stream; charset=utf-8" || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("HEAD status=%d body=%q headers=%v", response.Code, response.Body.String(), response.Header())
+	}
+	if backend.listedUser != "alice" || backend.stream != nil {
+		t.Fatalf("HEAD did not stay read-only: listedUser=%q stream=%v", backend.listedUser, backend.stream)
+	}
+}
+
 func TestInstanceActionPropagatesBrokerErrorsWithoutDetails(t *testing.T) {
 	backend := &instanceActionBackendStub{err: ErrInstanceBrokerUnavailable}
-	handler := NewInstanceActionHandler(backend, fixedInstanceUser("alice"))
+	handler := NewInstanceActionHandler(backend, fixedInstanceUser("alice"), csrfTestSecretFor)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/server/instances", nil))
 	if response.Code != http.StatusServiceUnavailable || strings.Contains(response.Body.String(), "alice") {
@@ -237,7 +266,7 @@ func fixedInstanceUser(user string) InstanceUserResolver {
 func postInstanceAction(handler http.Handler, path, body string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	request.AddCookie(&http.Cookie{Name: "csrf_token", Value: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"})
+	request.AddCookie(&http.Cookie{Name: "csrf_token", Value: csrfTestToken})
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response

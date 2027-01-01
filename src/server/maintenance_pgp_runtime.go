@@ -66,12 +66,7 @@ func runMaintenancePGP(args []string) error {
 		}
 	}
 	ctx := context.Background()
-	store, err := database.Open(ctx, database.Config{
-		Driver: settings.databaseDriver,
-		URL:    settings.databaseURL,
-		Token:  settings.databaseToken,
-		Path:   filepath.Join(settings.databaseDir, "server.db"),
-	})
+	store, err := database.Open(ctx, databaseConfigForSettings(settings, "server"))
 	if err != nil {
 		return err
 	}
@@ -82,7 +77,7 @@ func runMaintenancePGP(args []string) error {
 	if err := attachMaintenanceAuditSink(store, settings); err != nil {
 		return err
 	}
-	manager, err := newRuntimePGPManager(ctx, settings, store, stringValueAtPath(settings.values, "server.fqdn", ""))
+	manager, err := newRuntimePGPManager(ctx, settings, store, resolvedFQDN())
 	if err != nil {
 		return err
 	}
@@ -98,7 +93,7 @@ func runMaintenancePGP(args []string) error {
 	if err != nil {
 		return err
 	}
-	keyservers := configuredPGPKeyservers(valueAtPath(settings.values, "web.security.keyservers"))
+	keyservers := configuredPGPKeyservers(valueAtPath(settings.values, "web.security_txt.keyservers"))
 	publisher := &PGPKeyserverPublisher{
 		Manager:         manager,
 		StatePath:       filepath.Join(settings.directories.Config, "security", "keyservers.state"),
@@ -140,7 +135,7 @@ func runMaintenanceSecurity(args []string) error {
 		}
 	}
 	ctx := context.Background()
-	store, err := database.Open(ctx, database.Config{Driver: settings.databaseDriver, URL: settings.databaseURL, Token: settings.databaseToken, Path: filepath.Join(settings.databaseDir, "server.db")})
+	store, err := database.Open(ctx, databaseConfigForSettings(settings, "server"))
 	if err != nil {
 		return err
 	}
@@ -165,7 +160,7 @@ func runMaintenanceSecurity(args []string) error {
 		if decodeErr != nil || len(encryptionKey) != 32 {
 			return errors.New("security.encryption_key is unavailable")
 		}
-		manager, managerErr := newRuntimePGPManager(ctx, settings, store, stringValueAtPath(settings.values, "server.fqdn", ""))
+		manager, managerErr := newRuntimePGPManager(ctx, settings, store, resolvedFQDN())
 		if managerErr != nil {
 			return managerErr
 		}

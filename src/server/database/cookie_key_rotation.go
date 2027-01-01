@@ -18,11 +18,17 @@ const (
 	cookiePreviousUntilKey = "cookie_signing_key_previous_until"
 )
 
+// ErrCookieKeyRotationDegraded reports a rotation deferred until the remote database recovers.
+var ErrCookieKeyRotationDegraded = errors.New("cookie signing key rotation requires the remote database")
+
 // RotateCookieSigningKey rotates the HMAC key when it is at least 90 days old.
 // A non-empty warning value reports an unparseable updated_at value.
 func (store *Store) RotateCookieSigningKey(ctx context.Context, now time.Time) (bool, string, error) {
 	if store == nil {
 		return false, "", errors.New("database unavailable")
+	}
+	if store.isDegraded() {
+		return false, "", ErrCookieKeyRotationDegraded
 	}
 	ctx = secretContext(ctx)
 	now = now.UTC()
@@ -40,26 +46,16 @@ func (store *Store) RotateCookieSigningKey(ctx context.Context, now time.Time) (
 		if err := tx.QueryRowContext(ctx, "SELECT value, updated_at FROM "+store.table("app_secrets")+" WHERE name = ?", cookieSigningKeyName).Scan(&currentValue, &currentUpdated); err != nil {
 			return fmt.Errorf("read cookie signing key: %w", err)
 		}
-		var previousValue, previousUntil string
+		var previousValue string
 		previousErr := tx.QueryRowContext(ctx, "SELECT value FROM "+store.table("app_secrets")+" WHERE name = ?", cookiePreviousKeyName).Scan(&previousValue)
-		untilErr := tx.QueryRowContext(ctx, "SELECT value FROM "+store.table("app_secrets")+" WHERE name = ?", cookiePreviousUntilKey).Scan(&previousUntil)
 		if previousErr == nil {
-			if errors.Is(untilErr, sql.ErrNoRows) {
-				return nil
-			}
-			if untilErr != nil {
-				return untilErr
-			}
-			until, parseErr := ParseSecretTimestamp(previousUntil)
-			if parseErr != nil || until.After(now) {
-				return nil
-			}
-			if _, err := tx.ExecContext(ctx, "DELETE FROM "+store.table("app_secrets")+" WHERE name = ? OR name = ?", cookiePreviousKeyName, cookiePreviousUntilKey); err != nil {
-				return err
-			}
+			return nil
 		} else if !errors.Is(previousErr, sql.ErrNoRows) {
 			return previousErr
-		} else if untilErr != nil && !errors.Is(untilErr, sql.ErrNoRows) {
+		}
+		var previousUntil string
+		untilErr := tx.QueryRowContext(ctx, "SELECT value FROM "+store.table("app_secrets")+" WHERE name = ?", cookiePreviousUntilKey).Scan(&previousUntil)
+		if untilErr != nil && !errors.Is(untilErr, sql.ErrNoRows) {
 			return untilErr
 		} else if untilErr == nil {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM "+store.table("app_secrets")+" WHERE name = ?", cookiePreviousUntilKey); err != nil {

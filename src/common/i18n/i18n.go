@@ -239,6 +239,34 @@ func FormatTimeInZone(value time.Time, language string, zone *time.Location) str
 	return formatted
 }
 
+// FormatDateInZone formats a date with the locale's date layout and digits.
+func FormatDateInZone(value time.Time, language string, zone *time.Location) string {
+	locale, err := Load(language)
+	if err != nil {
+		locale, _ = Load("en")
+	}
+	if zone == nil {
+		zone = time.UTC
+	}
+	layout := locale.Messages["format.date"]
+	if layout == "" {
+		layout = time.DateOnly
+	}
+	formatted := value.In(zone).Format(layout)
+	if digits := locale.Messages["format.digits"]; len([]rune(digits)) == 10 {
+		var result strings.Builder
+		for _, digit := range formatted {
+			if digit >= '0' && digit <= '9' {
+				result.WriteRune([]rune(digits)[digit-'0'])
+			} else {
+				result.WriteRune(digit)
+			}
+		}
+		formatted = result.String()
+	}
+	return formatted
+}
+
 type timeZoneContextKey struct{}
 
 func WithTimeZone(ctx context.Context, zone *time.Location) context.Context {
@@ -256,7 +284,41 @@ func FormatTime(r *http.Request, value time.Time, code string) string {
 	return FormatTimeInZone(value, code, zone)
 }
 
+// FormatDate formats a date in the timezone attached to the request context.
+func FormatDate(r *http.Request, value time.Time, code string) string {
+	zone, _ := r.Context().Value(timeZoneContextKey{}).(*time.Location)
+	if zone == nil {
+		zone, _ = time.LoadLocation("America/New_York")
+	}
+	return FormatDateInZone(value, code, zone)
+}
+
 func Validate() error {
+	files, err := localeFiles.ReadDir("locales")
+	if err != nil {
+		return fmt.Errorf("list embedded locales: %w", err)
+	}
+	registered := make(map[string]bool, len(languages))
+	for _, language := range languages {
+		registered[language.Code+".json"] = true
+	}
+	for _, file := range files {
+		if !strings.HasSuffix(file.Name(), ".json") {
+			continue
+		}
+		if !registered[file.Name()] {
+			return fmt.Errorf("embedded locale %q is missing from the language registry", file.Name())
+		}
+		delete(registered, file.Name())
+	}
+	if len(registered) > 0 {
+		missing := make([]string, 0, len(registered))
+		for file := range registered {
+			missing = append(missing, file)
+		}
+		sort.Strings(missing)
+		return fmt.Errorf("language registry has no embedded locale files: %s", strings.Join(missing, ", "))
+	}
 	english, err := Load("en")
 	if err != nil {
 		return err

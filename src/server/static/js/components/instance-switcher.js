@@ -42,20 +42,58 @@
   if (!terminal) return;
 
   const output = terminal.querySelector("[data-js-terminal-output]");
+  const screen = terminal.querySelector("[data-js-terminal-screen]");
   const status = terminal.querySelector("[data-js-terminal-status]");
   const form = terminal.querySelector("[data-js-terminal-form]");
   const input = terminal.querySelector("[data-js-terminal-input]");
   const streamField = terminal.querySelector("[data-js-terminal-stream]");
-  if (!(output instanceof HTMLElement) || !(status instanceof HTMLElement) ||
+  if (!(output instanceof HTMLElement) || !(screen instanceof HTMLElement) || !(status instanceof HTMLElement) ||
       !(form instanceof HTMLFormElement) || !(input instanceof HTMLTextAreaElement) ||
       !(streamField instanceof HTMLInputElement)) return;
 
+  status.hidden = false;
+  form.hidden = false;
+
   const outputLimit = 65536;
+  let emulator;
+  let fitAddon;
   let eventSource;
   let reconnectTimer;
   let reconnectDelay = 1000;
   let expectedSequence = 1;
+  let terminalBytes = 0;
   const decoder = new TextDecoder("utf-8");
+  let escapeState = "normal";
+
+  const filterTerminalBytes = (bytes, eof) => {
+    const safe = [];
+    for (const byte of bytes) {
+      if (escapeState === "normal") {
+        if (byte === 0x1b) escapeState = "escape";
+        else if (byte === 0x90 || byte === 0x98 || byte === 0x9d || byte === 0x9e || byte === 0x9f) escapeState = "string";
+        else safe.push(byte);
+        continue;
+      }
+      if (escapeState === "escape") {
+        if (byte === 0x5d || byte === 0x50 || byte === 0x58 || byte === 0x5e || byte === 0x5f) {
+          escapeState = "string";
+        } else {
+          safe.push(0x1b, byte);
+          escapeState = "normal";
+        }
+        continue;
+      }
+      if (escapeState === "string") {
+        if (byte === 0x07 || byte === 0x9c) escapeState = "normal";
+        else if (byte === 0x1b) escapeState = "string-escape";
+        continue;
+      }
+      if (byte === 0x5c) escapeState = "normal";
+      else if (byte !== 0x1b) escapeState = "string";
+    }
+    if (eof) escapeState = "normal";
+    return Uint8Array.from(safe);
+  };
 
   const setStatus = (value) => {
     status.textContent = value;
@@ -78,8 +116,18 @@
     } catch {
       throw new Error("invalid output encoding");
     }
+    if (raw.length > outputLimit) throw new Error("terminal output exceeded its limit");
     const bytes = Uint8Array.from(raw, (character) => character.charCodeAt(0));
-    let text = decoder.decode(bytes, { stream: !eof });
+    const safeBytes = filterTerminalBytes(bytes, eof);
+    if (emulator && safeBytes.length) {
+      terminalBytes += safeBytes.length;
+      if (terminalBytes > outputLimit) {
+        emulator.reset();
+        terminalBytes = safeBytes.length;
+      }
+      emulator.write(safeBytes);
+    }
+    let text = decoder.decode(safeBytes, { stream: !eof });
     if (eof) text += decoder.decode();
     text = text.replace(/\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\)|[@-_])/g, "");
     text = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").replace(/\r\n?/g, "\n");
@@ -111,6 +159,55 @@
       window.clearTimeout(timeout);
     }
   };
+
+  const resizeTerminal = () => {
+    if (!streamField.value || !terminal.dataset.resizeUrl) return;
+    if (fitAddon) fitAddon.fit();
+    const columns = Math.max(1, Math.min(1000, emulator?.cols || 80));
+    const rows = Math.max(1, Math.min(1000, emulator?.rows || 24));
+    const body = new FormData(form);
+    body.set("stream_id", streamField.value);
+    body.set("rows", String(rows));
+    body.set("cols", String(columns));
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 30000);
+    fetch(terminal.dataset.resizeUrl, { method: "POST", body, credentials: "same-origin", signal: controller.signal })
+      .catch(() => {})
+      .finally(() => window.clearTimeout(timeout));
+  };
+
+  if (typeof window.Terminal === "function" && window.FitAddon?.FitAddon) {
+    const styles = window.getComputedStyle(output);
+    emulator = new window.Terminal({
+      convertEol: true,
+      cursorBlink: false,
+      fontFamily: styles.fontFamily,
+      fontSize: Number.parseFloat(styles.fontSize) || 14,
+      scrollback: 2000,
+      theme: {
+        background: window.getComputedStyle(document.documentElement).getPropertyValue("--color-bg-secondary").trim(),
+        foreground: window.getComputedStyle(document.documentElement).getPropertyValue("--color-text").trim(),
+        cursor: window.getComputedStyle(document.documentElement).getPropertyValue("--color-primary").trim(),
+      },
+    });
+    fitAddon = new window.FitAddon.FitAddon();
+    emulator.loadAddon(fitAddon);
+    emulator.open(screen);
+    screen.classList.add("terminal-screen--active");
+    output.classList.add("visually-hidden");
+    fitAddon.fit();
+    emulator.onData((data) => { void sendBytes(data); });
+    emulator.attachCustomKeyEventHandler((event) => {
+      if (!streamField.value) return false;
+      if (event.altKey && event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) return false;
+      return true;
+    });
+    if (output.textContent && output.textContent !== output.dataset.noOutput) {
+      emulator.write(filterTerminalBytes(new TextEncoder().encode(output.textContent), true));
+    }
+  } else {
+    output.classList.remove("visually-hidden");
+  }
 
   const connect = () => {
     if (!terminal.dataset.eventsUrl) return;
@@ -202,23 +299,11 @@
     }
   });
 
-  window.addEventListener("resize", () => {
-    if (!streamField.value || !terminal.dataset.resizeUrl) return;
-    const style = window.getComputedStyle(output);
-    const fontSize = Number.parseFloat(style.fontSize) || 16;
-    const lineHeight = Number.parseFloat(style.lineHeight) || fontSize * 1.25;
-    const columns = Math.max(1, Math.min(1000, Math.floor(output.clientWidth / (fontSize * 0.62))));
-    const rows = Math.max(1, Math.min(1000, Math.floor(window.innerHeight * 0.55 / lineHeight)));
-    const body = new FormData(form);
-    body.set("stream_id", streamField.value);
-    body.set("rows", String(rows));
-    body.set("cols", String(columns));
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 30000);
-    fetch(terminal.dataset.resizeUrl, { method: "POST", body, credentials: "same-origin", signal: controller.signal })
-      .catch(() => {})
-      .finally(() => window.clearTimeout(timeout));
-  });
+  if (emulator) {
+    const resizeObserver = new ResizeObserver(resizeTerminal);
+    resizeObserver.observe(screen);
+    window.addEventListener("resize", resizeTerminal);
+  }
 
   connect();
 })();

@@ -2,6 +2,7 @@ package server
 
 import (
 	"os"
+	"path/filepath"
 
 	"github.com/casapps/casai/src/config"
 )
@@ -17,7 +18,7 @@ func ConfigApplicationMode(configDir string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		configDir = directories.Config
+		configDir = filepath.Join(directories.Config, "server")
 	}
 	safePath, err := config.SafeDirPath(configDir)
 	if err != nil {

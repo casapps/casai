@@ -19,6 +19,7 @@ import (
 
 	"github.com/casapps/casai/src/common/i18n"
 	"github.com/casapps/casai/src/server/api"
+	"github.com/casapps/casai/src/server/logrotation"
 )
 
 type maintenanceRecord struct {
@@ -32,18 +33,58 @@ type maintenanceRecord struct {
 }
 
 type maintenanceRecovery struct {
-	mu        sync.Mutex
-	statePath string
-	auditPath string
-	active    bool
-	record    maintenanceRecord
+	mu             sync.Mutex
+	statePath      string
+	auditPath      string
+	auditFormatFor func() string
+	active         bool
+	record         maintenanceRecord
 }
 
-func newMaintenanceRecovery(dataDirectory, auditPath string) (*maintenanceRecovery, error) {
+func maintenanceNoticeEnabled(values map[string]any, event string) bool {
+	if event != "maintenance_entered" && event != "maintenance_recovered" {
+		return true
+	}
+	return notificationEventEnabled(values, event)
+}
+
+func notificationEventEnabled(values map[string]any, event string) bool {
+	events, ok := valueAtPath(values, "notify.email.events").([]any)
+	if !ok {
+		return false
+	}
+	for _, configured := range events {
+		if configured == event {
+			return true
+		}
+	}
+	return false
+}
+
+func maintenanceRecoveryDisplayValues(locale i18n.Locale, cause, status string) (string, string) {
+	displayCause := cause
+	switch cause {
+	case "self_healing":
+		displayCause = locale.Text("health.self_healing")
+	case "operator_restart":
+		displayCause = locale.Text("health.maintenance.recovery_cause.operator_restart")
+	}
+	displayStatus := locale.Text("health.status." + status)
+	if displayStatus == "health.status."+status {
+		displayStatus = status
+	}
+	return displayCause, displayStatus
+}
+
+func newMaintenanceRecovery(dataDirectory, auditPath string, formats ...func() string) (*maintenanceRecovery, error) {
 	if dataDirectory == "" || !filepath.IsAbs(dataDirectory) || auditPath == "" || !filepath.IsAbs(auditPath) {
 		return nil, errors.New("maintenance paths must be absolute")
 	}
-	manager := &maintenanceRecovery{statePath: filepath.Join(dataDirectory, "maintenance-state.json"), auditPath: auditPath}
+	formatFor := func() string { return "ocsf" }
+	if len(formats) > 0 && formats[0] != nil {
+		formatFor = formats[0]
+	}
+	manager := &maintenanceRecovery{statePath: filepath.Join(dataDirectory, "maintenance-state.json"), auditPath: auditPath, auditFormatFor: formatFor}
 	record, err := readMaintenanceRecord(manager.statePath)
 	if errors.Is(err, os.ErrNotExist) {
 		return manager, nil
@@ -68,15 +109,36 @@ func (manager *maintenanceRecovery) Snapshot() maintenanceRecord {
 	return manager.record
 }
 
+func (manager *maintenanceRecovery) auditFormat() string {
+	if manager.auditFormatFor == nil {
+		return "ocsf"
+	}
+	format := manager.auditFormatFor()
+	if format == "" {
+		return "ocsf"
+	}
+	return format
+}
+
 func (manager *maintenanceRecovery) MarkExhausted(attempts int) (bool, error) {
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 	if !manager.active || attempts < 1 {
 		return false, errors.New("maintenance exhaustion state is invalid")
 	}
+	if _, err := os.Lstat(manager.statePath); errors.Is(err, os.ErrNotExist) {
+		if err := writeMaintenanceRecord(manager.statePath, manager.record); err != nil {
+			return false, err
+		}
+	} else if err != nil {
+		return false, err
+	}
+	if err := ensureMaintenanceAudit(manager.auditPath, manager.record, "server.maintenance_entered", manager.auditFormat()); err != nil {
+		return false, err
+	}
 	if !manager.record.ExhaustionNoticeDone {
 		manager.record.Attempts = attempts
-		if err := ensureMaintenanceAudit(manager.auditPath, manager.record, "server.self_healing_exhausted"); err != nil {
+		if err := ensureMaintenanceAudit(manager.auditPath, manager.record, "server.self_healing_exhausted", manager.auditFormat()); err != nil {
 			return false, err
 		}
 		manager.record.ExhaustionNoticeDone = true
@@ -93,7 +155,17 @@ func (manager *maintenanceRecovery) Enter(reason string) (bool, error) {
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 	if manager.active {
-		return false, nil
+		if manager.record.Phase != "open" {
+			return false, nil
+		}
+		if _, err := os.Lstat(manager.statePath); errors.Is(err, os.ErrNotExist) {
+			if err := writeMaintenanceRecord(manager.statePath, manager.record); err != nil {
+				return false, err
+			}
+		} else if err != nil {
+			return false, err
+		}
+		return false, ensureMaintenanceAudit(manager.auditPath, manager.record, "server.maintenance_entered", manager.auditFormat())
 	}
 	if reason != "database_connection" {
 		return false, errors.New("unsupported maintenance reason")
@@ -105,9 +177,9 @@ func (manager *maintenanceRecovery) Enter(reason string) (bool, error) {
 	manager.record = maintenanceRecord{EpisodeID: identifier, Reason: reason, Since: time.Now().UTC().Format(time.RFC3339), Phase: "open"}
 	manager.active = true
 	if err := writeMaintenanceRecord(manager.statePath, manager.record); err != nil {
-		return true, err
+		return false, err
 	}
-	if err := ensureMaintenanceAudit(manager.auditPath, manager.record, "server.maintenance_entered"); err != nil {
+	if err := ensureMaintenanceAudit(manager.auditPath, manager.record, "server.maintenance_entered", manager.auditFormat()); err != nil {
 		return true, err
 	}
 	return true, nil
@@ -123,6 +195,16 @@ func (manager *maintenanceRecovery) Recover(ctx context.Context, cause string, n
 	if cause != "self_healing" && cause != "operator_restart" {
 		return errors.New("unsupported maintenance recovery cause")
 	}
+	if _, err := os.Lstat(manager.statePath); errors.Is(err, os.ErrNotExist) {
+		if err := writeMaintenanceRecord(manager.statePath, manager.record); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	if err := ensureMaintenanceAudit(manager.auditPath, manager.record, "server.maintenance_entered", manager.auditFormat()); err != nil {
+		return err
+	}
 	if manager.record.Phase == "open" {
 		manager.record.Phase = "recovered"
 		manager.record.Cause = cause
@@ -130,7 +212,7 @@ func (manager *maintenanceRecovery) Recover(ctx context.Context, cause string, n
 			return err
 		}
 	}
-	if err := ensureMaintenanceAudit(manager.auditPath, manager.record, "server.maintenance_exited"); err != nil {
+	if err := ensureMaintenanceAudit(manager.auditPath, manager.record, "server.maintenance_exited", manager.auditFormat()); err != nil {
 		return err
 	}
 	if manager.record.Phase == "recovered" {
@@ -248,7 +330,7 @@ func newMaintenanceUUIDv7(now time.Time) (string, error) {
 	return encoded[:8] + "-" + encoded[8:12] + "-" + encoded[12:16] + "-" + encoded[16:20] + "-" + encoded[20:], nil
 }
 
-func ensureMaintenanceAudit(path string, record maintenanceRecord, action string) error {
+func ensureMaintenanceAudit(path string, record maintenanceRecord, action, format string) error {
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		file, createErr := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_APPEND|os.O_WRONLY, 0o600)
 		if createErr != nil && !errors.Is(createErr, os.ErrExist) {
@@ -270,8 +352,13 @@ func ensureMaintenanceAudit(path string, record maintenanceRecord, action string
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 4096), 1<<20)
 	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.Contains(line, "action="+action) && strings.Contains(line, "episode_id="+record.EpisodeID) {
+		event, decodeErr := logrotation.DecodeAuditRecord(scanner.Bytes())
+		if decodeErr != nil {
+			_ = file.Close()
+			return decodeErr
+		}
+		details, _ := event["details"].(map[string]any)
+		if event["event"] == action && details["episode_id"] == record.EpisodeID {
 			seen = true
 			break
 		}
@@ -287,19 +374,25 @@ func ensureMaintenanceAudit(path string, record maintenanceRecord, action string
 	if seen {
 		return nil
 	}
-	file, err = openUpdateFileNoFollow(path, os.O_APPEND|os.O_WRONLY)
-	if err != nil {
-		return err
-	}
 	durationSeconds := int64(0)
 	if since, parseErr := time.Parse(time.RFC3339, record.Since); parseErr == nil {
 		durationSeconds = int64(time.Since(since) / time.Second)
 	}
-	line := fmt.Sprintf("%s level=info category=server action=%s episode_id=%s reason=%s cause=%s attempts=%d duration_seconds=%d\n", time.Now().UTC().Format(time.RFC3339), action, record.EpisodeID, record.Reason, record.Cause, record.Attempts, durationSeconds)
-	_, writeErr := file.WriteString(line)
-	syncErr := file.Sync()
-	closeErr = file.Close()
-	return errors.Join(writeErr, syncErr, closeErr)
+	severity := "info"
+	result := "success"
+	if action == "server.self_healing_exhausted" {
+		severity = "error"
+		result = "failure"
+	}
+	details := map[string]any{
+		"episode_id": record.EpisodeID, "reason": record.Reason, "cause": record.Cause,
+		"attempts": record.Attempts, "duration_seconds": durationSeconds,
+	}
+	_, _, err = logrotation.AppendAuditRecordFormat(path, map[string]any{
+		"event": action, "category": "server", "severity": severity, "result": result,
+		"actor": map[string]any{"type": "system"}, "details": details, "product": auditProductMetadata(),
+	}, format)
+	return err
 }
 
 type maintenancePublicState struct {

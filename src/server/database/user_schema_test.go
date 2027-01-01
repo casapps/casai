@@ -2,7 +2,6 @@ package database
 
 import (
 	"context"
-	"database/sql"
 	"path/filepath"
 	"testing"
 )
@@ -39,31 +38,6 @@ func TestUserSchemaCreatesOnlyUserTables(t *testing.T) {
 		if !got[name] {
 			t.Errorf("user table %q is missing", name)
 		}
-	}
-}
-
-func TestUserSchemaMigratesTokenGeneration(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "users.db")
-	legacy, err := sql.Open("sqlite", sqliteDSN(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := legacy.Exec(`CREATE TABLE system_users (username TEXT PRIMARY KEY, uid TEXT NOT NULL, token_hash TEXT UNIQUE, created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')), rotated_at INTEGER, last_used_at INTEGER, status TEXT NOT NULL DEFAULT 'active')`); err != nil {
-		t.Fatal(err)
-	}
-	if err := legacy.Close(); err != nil {
-		t.Fatal(err)
-	}
-	store, err := OpenUserStore(context.Background(), Config{Driver: "sqlite", Path: path})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = store.Close() }()
-	if err := store.Read(context.Background(), func(query ReadQuerier) error {
-		var name string
-		return query.QueryRowContext(context.Background(), "SELECT name FROM pragma_table_info(?) WHERE name = ?", "system_users", "token_generation").Scan(&name)
-	}); err != nil {
-		t.Fatalf("token_generation migration failed: %v", err)
 	}
 }
 

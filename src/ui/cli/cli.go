@@ -5,6 +5,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -84,17 +85,17 @@ func newRootCommand(resolvePaths func(string, string) (config.CLIPaths, error)) 
 			if err != nil {
 				return err
 			}
-			debug = resolveDebugPreference(debug, cmd.Flags().Changed("debug"), os.Getenv("CASAI_DEBUG"), preferences.Bool("debug"))
+			debug = resolveDebugPreference(debug, cmd.Flags().Changed("debug"), os.Getenv("DEBUG"), preferences.Bool("debug"))
 			colorFlag, err := cmd.Flags().GetString("color")
 			if err != nil {
 				return err
 			}
 			if cmd.Flags().Changed("color") {
-				if err := config.ApplyCLIOverrides(&preferences, map[string]any{"output.color": colorFlag}); err != nil {
+				if err := config.ApplyCLIOverrides(&preferences, map[string]any{"terminal.color": colorFlag}); err != nil {
 					return err
 				}
 			} else {
-				colorFlag = preferences.String("output.color")
+				colorFlag = preferences.String("terminal.color")
 			}
 			format, err := cmd.Flags().GetString("format")
 			if err != nil {
@@ -153,12 +154,20 @@ func newRootCommand(resolvePaths func(string, string) (config.CLIPaths, error)) 
 	root.AddCommand(newCompletionCommand())
 	root.AddCommand(newAskCommand(resolvePaths))
 	root.AddCommand(newConfigCommand())
-	root.SetHelpFunc(writeCommandHelp)
+	root.AddCommand(newTokenCommand(resolvePaths))
+	setCLIHelpFunc(root)
 	return root
 }
 
-func writeCommandHelp(command *cobra.Command, _ []string) {
-	locale := cliHelpLocale(command.Flags().Lookup("lang"))
+func setCLIHelpFunc(command *cobra.Command) {
+	command.SetHelpFunc(writeCommandHelp)
+	for _, child := range command.Commands() {
+		setCLIHelpFunc(child)
+	}
+}
+
+func writeCommandHelp(command *cobra.Command, args []string) {
+	locale := cliHelpLocaleFromArgs(args)
 	if helpFlag := command.Flags().Lookup("help"); helpFlag != nil {
 		helpFlag.Usage = locale.Text("cli.help.flag.help")
 	}
@@ -189,7 +198,7 @@ func writeCommandHelp(command *cobra.Command, _ []string) {
 
 func cliHelpLocale(languageFlag *pflag.Flag) i18n.Locale {
 	code := ""
-	if languageFlag != nil && languageFlag.Changed {
+	if languageFlag != nil {
 		code = languageFlag.Value.String()
 	}
 	return loadCLIHelpLocale(code)
@@ -230,6 +239,10 @@ func cliCommandShort(locale i18n.Locale, command *cobra.Command) string {
 	switch command.Name() {
 	case "config":
 		key = "cli.help.config.short"
+	case "token":
+		key = "cli.help.token.short"
+	case "rotate":
+		key = "cli.help.token.rotate.short"
 	case "set":
 		key = "cli.help.config.set.short"
 	case "ask":
@@ -273,6 +286,73 @@ func translateCLIFlagUsages(locale i18n.Locale, command *cobra.Command, flags *p
 			flag.Usage = locale.Text(key)
 		}
 	})
+}
+
+type systemTokenSetter interface {
+	SetSystemToken(context.Context, string) error
+}
+
+func newTokenCommand(resolvePaths func(string, string) (config.CLIPaths, error)) *cobra.Command {
+	command := &cobra.Command{Use: "token", Short: "Manage the system user token"}
+	command.AddCommand(&cobra.Command{
+		Use:   "rotate",
+		Short: "Rotate this OS user's system token",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			paths, err := resolvePaths("casapps", "casai")
+			if err != nil {
+				return err
+			}
+			locale := cliHelpLocale(cmd.Flags().Lookup("lang"))
+			ctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
+			defer cancel()
+			return runTokenRotate(ctx, paths, app.NewLocalInstances(paths.SocketDir, nil), func() (string, error) {
+				return auth.Generate(auth.KindSystem)
+			}, cmd.OutOrStdout(), locale.Text("cli.token.rotate.success"))
+		},
+	})
+	return command
+}
+
+func runTokenRotate(ctx context.Context, paths config.CLIPaths, setter systemTokenSetter, generate func() (string, error), output io.Writer, success string) error {
+	if paths.ConfigDir == "" || setter == nil || generate == nil || output == nil || success == "" {
+		return errors.New("system token rotation is unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	lock, err := config.LockSystemToken(ctx, paths.ConfigDir)
+	if err != nil {
+		return fmt.Errorf("lock system token: %w", err)
+	}
+	defer func() { _ = lock.Close() }()
+	current, err := config.LoadOrCreateSystemToken(paths.ConfigDir, generate)
+	if err != nil {
+		return fmt.Errorf("load system user token: %w", err)
+	}
+	replacement, err := generate()
+	if err != nil {
+		return fmt.Errorf("generate replacement system token: %w", err)
+	}
+	if replacement == current {
+		return errors.New("system token generator repeated the current token")
+	}
+	if err := setter.SetSystemToken(ctx, replacement); err != nil {
+		return fmt.Errorf("register replacement system token: %w", err)
+	}
+	if err := config.ReplaceSystemToken(paths.ConfigDir, current, replacement); err != nil {
+		if errors.Is(err, config.ErrSystemTokenChanged) || errors.Is(err, config.ErrSystemTokenDurability) {
+			return fmt.Errorf("replace system token file: %w", err)
+		}
+		if rollbackErr := setter.SetSystemToken(ctx, current); rollbackErr != nil {
+			return errors.Join(fmt.Errorf("replace system token file: %w", err), fmt.Errorf("restore previous broker token: %w", rollbackErr))
+		}
+		return fmt.Errorf("replace system token file: %w", err)
+	}
+	if _, err := fmt.Fprintln(output, success); err != nil {
+		return fmt.Errorf("write token rotation status: %w", err)
+	}
+	return nil
 }
 
 func newConfigCommand() *cobra.Command {

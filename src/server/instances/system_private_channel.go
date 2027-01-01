@@ -10,6 +10,7 @@ import (
 
 const PrivateWebChildChannelFD = 3
 const SystemWebChildMode = "--internal-system-web-child"
+const SystemWebChildTokenCreated = "--internal-system-web-token-created"
 const PrivateWebChildInputHandleEnv = "CASAI_PRIVATE_WEB_INPUT_HANDLE"
 const PrivateWebChildOutputHandleEnv = "CASAI_PRIVATE_WEB_OUTPUT_HANDLE"
 const PrivateWebChildListenerCountEnv = "CASAI_PRIVATE_WEB_LISTENER_COUNT"

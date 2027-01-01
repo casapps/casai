@@ -14,11 +14,13 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/casapps/casai/src/app"
+	"github.com/casapps/casai/src/common/i18n"
 	"github.com/casapps/casai/src/config"
 	"github.com/casapps/casai/src/server"
 	"github.com/casapps/casai/src/server/instances"
@@ -33,14 +35,13 @@ func main() {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		if err := runSystemWebChild(ctx, os.Args[1:]); err != nil {
-			_, _ = fmt.Fprintln(os.Stderr, "error:", err)
-			os.Exit(1)
+			os.Exit(reportMainError(os.Stderr, os.Args[0], err, 1))
 		}
 		return
 	}
 	if hasSystemRelayChildFlag(os.Args[1:]) {
 		if err := runSystemRelayChild(context.Background(), os.Args[1:]); err != nil {
-			os.Exit(1)
+			os.Exit(reportMainError(os.Stderr, os.Args[0], err, 1))
 		}
 		return
 	}
@@ -50,21 +51,28 @@ func main() {
 	}
 	cfg, err := config.Load(os.Args[1:])
 	if err != nil {
-		_, _ = fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(78)
+		os.Exit(reportMainError(os.Stderr, os.Args[0], err, 78))
 	}
 	cfg.Version = Version
 	cfg.CommitID = CommitID
 	cfg.BuildEpoch = BuildEpoch
 	cfg.OfficialSite = OfficialSite
 	if err := app.Run(context.Background(), cfg); err != nil {
-		_, _ = fmt.Fprintln(os.Stderr, "error:", err)
 		code := app.ExitCode(err)
-		if code == 0 {
-			code = 1
-		}
-		os.Exit(code)
+		os.Exit(reportMainError(os.Stderr, os.Args[0], err, code))
 	}
+}
+
+func reportMainError(stderr io.Writer, binaryName string, err error, code int) int {
+	if code == 0 {
+		code = 1
+	}
+	if code == 2 {
+		_, _ = fmt.Fprintf(stderr, "Error: %v\nUsage: %s --help\n", err, filepath.Base(binaryName))
+		return code
+	}
+	_, _ = fmt.Fprintf(stderr, "%s: %v\n", filepath.Base(binaryName), err)
+	return code
 }
 
 func serverVersionRequested(args []string) bool {
@@ -101,12 +109,7 @@ func hasSystemWebChildFlag(args []string) bool {
 }
 
 func runSystemWebChild(ctx context.Context, args []string) (runErr error) {
-	filtered := make([]string, 0, len(args)-1)
-	for _, arg := range args {
-		if arg != instances.SystemWebChildMode {
-			filtered = append(filtered, arg)
-		}
-	}
+	filtered, tokenCreated := filterSystemWebChildArguments(args)
 	if len(filtered) < 2 || filtered[0] != "--server" || filtered[1] != "system" {
 		return fmt.Errorf("invalid internal system web-child invocation")
 	}
@@ -128,7 +131,22 @@ func runSystemWebChild(ctx context.Context, args []string) (runErr error) {
 	if err != nil {
 		return err
 	}
-	return server.RunSystemWebChildContext(ctx, filtered, client, listeners)
+	return server.RunSystemWebChildContext(ctx, filtered, client, listeners, tokenCreated)
+}
+
+func filterSystemWebChildArguments(args []string) ([]string, bool) {
+	filtered := make([]string, 0, len(args))
+	tokenCreated := false
+	for _, arg := range args {
+		switch arg {
+		case instances.SystemWebChildMode:
+		case instances.SystemWebChildTokenCreated:
+			tokenCreated = true
+		default:
+			filtered = append(filtered, arg)
+		}
+	}
+	return filtered, tokenCreated
 }
 
 func hasSystemRelayChildFlag(args []string) bool {
@@ -160,6 +178,7 @@ type systemRelayChildResponse struct {
 type systemRelayChild struct {
 	instances    *app.LocalInstances
 	relay        *app.ProcessRelay
+	cliPaths     config.CLIPaths
 	attachments  map[string]*systemRelayAttachment
 	writeMu      sync.Mutex
 	attachmentMu sync.Mutex
@@ -188,7 +207,7 @@ func runSystemRelayChild(ctx context.Context, args []string) error {
 	}
 	local := app.NewLocalInstances(cfg.CLIPaths.SocketDir, nil)
 	relay := app.NewProcessRelay(local, cfg.CLIPaths.SocketDir, cfg.Version)
-	child := &systemRelayChild{instances: local, relay: relay, attachments: make(map[string]*systemRelayAttachment)}
+	child := &systemRelayChild{instances: local, relay: relay, cliPaths: cfg.CLIPaths, attachments: make(map[string]*systemRelayAttachment)}
 	defer func() { _ = relay.Close() }()
 	reader := bufio.NewReaderSize(os.Stdin, 66<<10)
 	for {
@@ -228,6 +247,53 @@ func runSystemRelayChild(ctx context.Context, args []string) error {
 
 func (child *systemRelayChild) dispatch(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	switch method {
+	case "preferences.get":
+		var params struct{}
+		if decodeSystemParams(raw, &params) != nil {
+			return nil, io.ErrUnexpectedEOF
+		}
+		cli, err := config.LoadCLIConfig(child.cliPaths, nil)
+		if err != nil {
+			return nil, err
+		}
+		theme := cli.String("tui.theme")
+		if theme == "system" {
+			theme = "auto"
+		}
+		language := cli.String("defaults.lang")
+		if language == "" {
+			language = "auto"
+		}
+		return map[string]string{"theme": theme, "lang": language}, nil
+	case "preferences.set":
+		var params struct {
+			Values map[string]string `json:"values"`
+		}
+		if decodeSystemParams(raw, &params) != nil || len(params.Values) == 0 || len(params.Values) > 2 {
+			return nil, io.ErrUnexpectedEOF
+		}
+		values := make(map[string]any, len(params.Values))
+		for key, value := range params.Values {
+			switch key {
+			case "theme":
+				if value == "auto" {
+					value = "system"
+				}
+				if value != "dark" && value != "light" && value != "system" {
+					return nil, io.ErrUnexpectedEOF
+				}
+				values["tui.theme"] = value
+			case "lang":
+				value = strings.ToLower(strings.TrimSpace(value))
+				if value != "auto" && !i18n.Supported(value) {
+					return nil, io.ErrUnexpectedEOF
+				}
+				values["defaults.lang"] = value
+			default:
+				return nil, io.ErrUnexpectedEOF
+			}
+		}
+		return map[string]bool{"saved": true}, config.WriteCLIConfigValues(child.cliPaths.ConfigFile, values)
 	case "socket.list":
 		var params struct{}
 		if decodeSystemParams(raw, &params) != nil {
@@ -328,6 +394,28 @@ func (child *systemRelayChild) dispatch(ctx context.Context, method string, raw 
 			return nil, io.ErrUnexpectedEOF
 		}
 		return map[string]any{"closed": true}, child.instances.Close(ctx, params.Name)
+	case "agent.workspace.select", "agent.workspace.list", "agent.workspace.read", "agent.workspace.propose", "agent.workspace.apply", "agent.workspace.reject", "agent.workspace.discard":
+		var params map[string]json.RawMessage
+		if decodeSystemParams(raw, &params) != nil {
+			return nil, io.ErrUnexpectedEOF
+		}
+		var name string
+		if json.Unmarshal(params["name"], &name) != nil {
+			return nil, io.ErrUnexpectedEOF
+		}
+		path, err := child.instancePath(name)
+		if err != nil {
+			return nil, err
+		}
+		connection, err := child.instances.Dialer.DialContext(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		result, err := child.instanceCall(ctx, connection, bufio.NewReader(connection), method, raw)
+		if closeErr := connection.Close(); err == nil {
+			err = closeErr
+		}
+		return result, err
 	case "token.set", "token.revoke", "token.list":
 		return child.callUserBroker(ctx, method, raw)
 	default:

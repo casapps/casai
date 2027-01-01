@@ -16,8 +16,12 @@ func TestTokenMirrorEventsPersistReplayAndCumulativeAcknowledgment(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, generation, err := registry.SetToken("alice", "web", "", mirrorTestHash); err != nil || generation != 1 {
+	if _, generation, err := registry.setTokenForUID("alice", "1001", "web", "", mirrorTestHash); err != nil || generation != 1 {
 		t.Fatalf("set web token: generation=%d error=%v", generation, err)
+	}
+	event, err := registry.MirrorNext(0)
+	if err != nil || event == nil || event.UID != "1001" {
+		t.Fatalf("mirror event omitted verified UID: event=%+v error=%v", event, err)
 	}
 	first, err := registry.MirrorNext(0)
 	if err != nil || first == nil || first.Sequence != 1 || first.Username != "alice" || first.Scope != "web" || first.Generation != 1 || !first.Enabled {
@@ -151,7 +155,7 @@ func TestTokenMirrorPrivateRPCIsClosedAndNeverExposesHash(t *testing.T) {
 	if _, _, err := registry.SetToken("alice", "web", "", mirrorTestHash); err != nil {
 		t.Fatal(err)
 	}
-	broker := &WebChildBroker{Registry: registry, System: NewSystemWebChildBroker(registry, nil, nil)}
+	broker := &WebChildBroker{Registry: registry, System: NewSystemWebChildBroker(registry, fixedSystemUID("1001"), nil)}
 	response := broker.handle([]byte(`{"jsonrpc":"2.0","id":"1","method":"broker.token.mirror.next","params":{"after_sequence":0}}`))
 	if response.Error != nil {
 		t.Fatalf("mirror next failed: %+v", response.Error)

@@ -17,7 +17,6 @@ import (
 
 	servermetrics "github.com/casapps/casai/src/server/metrics"
 	"github.com/tursodatabase/libsql-client-go/libsql"
-	_ "modernc.org/sqlite"
 )
 
 const (
@@ -29,16 +28,23 @@ const (
 	readTimeout     = 5 * time.Second
 )
 
+var ErrDatabaseSync = errors.New("database mirror synchronization is in progress")
+
 // Config selects the database driver and its connection pool.
 type Config struct {
-	Driver      string
-	URL         string
-	Token       string
-	Path        string
-	MaxOpen     int
-	MaxIdle     int
-	MaxLifetime time.Duration
-	MaxIdleTime time.Duration
+	Driver              string
+	URL                 string
+	Token               string
+	Path                string
+	MirrorPath          string
+	MirrorMaxAge        time.Duration
+	MirrorSyncInterval  time.Duration
+	MirrorEncryptionKey []byte
+	metricsRef          *metricsRef
+	MaxOpen             int
+	MaxIdle             int
+	MaxLifetime         time.Duration
+	MaxIdleTime         time.Duration
 }
 
 // ReadQuerier exposes only parameterized read operations.
@@ -51,19 +57,35 @@ type ReadRow interface{ Scan(...any) error }
 
 // Store owns the database handles and applies the SQLite single-writer rules.
 type Store struct {
-	mu           sync.Mutex
-	writeDB      *sql.DB
-	readDB       *sql.DB
-	driver       string
-	path         string
-	namespace    string
-	metrics      *servermetrics.Metrics
-	config       *Config
-	closed       bool
-	writeFailure func(error)
-	auditMu      sync.Mutex
-	auditSink    func(AuditEntry) (string, error)
-	auditSeen    map[int64]struct{}
+	mu                    sync.Mutex
+	writeDB               *sql.DB
+	readDB                *sql.DB
+	mirrorWriteDB         *sql.DB
+	mirrorReadDB          *sql.DB
+	mirrorPath            string
+	mirrorMaxAge          time.Duration
+	mirrorSyncInterval    time.Duration
+	mirrorEncryptionKey   []byte
+	mirrorState           string
+	mirrorDirty           bool
+	mirrorSyncing         bool
+	degradedSince         time.Time
+	lastOutage            time.Duration
+	lastReplayed          int
+	lastConflicts         int
+	recoveryPending       bool
+	driver                string
+	path                  string
+	namespace             string
+	metrics               *servermetrics.Metrics
+	metricsRef            *metricsRef
+	config                *Config
+	closed                bool
+	writeFailure          func(error)
+	mirrorDegradedHandler func(context.Context, error)
+	auditMu               sync.Mutex
+	auditSink             func(AuditEntry) (string, error)
+	auditSeen             map[int64]struct{}
 }
 
 // Open creates a pooled database store. SQLite requires an absolute local path;
@@ -94,7 +116,19 @@ func openRecovering(ctx context.Context, cfg Config, namespace string) (*Store, 
 		return nil, err
 	}
 	cfg.Driver = driver
-	store := &Store{driver: driver, namespace: namespace, config: &cfg}
+	if cfg.metricsRef == nil {
+		cfg.metricsRef = &metricsRef{}
+	}
+	if driver == "libsql" && cfg.MirrorPath == "" && cfg.Path != "" {
+		cfg.MirrorPath = filepath.Join(filepath.Dir(cfg.Path), "cache.db")
+	}
+	if cfg.MirrorMaxAge <= 0 {
+		cfg.MirrorMaxAge = time.Hour
+	}
+	if cfg.MirrorSyncInterval <= 0 {
+		cfg.MirrorSyncInterval = 30 * time.Second
+	}
+	store := &Store{driver: driver, namespace: namespace, config: &cfg, mirrorPath: cfg.MirrorPath, mirrorMaxAge: cfg.MirrorMaxAge, mirrorSyncInterval: cfg.MirrorSyncInterval, mirrorEncryptionKey: append([]byte(nil), cfg.MirrorEncryptionKey...), metricsRef: cfg.metricsRef}
 	if driver == "sqlite" {
 		path, pathErr := sqlitePath(cfg)
 		if pathErr != nil {
@@ -103,7 +137,22 @@ func openRecovering(ctx context.Context, cfg Config, namespace string) (*Store, 
 		store.path = path
 	}
 	if err := store.reconnect(ctx); err != nil {
-		return store, err
+		if driver != "libsql" || !isConnectionFailure(err) {
+			return store, err
+		}
+		if mirrorErr := store.openMirror(ctx); mirrorErr != nil {
+			return store, errors.Join(err, mirrorErr)
+		}
+		if !store.mirrorIsReady(ctx) || store.isMirrorDirty() {
+			return store, err
+		}
+		store.mu.Lock()
+		store.mirrorState = "degraded"
+		if store.degradedSince.IsZero() {
+			store.degradedSince = time.Now().UTC()
+			_, _ = store.mirrorWriteDB.ExecContext(ctx, "UPDATE mirror_state SET degraded_since = ? WHERE id = 1", store.degradedSince.Format(time.RFC3339Nano))
+		}
+		store.mu.Unlock()
 	}
 	return store, nil
 }
@@ -134,9 +183,23 @@ func (s *Store) reconnect(ctx context.Context) error {
 	}
 	s.writeDB = backend.writeDB
 	s.readDB = backend.readDB
+	s.mirrorWriteDB = backend.mirrorWriteDB
+	s.mirrorReadDB = backend.mirrorReadDB
+	s.mirrorState = backend.mirrorState
+	s.mirrorDirty = backend.mirrorDirty
+	s.mirrorMaxAge = backend.mirrorMaxAge
+	s.mirrorSyncInterval = backend.mirrorSyncInterval
+	s.mirrorEncryptionKey = append([]byte(nil), backend.mirrorEncryptionKey...)
+	s.degradedSince = backend.degradedSince
+	s.lastOutage = backend.lastOutage
+	s.lastReplayed = backend.lastReplayed
+	s.lastConflicts = backend.lastConflicts
+	s.recoveryPending = backend.recoveryPending
 	s.path = backend.path
 	backend.writeDB = nil
 	backend.readDB = nil
+	backend.mirrorWriteDB = nil
+	backend.mirrorReadDB = nil
 	return nil
 }
 
@@ -152,6 +215,10 @@ func openStore(ctx context.Context, cfg Config, namespace string) (*Store, error
 	if err != nil {
 		return nil, err
 	}
+	cfg.Driver = driver
+	if cfg.metricsRef == nil {
+		cfg.metricsRef = &metricsRef{}
+	}
 	maxOpen := cfg.MaxOpen
 	if maxOpen <= 0 {
 		maxOpen = defaultMaxOpen
@@ -165,6 +232,15 @@ func openStore(ctx context.Context, cfg Config, namespace string) (*Store, error
 	}
 
 	if driver == "libsql" {
+		if cfg.MirrorPath == "" && cfg.Path != "" {
+			cfg.MirrorPath = filepath.Join(filepath.Dir(cfg.Path), "cache.db")
+		}
+		if cfg.MirrorMaxAge <= 0 {
+			cfg.MirrorMaxAge = time.Hour
+		}
+		if cfg.MirrorSyncInterval <= 0 {
+			cfg.MirrorSyncInterval = 30 * time.Second
+		}
 		if cfg.URL == "" {
 			return nil, errors.New("libsql driver requires a remote url")
 		}
@@ -172,16 +248,24 @@ func openStore(ctx context.Context, cfg Config, namespace string) (*Store, error
 		if err != nil {
 			return nil, err
 		}
-		db := sql.OpenDB(connector)
+		db := sql.OpenDB(instrumentConnector{base: connector, metrics: cfg.metricsRef})
 		configurePool(db, maxOpen, maxIdle, cfg.MaxLifetime, cfg.MaxIdleTime)
 		if err := ping(ctx, db); err != nil {
 			_ = db.Close()
 			return nil, err
 		}
-		store := &Store{writeDB: db, readDB: db, driver: driver, namespace: namespace}
+		store := &Store{writeDB: db, readDB: db, driver: driver, namespace: namespace, mirrorPath: cfg.MirrorPath, mirrorMaxAge: cfg.MirrorMaxAge, mirrorSyncInterval: cfg.MirrorSyncInterval, mirrorEncryptionKey: append([]byte(nil), cfg.MirrorEncryptionKey...), config: &cfg, metricsRef: cfg.metricsRef}
 		if err := store.EnsureSchema(ctx); err != nil {
 			_ = store.Close()
 			return nil, err
+		}
+		if err := store.openMirror(ctx); err != nil {
+			_ = store.Close()
+			return nil, err
+		}
+		if err := store.syncMirrorFull(ctx); err != nil {
+			_ = store.Close()
+			return nil, fmt.Errorf("initial remote database mirror sync: %w", err)
 		}
 		return store, nil
 	}
@@ -197,14 +281,14 @@ func openStore(ctx context.Context, cfg Config, namespace string) (*Store, error
 		return nil, fmt.Errorf("secure database directory: %w", err)
 	}
 	base := sqliteDSN(path)
-	writeDB, err := sql.Open("sqlite", base+"&_txlock=immediate")
+	writeDB, err := openInstrumentedSQLite(base+"&_txlock=immediate", cfg.metricsRef)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite write pool: %w", err)
 	}
 	writeDB.SetMaxOpenConns(1)
 	writeDB.SetMaxIdleConns(1)
 	writeDB.SetConnMaxLifetime(0)
-	readDB, err := sql.Open("sqlite", base+"&_pragma=query_only(1)")
+	readDB, err := openInstrumentedSQLite(base+"&_pragma=query_only(1)", cfg.metricsRef)
 	if err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("open sqlite read pool: %w", err)
@@ -214,7 +298,7 @@ func openStore(ctx context.Context, cfg Config, namespace string) (*Store, error
 	readDB.SetConnMaxLifetime(cfg.MaxLifetime)
 	readDB.SetConnMaxIdleTime(cfg.MaxIdleTime)
 
-	store := &Store{writeDB: writeDB, readDB: readDB, driver: driver, path: path, namespace: namespace}
+	store := &Store{writeDB: writeDB, readDB: readDB, driver: driver, path: path, namespace: namespace, metricsRef: cfg.metricsRef}
 	if err := ping(ctx, writeDB); err != nil {
 		_ = store.Close()
 		return nil, err
@@ -333,17 +417,52 @@ func (s *Store) Read(ctx context.Context, fn func(ReadQuerier) error) error {
 		return errors.New("database read callback is nil")
 	}
 	if err := s.ensureConnected(ctx); err != nil {
-		return err
+		if s.driver != "libsql" || !s.mirrorIsReady(ctx) {
+			return err
+		}
+		if s.isMirrorDirty() {
+			return err
+		}
+		s.switchToMirror(ctx, err)
+	}
+	if s.driver == "libsql" {
+		if s.isDegraded() {
+			return s.readFrom(ctx, s.mirrorReadDB, fn)
+		}
+		if !s.isMirrorDirty() && s.mirrorReadDB != nil && s.mirrorIsFresh(ctx) {
+			if err := s.readFrom(ctx, s.mirrorReadDB, fn); err == nil {
+				return nil
+			} else if !isConnectionFailure(err) {
+				return err
+			} else {
+				s.switchToMirror(ctx, err)
+				return s.readFrom(ctx, s.mirrorReadDB, fn)
+			}
+		}
+	}
+	err := s.readFrom(ctx, s.readDB, fn)
+	if err != nil && s.driver == "libsql" && isConnectionFailure(err) {
+		if s.isMirrorDirty() {
+			return err
+		}
+		s.switchToMirror(ctx, err)
+		return s.readFrom(ctx, s.mirrorReadDB, fn)
+	}
+	return err
+}
+
+func (s *Store) readFrom(ctx context.Context, db *sql.DB, fn func(ReadQuerier) error) error {
+	if db == nil {
+		return errors.New("database read handle is unavailable")
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
-	return fn(readQuerier{ctx: queryCtx, db: s.readDB, metrics: s.metrics})
+	return fn(readQuerier{ctx: queryCtx, db: db})
 }
 
 type readQuerier struct {
-	ctx     context.Context
-	db      *sql.DB
-	metrics *servermetrics.Metrics
+	ctx context.Context
+	db  *sql.DB
 }
 
 func (q readQuerier) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
@@ -353,12 +472,7 @@ func (q readQuerier) QueryContext(ctx context.Context, query string, args ...any
 	if _, ok := ctx.Deadline(); !ok {
 		ctx = q.ctx
 	}
-	started := time.Now()
-	rows, err := q.db.QueryContext(ctx, query, args...)
-	if q.metrics != nil {
-		q.metrics.RecordSQL(query, time.Since(started), err)
-	}
-	return rows, err
+	return q.db.QueryContext(ctx, query, args...)
 }
 
 func (q readQuerier) QueryRowContext(ctx context.Context, query string, args ...any) ReadRow {
@@ -368,22 +482,13 @@ func (q readQuerier) QueryRowContext(ctx context.Context, query string, args ...
 	if _, ok := ctx.Deadline(); !ok {
 		ctx = q.ctx
 	}
-	return readRow{row: q.db.QueryRowContext(ctx, query, args...), query: query, started: time.Now(), metrics: q.metrics}
+	return readRow{row: q.db.QueryRowContext(ctx, query, args...)}
 }
 
-type readRow struct {
-	row     *sql.Row
-	query   string
-	started time.Time
-	metrics *servermetrics.Metrics
-}
+type readRow struct{ row *sql.Row }
 
 func (row readRow) Scan(destination ...any) error {
-	err := row.row.Scan(destination...)
-	if row.metrics != nil {
-		row.metrics.RecordSQL(row.query, time.Since(row.started), err)
-	}
-	return err
+	return row.row.Scan(destination...)
 }
 
 // Write runs a short transaction and retries SQLite busy/locked failures.
@@ -407,6 +512,12 @@ func (s *Store) writeWithTimeout(ctx context.Context, transactionTimeout time.Du
 	if fn == nil {
 		return errors.New("database write callback is nil")
 	}
+	if s.driver == "libsql" && s.isMirrorSyncing() {
+		return ErrDatabaseSync
+	}
+	if s.driver == "libsql" && s.isDegraded() {
+		return s.writeMirrorOnce(ctx, fn)
+	}
 	writeCtx, cancel := context.WithTimeout(ctx, transactionTimeout)
 	defer cancel()
 	attempts := 1
@@ -415,12 +526,19 @@ func (s *Store) writeWithTimeout(ctx context.Context, transactionTimeout time.Du
 	}
 	var lastErr error
 	for attempt := 0; attempt < attempts; attempt++ {
-		started := time.Now()
 		lastErr = s.writeOnce(writeCtx, fn)
-		if s.driver != "sqlite" || !isBusy(lastErr) || attempt == attempts-1 {
-			if s.metrics != nil {
-				s.metrics.RecordDatabase("update", "transaction", time.Since(started), lastErr)
+		if lastErr != nil && s.driver == "libsql" && !s.isDegraded() && isConnectionFailure(lastErr) {
+			s.switchToMirror(ctx, lastErr)
+			if s.isDegraded() {
+				lastErr = s.writeMirrorOnce(writeCtx, fn)
 			}
+		}
+		if lastErr == nil && s.driver == "libsql" && !s.isDegraded() {
+			if syncErr := s.syncMirrorFull(writeCtx); syncErr != nil {
+				s.setMirrorDirty(writeCtx)
+			}
+		}
+		if s.driver != "sqlite" || !isBusy(lastErr) || attempt == attempts-1 {
 			s.notifyWriteFailure(lastErr)
 			return lastErr
 		}
@@ -498,6 +616,196 @@ func (s *Store) writeOnce(ctx context.Context, fn func(*sql.Tx) error) error {
 	return nil
 }
 
+func (s *Store) writeMirrorOnce(ctx context.Context, fn func(*sql.Tx) error) error {
+	if s.mirrorWriteDB == nil || !s.mirrorIsReady(ctx) {
+		return errors.New("database mirror is not ready")
+	}
+	if s.isMirrorSyncing() {
+		return ErrDatabaseSync
+	}
+	tx, err := s.mirrorWriteDB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, "UPDATE mirror_control SET enabled = 1 WHERE id = 1"); err != nil {
+		return err
+	}
+	sink := s.auditSinkForWrite()
+	var auditStart int64
+	if sink != nil {
+		auditStart, err = auditStartID(ctx, tx, s.table("audit_log"))
+		if err != nil {
+			return err
+		}
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE mirror_state SET dirty = 1 WHERE id = 1"); err != nil {
+		return fmt.Errorf("mark degraded mirror dirty: %w", err)
+	}
+	var auditEntries []AuditEntry
+	if sink != nil {
+		auditEntries, err = collectAuditEntries(ctx, tx, s.table("audit_log"), auditStart)
+		if err != nil {
+			return err
+		}
+		for _, entry := range auditEntries {
+			auditID, emitErr := s.emitAudit(entry, sink)
+			if emitErr != nil {
+				return emitErr
+			}
+			if auditID != "" {
+				details := entry.Details
+				if details != "" {
+					details += " "
+				}
+				details += "audit_id=" + auditID
+				if _, err := tx.ExecContext(ctx, "UPDATE "+s.table("audit_log")+" SET details = ? WHERE id = ?", details, entry.ID); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if sink != nil {
+		s.markAuditSeen(auditEntries)
+	}
+	s.mu.Lock()
+	s.mirrorDirty = true
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *Store) isDegraded() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mirrorState == "degraded"
+}
+
+func (s *Store) isMirrorSyncing() bool {
+	s.mu.Lock()
+	local := s.mirrorSyncing
+	db := s.mirrorReadDB
+	s.mu.Unlock()
+	if local {
+		return true
+	}
+	if db == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var syncing int
+	if err := db.QueryRowContext(ctx, "SELECT syncing FROM mirror_control WHERE id = 1").Scan(&syncing); err != nil {
+		return true
+	}
+	return syncing != 0
+}
+
+func (s *Store) isMirrorDirty() bool {
+	s.mu.Lock()
+	dirty := s.mirrorDirty
+	db := s.mirrorReadDB
+	s.mu.Unlock()
+	if dirty {
+		return true
+	}
+	if db == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var persisted int
+	if err := db.QueryRowContext(ctx, "SELECT dirty FROM mirror_state WHERE id = 1").Scan(&persisted); err != nil {
+		return true
+	}
+	return persisted != 0
+}
+
+func (s *Store) switchToMirror(ctx context.Context, cause error) {
+	if s == nil || s.driver != "libsql" || s.mirrorReadDB == nil || s.isMirrorDirty() || !s.mirrorIsReady(ctx) {
+		return
+	}
+	s.mu.Lock()
+	firstSwitch := s.mirrorState != "degraded"
+	if firstSwitch {
+		s.mirrorState = "degraded"
+		s.degradedSince = time.Now().UTC()
+	}
+	s.mu.Unlock()
+	if firstSwitch && s.mirrorWriteDB != nil {
+		stateContext, cancelState := context.WithTimeout(ctx, 5*time.Second)
+		if _, err := s.mirrorWriteDB.ExecContext(stateContext, "UPDATE mirror_state SET degraded_since = ? WHERE id = 1", time.Now().UTC().Format(time.RFC3339Nano)); err != nil && s.metrics != nil {
+			s.metrics.RecordDatabaseError()
+		}
+		if err := s.RecordMirrorDegraded(stateContext); err != nil && s.metrics != nil {
+			s.metrics.RecordDatabaseError()
+		}
+		cancelState()
+		s.mu.Lock()
+		handler := s.mirrorDegradedHandler
+		s.mu.Unlock()
+		if handler != nil {
+			handler(ctx, cause)
+		}
+	}
+}
+
+// SetMirrorDegradedHandler observes the first transition to local mirror service.
+func (s *Store) SetMirrorDegradedHandler(handler func(context.Context, error)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.mirrorDegradedHandler = handler
+	s.mu.Unlock()
+}
+
+// RecordMirrorDegraded records the local transition once in the mirrored audit log.
+func (s *Store) RecordMirrorDegraded(ctx context.Context) error {
+	if s == nil || s.driver != "libsql" || !s.isDegraded() {
+		return nil
+	}
+	s.mu.Lock()
+	since := s.degradedSince
+	s.mu.Unlock()
+	if since.IsZero() {
+		since = time.Now().UTC()
+	}
+	details := "reason=remote_unreachable since=" + since.UTC().Format(time.RFC3339Nano)
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO "+s.table("audit_log")+" (level, category, action, details, success) SELECT 'error', 'database', 'db.degraded', ?, 0 WHERE NOT EXISTS (SELECT 1 FROM "+s.table("audit_log")+" WHERE action = 'db.degraded' AND details = ?)", details, details)
+		return err
+	})
+}
+
+// MirrorRecoveryStats returns the last completed degraded interval and its replay outcome.
+func (s *Store) MirrorRecoveryStats() (time.Duration, int, int) {
+	if s == nil {
+		return 0, 0, 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastOutage, s.lastReplayed, s.lastConflicts
+}
+
+func isConnectionFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	for _, marker := range []string{"connection refused", "connection reset", "connection closed", "connection is closed", "connection timeout", "database is closed", "sql: database is closed", "dial tcp", "no such host", "temporary failure", "i/o timeout", "tls handshake timeout", "broken pipe", "unexpected eof", "network is unreachable", "no route to host", "server closed the connection", "http status 502", "http status 503", "http status 504"} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func retryDelay(attempt int) (time.Duration, error) {
 	limit := big.NewInt(25)
 	jitter, err := rand.Int(rand.Reader, limit)
@@ -542,7 +850,135 @@ func (s *Store) Close() error {
 			first = err
 		}
 	}
+	if s.mirrorReadDB != nil && s.mirrorReadDB != s.mirrorWriteDB {
+		if err := s.mirrorReadDB.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	if s.mirrorWriteDB != nil {
+		if err := s.mirrorWriteDB.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
 	return first
+}
+
+// MirrorState reports whether the remote database is ready, degraded, or unavailable.
+func (s *Store) MirrorState() string {
+	if s == nil || s.driver != "libsql" {
+		return "ready"
+	}
+	s.mu.Lock()
+	state := s.mirrorState
+	degraded := state == "degraded"
+	s.mu.Unlock()
+	if degraded {
+		return "degraded"
+	}
+	if s.isMirrorDirty() {
+		return "dirty"
+	}
+	if state == "" {
+		return "unavailable"
+	}
+	return state
+}
+
+// MirrorSyncing reports whether full reconciliation currently gates writes.
+func (s *Store) MirrorSyncing() bool { return s != nil && s.isMirrorSyncing() }
+
+func (s *Store) mirrorSyncDue(ctx context.Context) bool {
+	if s == nil || s.mirrorReadDB == nil {
+		return true
+	}
+	var oldest sql.NullInt64
+	if err := s.mirrorReadDB.QueryRowContext(ctx, "SELECT MIN(synced_at) FROM cache_meta").Scan(&oldest); err != nil || !oldest.Valid {
+		return true
+	}
+	interval := s.mirrorSyncInterval
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	return time.Since(time.Unix(oldest.Int64, 0).UTC()) >= interval
+}
+
+// CheckRemote probes the primary and completes due mirror synchronization.
+func (s *Store) CheckRemote(ctx context.Context) (bool, error) {
+	if s == nil {
+		return false, errors.New("database unavailable")
+	}
+	if s.driver != "libsql" {
+		return false, s.CheckHealth(ctx)
+	}
+	wasDegraded := s.isDegraded()
+	if err := s.ProbeRemote(ctx); err != nil {
+		return false, err
+	}
+	if wasDegraded || s.mirrorSyncDue(ctx) {
+		if err := s.syncMirrorFull(ctx); err != nil {
+			return false, err
+		}
+	}
+	s.mu.Lock()
+	recovered := wasDegraded || s.recoveryPending
+	s.mu.Unlock()
+	return recovered, nil
+}
+
+// ClaimMirrorRecoveryNotification durably consumes the one recovery notice
+// before the caller attempts delivery, so a restart cannot send it twice.
+func (s *Store) ClaimMirrorRecoveryNotification(ctx context.Context) (bool, error) {
+	if s == nil || s.driver != "libsql" {
+		return false, nil
+	}
+	result, err := s.mirrorWriteDB.ExecContext(ctx, "UPDATE mirror_state SET recovery_pending = 0, degraded_since = NULL WHERE id = 1 AND recovery_pending = 1")
+	if err != nil {
+		return false, err
+	}
+	claimed, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	s.recoveryPending = false
+	s.degradedSince = time.Time{}
+	s.mu.Unlock()
+	return claimed == 1, nil
+}
+
+// AcknowledgeMirrorRecovery clears a shared mirror's notification state from
+// another Store handle after the one permitted recovery notice was consumed.
+func (s *Store) AcknowledgeMirrorRecovery(ctx context.Context) error {
+	if s == nil || s.driver != "libsql" {
+		return nil
+	}
+	if _, err := s.mirrorWriteDB.ExecContext(ctx, "UPDATE mirror_state SET recovery_pending = 0, degraded_since = NULL WHERE id = 1"); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.recoveryPending = false
+	s.degradedSince = time.Time{}
+	s.mu.Unlock()
+	return nil
+}
+
+// ProbeRemote checks the authoritative database without serving a mirror read.
+func (s *Store) ProbeRemote(ctx context.Context) error {
+	if s == nil {
+		return errors.New("database unavailable")
+	}
+	if s.driver != "libsql" {
+		return s.CheckHealth(ctx)
+	}
+	if err := s.ensureConnected(ctx); err != nil {
+		s.switchToMirror(ctx, err)
+		return err
+	}
+	if err := ping(ctx, s.writeDB); err != nil {
+		s.switchToMirror(ctx, err)
+		return err
+	}
+	return nil
 }
 
 // Path reports the resolved local database path, or an empty string remotely.
@@ -551,6 +987,10 @@ func (s *Store) Path() string { return s.path }
 func (s *Store) SetMetrics(metrics *servermetrics.Metrics) {
 	if s != nil {
 		s.metrics = metrics
+		if s.metricsRef == nil {
+			s.metricsRef = &metricsRef{}
+		}
+		s.metricsRef.set(metrics)
 	}
 }
 
@@ -683,6 +1123,9 @@ func (s *Store) SaveHealthStats(ctx context.Context, stats HealthStats) error {
 
 // SetDNSValidatedAt records a successful DNS-01 certificate issuance in UTC.
 func (s *Store) SetDNSValidatedAt(ctx context.Context, validatedAt time.Time) error {
+	if s.isDegraded() {
+		return errors.New("DNS validation state requires the remote database")
+	}
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, "INSERT INTO "+s.table("app_secrets")+" (name, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at", "dns_validated_at", validatedAt.UTC().Format(time.RFC3339), validatedAt.UTC().Format(time.RFC3339))
 		return err
@@ -699,6 +1142,9 @@ func (s *Store) ClearDNSValidatedAt(ctx context.Context) error {
 
 // UpdateDNSCredentialFingerprint clears validation when effective DNS settings change.
 func (s *Store) UpdateDNSCredentialFingerprint(ctx context.Context, fingerprint string) error {
+	if s.isDegraded() {
+		return errors.New("DNS credential state requires the remote database")
+	}
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		var previous string
 		err := tx.QueryRowContext(ctx, "SELECT value FROM "+s.table("app_secrets")+" WHERE name = ?", "dns_credentials_fingerprint").Scan(&previous)

@@ -2,8 +2,6 @@
 # @@License : MIT
 set -eu
 
-uid=${HOST_UID:?HOST_UID is required}
-gid=${HOST_GID:?HOST_GID is required}
 xvfb_pid=
 weston_pid=
 
@@ -22,7 +20,12 @@ run_gui_smoke() {
   backend=$1
   shift
   log="/tmp/gui-${backend}.log"
-  if su-exec "$uid:$gid" env "$@" GOGPU_GRAPHICS_API=software GOGPU_RENDER_MODE=cpu timeout -k 2s 15s /usr/local/bin/casai >"$log" 2>&1; then
+  if env "$@" timeout -k 2s 15s sh -c '
+    /usr/local/bin/casai &
+    child=$!
+    trap "kill -TERM $child 2>/dev/null || true; wait $child 2>/dev/null || true; exit 124" TERM
+    wait "$child"
+  ' >"$log" 2>&1; then
     cat "$log" >&2
     printf '%s GUI exited before its smoke interval\n' "$backend" >&2
     return 1
@@ -30,6 +33,9 @@ run_gui_smoke() {
     result=$?
     if [ "$result" -ne 124 ] && [ "$result" -ne 137 ]; then
       cat "$log" >&2
+      if [ "$backend" = Wayland ]; then
+        cat /tmp/weston.log >&2
+      fi
       return "$result"
     fi
   fi
@@ -40,7 +46,6 @@ run_gui_smoke() {
 mkdir -p /config/casai /tmp/xdg
 printf 'display:\n  mode: gui\n' >/config/casai/cli.yml
 chmod 0644 /config/casai/cli.yml
-chown "$uid:$gid" /tmp/xdg
 chmod 0700 /tmp/xdg
 
 Xvfb :99 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &
@@ -56,7 +61,7 @@ while [ ! -S /tmp/.X11-unix/X99 ]; do
 done
 run_gui_smoke X11 DISPLAY=:99
 
-su-exec "$uid:$gid" env XDG_RUNTIME_DIR=/tmp/xdg weston --backend=headless --renderer=pixman --fake-seat --socket=wayland-0 --idle-time=0 >/tmp/weston.log 2>&1 &
+env XDG_RUNTIME_DIR=/tmp/xdg weston --backend=headless --renderer=pixman --fake-seat --socket=wayland-0 --idle-time=0 >/tmp/weston.log 2>&1 &
 weston_pid=$!
 attempts=0
 while [ ! -S /tmp/xdg/wayland-0 ]; do

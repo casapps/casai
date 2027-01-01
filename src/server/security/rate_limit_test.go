@@ -2,6 +2,7 @@ package security
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/casapps/casai/src/server/auth"
+	servercache "github.com/casapps/casai/src/server/cache"
 	"github.com/casapps/casai/src/server/database"
 	"github.com/casapps/casai/src/server/geoip"
 )
@@ -36,6 +38,27 @@ func (testCanonicalBearer) AuthenticateBearer(header string) (auth.Actor, error)
 	return auth.Actor{Kind: credential.Kind, TokenID: credential.Raw, OwnerID: "owner"}, nil
 }
 
+type unavailableCounterCache struct{}
+
+func (unavailableCounterCache) Get(context.Context, string) ([]byte, error) {
+	return nil, errors.New("cache unavailable")
+}
+
+func (unavailableCounterCache) Set(context.Context, string, []byte, time.Duration) error {
+	return errors.New("cache unavailable")
+}
+
+func (unavailableCounterCache) Delete(context.Context, string) error {
+	return errors.New("cache unavailable")
+}
+
+func (unavailableCounterCache) Ping(context.Context) error { return errors.New("cache unavailable") }
+func (unavailableCounterCache) Close() error               { return nil }
+
+func (unavailableCounterCache) Increment(context.Context, string, time.Duration) (int64, error) {
+	return 0, errors.New("cache unavailable")
+}
+
 func TestRateLimitHotCountersFlushAndResumeFromDatabase(t *testing.T) {
 	store, err := database.Open(context.Background(), database.Config{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "server.db")})
 	if err != nil {
@@ -55,6 +78,30 @@ func TestRateLimitHotCountersFlushAndResumeFromDatabase(t *testing.T) {
 	resumed := NewRateLimiter(store)
 	if count, _, err := resumed.consume(context.Background(), "ip:192.0.2.2:read", 10, time.Minute); err != nil || count != 2 {
 		t.Fatalf("resumed hot increment count=%d err=%v", count, err)
+	}
+}
+
+func TestRateLimiterUsesDurableHotCountersAfterExternalCacheFailure(t *testing.T) {
+	ctx := context.Background()
+	store, err := database.Open(ctx, database.Config{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "server.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	now := time.Date(2026, time.December, 31, 12, 0, 0, 0, time.UTC)
+	key := "ip:192.0.2.9:read"
+	if err := store.FlushRateLimitCounters(ctx, []database.RateLimitCounter{{
+		Key: key, Count: 1, Started: now.Unix(), Updated: now.Unix(),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	failover := servercache.NewFailover(unavailableCounterCache{}, servercache.NewMemory("", 10, time.Minute), nil)
+	limiter := NewRateLimiter(store, failover)
+	limiter.now = func() time.Time { return now }
+	count, _, err := limiter.consume(ctx, key, 10, time.Minute)
+	if err != nil || count != 2 {
+		t.Fatalf("hot counter after external cache failure = %d, err=%v; want durable count 2", count, err)
 	}
 }
 
@@ -269,5 +316,43 @@ func TestAuthenticationFailuresLockOutIPEvenWithValidCredential(t *testing.T) {
 	limited, retry := limiter.AuthenticationAttempt(request, false, limits)
 	if !limited || retry < 1 {
 		t.Fatalf("valid credential after lockout limited=%t retry=%d", limited, retry)
+	}
+}
+
+func TestAuthenticationFailuresEnforcePseudonymousPrefixBudget(t *testing.T) {
+	limiter := NewRateLimiter(nil)
+	limits := DefaultLimits()
+	limits.AuthFailureLimit = 100
+	limits.AuthPrefixLimit = 2
+	limits.AuthGlobalLimit = 100
+	request := httptest.NewRequest(http.MethodPost, "/server/auth/login", nil)
+	request.RemoteAddr = "203.0.113.22:5000"
+	for attempt := 1; attempt <= 3; attempt++ {
+		limited, _ := limiter.AuthenticationAttemptWithPrefixHash(request, true, limits, "0123abcd")
+		if limited != (attempt == 3) {
+			t.Fatalf("prefix failure %d limited = %t", attempt, limited)
+		}
+	}
+	limited, _ := limiter.AuthenticationAttemptWithPrefixHash(request, true, limits, "abcd0123")
+	if limited {
+		t.Fatal("a different pseudonymous prefix was affected by the exhausted budget")
+	}
+}
+
+func TestAuthenticationFailuresEnforceGlobalBudgetAcrossClients(t *testing.T) {
+	limiter := NewRateLimiter(nil)
+	limits := DefaultLimits()
+	limits.AuthFailureLimit = 100
+	limits.AuthPrefixLimit = 100
+	limits.AuthGlobalLimit = 2
+	addresses := []string{"203.0.113.31:5000", "203.0.113.32:5000", "203.0.113.33:5000"}
+	prefixes := []string{"00112233", "44556677", "8899aabb"}
+	for attempt := 1; attempt <= 3; attempt++ {
+		request := httptest.NewRequest(http.MethodPost, "/server/auth/login", nil)
+		request.RemoteAddr = addresses[attempt-1]
+		limited, _ := limiter.AuthenticationAttemptWithPrefixHash(request, true, limits, prefixes[attempt-1])
+		if limited != (attempt == 3) {
+			t.Fatalf("global failure %d limited = %t", attempt, limited)
+		}
 	}
 }

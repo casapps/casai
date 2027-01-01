@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -11,10 +12,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 type urlResolver struct {
 	domainHosts   []string
+	mode          string
 	ownHosts      map[string]struct{}
 	fallback      string
 	ports         []int
@@ -43,30 +47,42 @@ var alwaysTrustedProxyPrefixes = []netip.Prefix{
 }
 
 func setURLResolver(settings serverSettings) {
-	domains := splitHostList(os.Getenv("DOMAIN"))
-	learnedHosts, learnedScheme, learnedPort := originLearningSnapshot(context.Background())
+	setURLResolverContext(context.Background(), settings)
+}
+
+func setURLResolverContext(ctx context.Context, settings serverSettings) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	mode := strings.ToLower(strings.TrimSpace(stringValueAtPath(settings.values, "server.mode", "production")))
+	domains, _ := domainHostsForMode(os.Getenv("DOMAIN"), mode)
+	learnedHosts, learnedScheme, learnedPort := originLearningSnapshot(ctx)
 	own := make(map[string]struct{}, len(domains)+len(learnedHosts)+8)
 	for _, hostname := range domains {
 		own[hostname] = struct{}{}
 	}
 	for _, hostname := range learnedHosts {
-		if normalized, _, ok := normalizeURLHost(hostname); ok && !isLoopbackHostname(normalized) {
+		if normalized, _, ok := normalizeURLHost(hostname); ok && validInputHostname(normalized, mode) && !isLoopbackHostname(normalized) {
 			own[normalized] = struct{}{}
 		}
 	}
 	fallback := ""
-	if len(domains) > 0 {
-		fallback = domains[0]
-	} else {
+	for _, hostname := range domains {
+		if !isLoopbackHostname(hostname) {
+			fallback = hostname
+			break
+		}
+	}
+	if fallback == "" {
 		if hostname, err := os.Hostname(); err == nil {
-			if normalized, _, ok := normalizeURLHost(hostname); ok && !isLoopbackHostname(normalized) {
+			if normalized, valid := validatedSystemHostname(hostname, mode); valid && !isLoopbackHostname(normalized) {
 				fallback = normalized
 				own[normalized] = struct{}{}
 			}
 		}
 		if fallback == "" {
 			if hostname := strings.TrimSpace(os.Getenv("HOSTNAME")); hostname != "" {
-				if normalized, _, ok := normalizeURLHost(hostname); ok && !isLoopbackHostname(normalized) {
+				if normalized, valid := validatedSystemHostname(hostname, mode); valid && !isLoopbackHostname(normalized) {
 					fallback = normalized
 					own[normalized] = struct{}{}
 				}
@@ -107,6 +123,7 @@ func setURLResolver(settings serverSettings) {
 	}
 	resolver := &urlResolver{
 		domainHosts:   domains,
+		mode:          mode,
 		ownHosts:      own,
 		fallback:      fallback,
 		ports:         append([]int(nil), settings.ports...),
@@ -118,6 +135,129 @@ func setURLResolver(settings serverSettings) {
 	activeURLResolver.Lock()
 	activeURLResolver.value = resolver
 	activeURLResolver.Unlock()
+}
+
+func currentDomainHosts() []string {
+	activeURLResolver.RLock()
+	resolver := activeURLResolver.value
+	activeURLResolver.RUnlock()
+	if resolver == nil {
+		hosts, _ := domainHostsForMode(os.Getenv("DOMAIN"), strings.ToLower(strings.TrimSpace(os.Getenv("MODE"))))
+		return hosts
+	}
+	return append([]string(nil), resolver.domainHosts...)
+}
+
+func currentHostnameMode() string {
+	activeURLResolver.RLock()
+	resolver := activeURLResolver.value
+	activeURLResolver.RUnlock()
+	if resolver != nil {
+		return normalizeHostnameMode(resolver.mode)
+	}
+	return normalizeHostnameMode(os.Getenv("MODE"))
+}
+
+func hostnameInputWarnings(settings serverSettings) (invalid bool, unresolved bool, cleaned []string) {
+	mode := strings.ToLower(strings.TrimSpace(stringValueAtPath(settings.values, "server.mode", "production")))
+	_, invalid, cleaned = domainHostsForModeDetailed(os.Getenv("DOMAIN"), mode)
+	if hostname, err := os.Hostname(); err == nil && strings.TrimSpace(hostname) != "" {
+		if _, valid := validatedSystemHostname(hostname, mode); !valid {
+			invalid = true
+		}
+	}
+	if hostname := strings.TrimSpace(os.Getenv("HOSTNAME")); hostname != "" {
+		if _, valid := validatedSystemHostname(hostname, mode); !valid {
+			invalid = true
+		}
+	}
+	activeURLResolver.RLock()
+	resolver := activeURLResolver.value
+	activeURLResolver.RUnlock()
+	unresolved = resolver == nil || resolver.fallback == ""
+	return invalid, unresolved, cleaned
+}
+
+func domainHostsForMode(raw, mode string) ([]string, bool) {
+	hosts, invalid, _ := domainHostsForModeDetailed(raw, mode)
+	return hosts, invalid
+}
+
+func domainHostsForModeDetailed(raw, mode string) ([]string, bool, []string) {
+	mode = normalizeHostnameMode(mode)
+	var hosts []string
+	invalid := false
+	var cleaned []string
+	for _, entry := range strings.Split(raw, ",") {
+		original := strings.TrimSpace(entry)
+		if original == "" {
+			continue
+		}
+		host, normalized := normalizeDomainEntry(original)
+		if !normalized || !validInputHostname(host, mode) {
+			invalid = true
+			continue
+		}
+		if _, exists := findHost(hosts, host); exists {
+			cleaned = append(cleaned, fmt.Sprintf("%q -> duplicate ignored", entry))
+			continue
+		}
+		if host != original || entry != original {
+			cleaned = append(cleaned, fmt.Sprintf("%q -> %q", entry, host))
+		}
+		hosts = append(hosts, host)
+	}
+	return hosts, invalid, cleaned
+}
+
+func validatedSystemHostname(raw, mode string) (string, bool) {
+	host, ok := normalizeDomainEntry(strings.TrimSpace(raw))
+	if !ok {
+		return "", false
+	}
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	return host, validInputHostname(host, mode)
+}
+
+func validInputHostname(host, mode string) bool {
+	mode = normalizeHostnameMode(mode)
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if host == "" {
+		return false
+	}
+	if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil || !validRedirectHost(host) {
+		return false
+	}
+	development := strings.EqualFold(mode, "development")
+	if development {
+		if host == "localhost" || host == "casai" {
+			return true
+		}
+		return strings.Contains(host, ".")
+	}
+	if host == "localhost" {
+		return false
+	}
+	for _, suffix := range []string{"local", "test", "example", "invalid", "localhost", "lan", "internal", "home", "localdomain", "home.arpa", "intranet", "corp", "private"} {
+		if host == suffix || strings.HasSuffix(host, "."+suffix) {
+			return false
+		}
+	}
+	_, icann := publicsuffix.PublicSuffix(host)
+	if !icann {
+		return false
+	}
+	_, err := publicsuffix.EffectiveTLDPlusOne(host)
+	return err == nil
+}
+
+func normalizeHostnameMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "dev", "devel", "development":
+		return "development"
+	default:
+		return "production"
+	}
 }
 
 func setPublicAddresses(ipv4, ipv6 string) {
@@ -148,6 +288,11 @@ func GetURLVars(request *http.Request) (scheme, hostname, port string) {
 	}
 	observeTrustedOriginRequest(request, resolver)
 	return resolver.resolve(request)
+}
+
+func resolvedFQDN() string {
+	_, hostname, _ := GetURLVars(nil)
+	return strings.TrimSpace(hostname)
 }
 
 // BuildURL creates an absolute URL when a safe origin resolves, otherwise it
@@ -209,7 +354,7 @@ func (resolver *urlResolver) resolve(request *http.Request) (string, string, str
 	trusted := request != nil && resolver.trustedPeer(request.RemoteAddr)
 	if trusted {
 		for _, header := range []string{"X-Forwarded-Host", "X-Real-Host", "X-Original-Host"} {
-			if candidate, explicitPort, ok := normalizeURLHost(firstHeaderValue(request.Header.Get(header))); ok {
+			if candidate, explicitPort, ok := normalizeURLHost(firstHeaderValue(request.Header.Get(header))); ok && validInputHostname(candidate, resolver.mode) {
 				hostname, forwardedHostPort = candidate, explicitPort
 				break
 			}
@@ -236,7 +381,7 @@ func (resolver *urlResolver) resolve(request *http.Request) (string, string, str
 		}
 	}
 	if request != nil && hostname == "" {
-		if candidate, explicitPort, ok := normalizeURLHost(request.Host); ok {
+		if candidate, explicitPort, ok := normalizeURLHost(request.Host); ok && validInputHostname(candidate, resolver.mode) {
 			if _, own := resolver.ownHosts[candidate]; own {
 				hostname, port = candidate, explicitPort
 			}
@@ -333,19 +478,6 @@ func trustedProxyPrefixes(value any) []netip.Prefix {
 		}
 	}
 	return prefixes
-}
-
-func splitHostList(value string) []string {
-	var hosts []string
-	for _, raw := range strings.Split(value, ",") {
-		candidate, ok := normalizeDomainEntry(strings.TrimSpace(raw))
-		if ok && !isLoopbackHostname(candidate) {
-			if _, exists := findHost(hosts, candidate); !exists {
-				hosts = append(hosts, candidate)
-			}
-		}
-	}
-	return hosts
 }
 
 func normalizeDomainEntry(raw string) (string, bool) {

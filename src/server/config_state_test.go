@@ -120,15 +120,15 @@ func TestConfigStateReportsPendingRestartKeys(t *testing.T) {
 
 func TestRestartRequiredConfigKeysMatchSpec(t *testing.T) {
 	for _, key := range []string{
-		"server.port", "server.address", "server.mode", "server.daemonize", "server.pid", "web.enabled",
-		"config.dir", "data.dir", "cache.dir", "log.dir", "backup.dir", "db.url", "db.pool.max_open",
-		"ssl.cert", "ssl.enabled", "log.audit.group", "log.audit.file",
+		"server.port", "server.address", "server.mode", "server.daemonize", "server.pid_file", "web.enabled",
+		"data.dir", "cache.dir", "logging.dir", "backup.dir", "db.url", "db.pool.max_open",
+		"ssl.cert", "ssl.enabled", "logging.audit_log.group", "logging.audit_log.file",
 	} {
 		if !isRestartRequiredConfigKey(key) {
 			t.Errorf("%q should require restart", key)
 		}
 	}
-	for _, key := range []string{"log.level", "web.cors", "ssl.letsencrypt.enabled", "notify.email.smtp_host", "limit.read.requests"} {
+	for _, key := range []string{"logging.level", "web.cors", "ssl.letsencrypt.enabled", "notify.email.smtp.host", "limit.rate.read.requests"} {
 		if isRestartRequiredConfigKey(key) {
 			t.Errorf("%q should be live-reloadable", key)
 		}
@@ -136,15 +136,35 @@ func TestRestartRequiredConfigKeysMatchSpec(t *testing.T) {
 }
 
 func TestGracefulReloadConfigKeysMatchSpec(t *testing.T) {
-	for _, key := range []string{"logging.error.file", "log.access.file", "server.baseurl", "limit.read_timeout"} {
+	for _, key := range []string{"logging.error_log.file", "logging.access_log.file", "logging.audit_log.format", "server.base_path", "limit.timeout.read", "limit.timeout.write"} {
 		if !isGracefulReloadConfigKey(key) {
 			t.Errorf("%q should require graceful reload", key)
 		}
 	}
-	for _, key := range []string{"log.level", "web.cors", "server.port", "db.url"} {
+	for _, key := range []string{"logging.level", "logging.dir", "logging.audit_log.file", "logging.audit_log.group", "web.cors", "server.port", "db.url"} {
 		if isGracefulReloadConfigKey(key) {
 			t.Errorf("%q should not require graceful reload", key)
 		}
+	}
+}
+
+func TestConfigStateKeepsAuditFileChangePendingForRestart(t *testing.T) {
+	state, err := NewConfigState(config.ReloadEvent{
+		Values:  map[string]any{"logging": map[string]any{"audit_log": map[string]any{"file": "audit.log"}}},
+		Sources: map[string]config.ConfigSource{"logging.audit_log.file": {Kind: "default"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := state.Apply(config.ReloadEvent{
+		Values:  map[string]any{"logging": map[string]any{"audit_log": map[string]any{"file": "events.log"}}},
+		Sources: map[string]config.ConfigSource{"logging.audit_log.file": {Kind: "file", Name: "server.yml"}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(result.RestartRequired, []string{"logging.audit_log.file"}) || len(result.GracefulReloadRequired) != 0 {
+		t.Fatalf("audit file change classification = restart %v, graceful %v", result.RestartRequired, result.GracefulReloadRequired)
 	}
 }
 

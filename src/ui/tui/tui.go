@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
-	"os"
 	"strings"
 	"unicode"
 
@@ -103,7 +102,7 @@ func NewModelWithOptions(ctx context.Context, conversation Conversation, themeNa
 	model := Model{
 		conversation: conversation,
 		input:        input,
-		styles:       StylesFromTerminalPalette(theme.TerminalPaletteFor(themeName, os.Getenv("COLORFGBG"))),
+		styles:       StylesFromTerminalPalette(theme.TerminalPaletteFor(themeName, "")),
 		messages: []message{{
 			role:    "assistant",
 			content: "Describe a coding task. The assistant will use the configured model and project tools.",

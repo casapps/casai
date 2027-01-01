@@ -89,6 +89,14 @@ func TestSystemWebChildResolvesTokenAndBindsRelayToBrokerIdentity(t *testing.T) 
 	if strings.Contains(string(encoded), mirrorTestHash) {
 		t.Fatal("auth response exposed the token hash")
 	}
+	mirror := child.handle([]byte(`{"jsonrpc":"2.0","id":"mirror","method":"broker.token.mirror.next","params":{"after_sequence":0}}`))
+	if mirror.Error != nil {
+		t.Fatalf("token mirror request failed: %+v", mirror.Error)
+	}
+	mirrorJSON, err := json.Marshal(mirror.Result)
+	if err != nil || !strings.Contains(string(mirrorJSON), `"uid":"1002"`) {
+		t.Fatalf("token mirror omitted broker-derived UID: %s (%v)", mirrorJSON, err)
+	}
 	request := child.handle([]byte(`{"jsonrpc":"2.0","id":"2","method":"broker.relay.request","params":{"relay_id":"` + result.RelayID + `","method":"socket.list","params":{}}}`))
 	if request.Error != nil || len(relay.methods) != 1 || relay.methods[0] != "socket.list" {
 		t.Fatalf("user-bound relay request = %+v, methods=%v", request, relay.methods)
@@ -154,6 +162,46 @@ func TestSystemWebChildRejectsUnknownMethodsCrossChannelAndStaleHandles(t *testi
 	}
 	channelA.closeAll()
 	channelB.closeAll()
+}
+
+func TestSystemRelayValidatesWorkspaceRequestSchemas(t *testing.T) {
+	valid := []struct {
+		method string
+		params string
+	}{
+		{"agent.workspace.select", `{"name":"work","session_id":"session_0123456789abcdef","directory":"/home/alice/project"}`},
+		{"agent.workspace.list", `{"name":"work","session_id":"session_0123456789abcdef"}`},
+		{"agent.workspace.read", `{"name":"work","session_id":"session_0123456789abcdef","path":"src/main.go"}`},
+		{"agent.workspace.propose", `{"name":"work","session_id":"session_0123456789abcdef","path":"src/main.go","content":"package main"}`},
+		{"agent.workspace.apply", `{"name":"work","session_id":"session_0123456789abcdef","proposal_id":"0123456789abcdef0123456789abcdef0123456789abcdef","expected_hash":"` + strings.Repeat("a", 64) + `"}`},
+		{"agent.workspace.reject", `{"name":"work","session_id":"session_0123456789abcdef","proposal_id":"0123456789abcdef0123456789abcdef0123456789abcdef"}`},
+		{"agent.workspace.discard", `{"name":"work","session_id":"session_0123456789abcdef"}`},
+		{"preferences.get", `{}`},
+		{"preferences.set", `{"values":{"theme":"auto","lang":"fr"}}`},
+	}
+	for _, request := range valid {
+		if !allowedSystemRelayMethod(request.method) || validateSystemRelayParams(request.method, json.RawMessage(request.params)) != nil {
+			t.Errorf("valid workspace request %s was rejected", request.method)
+		}
+	}
+	invalid := []struct {
+		method string
+		params string
+	}{
+		{"agent.workspace.read", `{"name":"work","session_id":"short","path":"src/main.go"}`},
+		{"agent.workspace.read", `{"name":"work","session_id":"session_0123456789abcdef","path":"../outside"}`},
+		{"agent.workspace.apply", `{"name":"work","session_id":"session_0123456789abcdef","proposal_id":"0123456789abcdef0123456789abcdef0123456789abcdef","expected_hash":"bad"}`},
+		{"agent.workspace.list", `{"name":"work","session_id":"session_0123456789abcdef","username":"bob"}`},
+		{"preferences.set", `{"values":{"theme":"light","path":"/tmp/other.yml"}}`},
+		{"preferences.set", `{"values":{"theme":"dark","lang":"not-a-supported-language"}}`},
+		{"preferences.set", `{"values":{"display.mode":"tui"}}`},
+		{"preferences.set", `{"values":{"theme":"dark","extra":"x"}}`},
+	}
+	for _, request := range invalid {
+		if validateSystemRelayParams(request.method, json.RawMessage(request.params)) == nil {
+			t.Errorf("invalid workspace request %s was accepted", request.method)
+		}
+	}
 }
 
 func TestSystemWebChildRejectsRawTokenAndInvalidTerminalRelayFields(t *testing.T) {

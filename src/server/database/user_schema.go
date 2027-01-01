@@ -20,9 +20,6 @@ func (store *Store) ensureUserSchema(ctx context.Context) error {
 				return err
 			}
 		}
-		if err := ensureColumn(ctx, tx, store.table("system_users"), "token_generation", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-			return fmt.Errorf("add system_users.token_generation: %w", err)
-		}
 		for _, index := range []struct{ name, table, columns string }{
 			{"idx_system_sessions_user", "system_sessions", "username, expires_at"},
 			{"idx_system_sessions_expiry", "system_sessions", "expires_at"},

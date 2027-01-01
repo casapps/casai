@@ -1,13 +1,40 @@
 package metrics
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	servercache "github.com/casapps/casai/src/server/cache"
+	dto "github.com/prometheus/client_model/go"
 )
+
+type fallbackStateCache struct {
+	servercache.Store
+	fallback bool
+}
+
+func (cache fallbackStateCache) UsingFallback() bool { return cache.fallback }
+
+func TestInstrumentedCacheForwardsFallbackState(t *testing.T) {
+	for _, want := range []bool{false, true} {
+		inner := fallbackStateCache{fallback: want}
+		wrapped := New(Options{}).InstrumentCache(inner, "rate_limit")
+		state, ok := wrapped.(interface{ UsingFallback() bool })
+		if !ok {
+			t.Fatal("instrumented cache does not expose fallback state")
+		}
+		if got := state.UsingFallback(); got != want {
+			t.Fatalf("instrumented fallback state = %t, want %t", got, want)
+		}
+	}
+}
 
 func TestPrometheusHandlerExportsApplicationAndNormalizedHTTPMetrics(t *testing.T) {
 	metrics := New(Options{Version: "1.2.3", Commit: "abc123", BuildDate: "2026-12-28", IncludeRuntime: true, IncludeSystem: true})
@@ -42,6 +69,118 @@ func TestPrometheusHandlerExportsApplicationAndNormalizedHTTPMetrics(t *testing.
 	}
 }
 
+func TestRecordDatabaseErrorExportsBoundedErrorLabels(t *testing.T) {
+	metrics := New(Options{})
+	metrics.RecordDatabaseError()
+	response := httptest.NewRecorder()
+	metrics.PrometheusHandler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if !strings.Contains(response.Body.String(), `casai_db_errors_total{error_type="other",operation="update"} 1`) {
+		t.Fatalf("database error metric missing: %s", response.Body.String())
+	}
+}
+
+func TestGatherRefreshesActiveSessionGaugeAndKeepsLastValueOnReadError(t *testing.T) {
+	readFails := false
+	metrics := New(Options{ActiveSessions: func() (int, error) {
+		if readFails {
+			return 0, errors.New("database unavailable")
+		}
+		return 3, nil
+	}})
+	first, err := metrics.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := metricGaugeValue(t, first, "casai_auth_sessions_active"); got != 3 {
+		t.Fatalf("active session gauge = %v, want 3", got)
+	}
+	readFails = true
+	second, err := metrics.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := metricGaugeValue(t, second, "casai_auth_sessions_active"); got != 3 {
+		t.Fatalf("active session gauge after read error = %v, want prior known value 3", got)
+	}
+}
+
+func TestActiveSessionGaugeRemainsUnknownUntilFirstSuccessfulRead(t *testing.T) {
+	metrics := New(Options{ActiveSessions: func() (int, error) {
+		return 0, errors.New("database unavailable")
+	}})
+	families, err := metrics.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := metricGaugeValue(t, families, "casai_auth_sessions_active")
+	if !math.IsNaN(value) {
+		t.Fatalf("active session gauge on first failed read = %v, want NaN for unknown", value)
+	}
+}
+
+func TestGatherRefreshesBusinessGaugesAndKeepsLastValuesOnReadError(t *testing.T) {
+	readFails := false
+	metrics := New(Options{BusinessCounts: func() (int64, int64, int64, error) {
+		if readFails {
+			return 0, 0, 0, errors.New("database unavailable")
+		}
+		return 12, 4, 7, nil
+	}})
+	first, err := metrics.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]float64{
+		"casai_users_total":       12,
+		"casai_users_active":      4,
+		"casai_api_tokens_active": 7,
+	} {
+		if got := metricGaugeValue(t, first, name); got != want {
+			t.Errorf("%s = %v, want %v", name, got, want)
+		}
+	}
+	readFails = true
+	second, err := metrics.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]float64{
+		"casai_users_total":       12,
+		"casai_users_active":      4,
+		"casai_api_tokens_active": 7,
+	} {
+		if got := metricGaugeValue(t, second, name); got != want {
+			t.Errorf("%s after database failure = %v, want prior value %v", name, got, want)
+		}
+	}
+}
+
+func TestBusinessGaugesRemainUnknownUntilFirstSuccessfulRead(t *testing.T) {
+	metrics := New(Options{BusinessCounts: func() (int64, int64, int64, error) {
+		return 0, 0, 0, errors.New("database unavailable")
+	}})
+	families, err := metrics.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"casai_users_total", "casai_users_active", "casai_api_tokens_active"} {
+		if value := metricGaugeValue(t, families, name); !math.IsNaN(value) {
+			t.Errorf("%s on first failed read = %v, want unknown", name, value)
+		}
+	}
+}
+
+func metricGaugeValue(t *testing.T, families []*dto.MetricFamily, name string) float64 {
+	t.Helper()
+	for _, family := range families {
+		if family.GetName() == name && len(family.Metric) > 0 {
+			return family.Metric[0].GetGauge().GetValue()
+		}
+	}
+	t.Fatalf("metric %q was not gathered", name)
+	return 0
+}
+
 func TestLokiStatusHandlerReturnsOnlySafeStatusFields(t *testing.T) {
 	metrics := New(Options{})
 	when := time.Date(2026, 12, 28, 20, 30, 0, 0, time.FixedZone("offset", -5*60*60))
@@ -74,6 +213,27 @@ func TestRecordLokiDroppedExportsDroppedEventCounter(t *testing.T) {
 	}
 }
 
+func TestSchedulerPanicStillClosesMetricsRun(t *testing.T) {
+	metrics := New(Options{})
+	handler := metrics.WrapScheduler("health_probe", func(context.Context) error { panic("task failure") })
+	func() {
+		defer func() { _ = recover() }()
+		_ = handler(context.Background())
+	}()
+	response := httptest.NewRecorder()
+	metrics.PrometheusHandler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/server/metrics/prometheus", nil))
+	body := response.Body.String()
+	for _, expected := range []string{
+		`casai_scheduler_tasks_running{task="health_probe"} 0`,
+		`casai_scheduler_tasks_total{status="error",task="health_probe"} 1`,
+		`casai_scheduler_task_duration_seconds_count{task="health_probe"} 1`,
+	} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("scheduler panic metrics omitted %q", expected)
+		}
+	}
+}
+
 func TestMetricsMiddlewareEmitsAccessEvent(t *testing.T) {
 	metrics := New(Options{})
 	var event AccessEvent
@@ -99,8 +259,32 @@ func TestGrafanaHandlerReturnsCompleteDashboardEnvelope(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &dashboard); err != nil {
 		t.Fatal(err)
 	}
-	if response.Code != http.StatusOK || dashboard["schemaVersion"] != float64(42) || dashboard["title"] != "casai" || len(dashboard["panels"].([]any)) != 7 {
+	panels, _ := dashboard["panels"].([]any)
+	if response.Code != http.StatusOK || dashboard["schemaVersion"] != float64(42) || dashboard["title"] != "casai" || len(panels) < 40 {
 		t.Fatalf("Grafana dashboard response = %d %#v", response.Code, dashboard)
+	}
+	queries := make([]string, 0, len(panels))
+	for _, rawPanel := range panels {
+		panel, _ := rawPanel.(map[string]any)
+		targets, _ := panel["targets"].([]any)
+		for _, rawTarget := range targets {
+			target, _ := rawTarget.(map[string]any)
+			if expression, ok := target["expr"].(string); ok {
+				queries = append(queries, expression)
+			}
+		}
+	}
+	for _, metric := range []string{"casai_app_info", "casai_http_request_size_bytes", "casai_db_queries_total", "casai_auth_sessions_active", "casai_cache_evictions_total", "casai_scheduler_last_run_timestamp", "casai_system_disk_total_bytes", "casai_go_gc_pause_total_seconds", "casai_ratelimit_blocked_total", "casai_users_total", "casai_api_tokens_active", "casai_remote_log_dropped_events_total"} {
+		found := false
+		for _, query := range queries {
+			if strings.Contains(query, metric) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("Grafana dashboard omitted exported metric %q", metric)
+		}
 	}
 	templating := dashboard["templating"].(map[string]any)
 	if len(templating["list"].([]any)) != 1 {

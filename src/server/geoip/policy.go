@@ -367,7 +367,7 @@ func writeForbidden(writer http.ResponseWriter, text string) {
 
 func ValidatePolicy(policy Policy) error {
 	if policy.UnknownBehavior != "" && policy.UnknownBehavior != "allow" && policy.UnknownBehavior != "block" {
-		return errors.New("geoip.unknown_behavior must be allow or block")
+		return errors.New("geoip.unknown must be allow or block")
 	}
 	for _, country := range append(append([]string(nil), policy.AllowCountries...), policy.DenyCountries...) {
 		if len(country) != 2 || country[0] < 'A' || country[0] > 'Z' || country[1] < 'A' || country[1] > 'Z' {
@@ -395,7 +395,7 @@ func ParseAllowlistValues(value any) []string {
 
 func PolicyFromValues(values map[string]any) Policy {
 	allowlist, _ := CompileAllowlist(ParseAllowlistValues(valueAtPath(values, "security.allowlist")))
-	unknown, _ := valueAtPath(values, "geoip.unknown_behavior").(string)
+	unknown, _ := valueAtPath(values, "geoip.unknown").(string)
 	return Policy{
 		Allowlist:       allowlist,
 		AllowCountries:  ParseCountryList(valueAtPath(values, "geoip.allow_countries")),

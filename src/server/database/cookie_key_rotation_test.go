@@ -4,10 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestRotateCookieSigningKeyReportsDegradedDeferral(t *testing.T) {
+	store := &Store{mirrorState: "degraded"}
+	rotated, warning, err := store.RotateCookieSigningKey(context.Background(), time.Now().UTC())
+	if rotated || warning != "" || !errors.Is(err, ErrCookieKeyRotationDegraded) {
+		t.Fatalf("degraded rotation = (%t, %q, %v)", rotated, warning, err)
+	}
+}
 
 func TestRotateCookieSigningKeyKeepsSevenDayGraceAndAudits(t *testing.T) {
 	store := openTestStore(t, filepath.Join(t.TempDir(), "server.db"))
@@ -55,6 +64,36 @@ func TestRotateCookieSigningKeyKeepsSevenDayGraceAndAudits(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRotateCookieSigningKeyWaitsForExpiredPreviousValueCleanup(t *testing.T) {
+	store := openTestStore(t, filepath.Join(t.TempDir(), "server.db"))
+	ctx := context.Background()
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	oldKey := make([]byte, 32)
+	if err := store.SetAppSecretBytes(ctx, cookieSigningKeyName, oldKey, now.Add(-91*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetAppSecretBytes(ctx, cookiePreviousKeyName, []byte("previous"), now.Add(-8*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetAppSecretTimestamp(ctx, cookiePreviousUntilKey, now.Add(-time.Hour), now); err != nil {
+		t.Fatal(err)
+	}
+	rotated, _, err := store.RotateCookieSigningKey(ctx, now)
+	if err != nil || rotated {
+		t.Fatalf("rotation with expired but present previous value = (%t, %v), want no rotation", rotated, err)
+	}
+	if err := store.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "DELETE FROM app_secrets WHERE name = ? OR name = ?", cookiePreviousKeyName, cookiePreviousUntilKey)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rotated, _, err = store.RotateCookieSigningKey(ctx, now)
+	if err != nil || !rotated {
+		t.Fatalf("rotation after expired previous-value cleanup = (%t, %v)", rotated, err)
 	}
 }
 

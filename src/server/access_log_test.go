@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -40,5 +41,27 @@ func TestAccessCustomFormatValidationAndSafeFilename(t *testing.T) {
 	}
 	if safeLogFileName("access-custom.log", "access.log") != "access-custom.log" || safeLogFileName("../access.log", "access.log") != "access.log" || safeLogFileName("server.log", "access.log") != "access.log" {
 		t.Fatal("access log filename validation did not enforce its directory and uniqueness")
+	}
+}
+
+func TestSafeDatabaseErrorRedactsConfiguredSecrets(t *testing.T) {
+	values := map[string]any{"notify": map[string]any{"email": map[string]any{"smtp": map[string]any{"password": "private-token"}}}}
+	got := safeDatabaseError(errors.New("query rejected for private-token"), values)
+	if strings.Contains(got, "private-token") || !strings.Contains(got, "xxxxx") {
+		t.Fatalf("safe database error = %q, expected configured credential redaction", got)
+	}
+	if got := safeDatabaseError(nil, values); got != "database health probe failed" {
+		t.Fatalf("empty database error fallback = %q", got)
+	}
+}
+
+func TestSafeOperatorErrorRedactsConfiguredSecrets(t *testing.T) {
+	values := map[string]any{"notify": map[string]any{"email": map[string]any{"smtp": map[string]any{"password": "private-token"}}}}
+	got := safeOperatorError(errors.New("task failed with private-token"), values, "task failed")
+	if strings.Contains(got, "private-token") || !strings.Contains(got, "xxxxx") {
+		t.Fatalf("safe operator error = %q, expected configured credential redaction", got)
+	}
+	if got := safeOperatorError(nil, values, "task failed"); got != "task failed" {
+		t.Fatalf("nil operator error fallback = %q", got)
 	}
 }

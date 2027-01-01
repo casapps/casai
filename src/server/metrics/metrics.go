@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net"
 	"net/http"
 	"regexp"
@@ -36,6 +37,8 @@ type Options struct {
 	IncludeRuntime bool
 	DataDirectory  string
 	DatabaseStats  func() (open, inUse int)
+	ActiveSessions func() (int, error)
+	BusinessCounts func() (users, active, tokens int64, err error)
 }
 
 type LokiStatus struct {
@@ -136,6 +139,9 @@ func New(options Options) *Metrics {
 	metrics.dbWriteWait = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "casai_db_write_wait_seconds", Help: "Time waiting for the database write handle and file lock.", Buckets: []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10}})
 	metrics.authAttempts = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "casai_auth_attempts_total", Help: "Total authentication attempts."}, []string{"method", "status"})
 	metrics.authSessions = prometheus.NewGauge(prometheus.GaugeOpts{Name: "casai_auth_sessions_active", Help: "Number of active authentication sessions."})
+	if options.ActiveSessions != nil {
+		metrics.authSessions.Set(math.NaN())
+	}
 	metrics.cacheHits = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "casai_cache_hits_total", Help: "Total cache hits."}, []string{"cache"})
 	metrics.cacheMisses = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "casai_cache_misses_total", Help: "Total cache misses."}, []string{"cache"})
 	metrics.cacheEvictions = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "casai_cache_evictions_total", Help: "Total cache evictions."}, []string{"cache"})
@@ -176,6 +182,11 @@ func New(options Options) *Metrics {
 	}
 	for _, collector := range collectors {
 		metrics.registry.MustRegister(collector)
+	}
+	if options.BusinessCounts != nil {
+		metrics.usersTotal.Set(math.NaN())
+		metrics.usersActive.Set(math.NaN())
+		metrics.apiTokensActive.Set(math.NaN())
 	}
 	metrics.appInfo.WithLabelValues(options.Version, options.Commit, options.BuildDate, runtime.Version()).Set(1)
 	metrics.appStart.Set(float64(metrics.started.Unix()))
@@ -221,6 +232,16 @@ func (metrics *Metrics) Gather() ([]*dto.MetricFamily, error) {
 		open, inUse := metrics.options.DatabaseStats()
 		metrics.dbOpen.Set(float64(max(open, 0)))
 		metrics.dbInUse.Set(float64(max(inUse, 0)))
+	}
+	if metrics.options.ActiveSessions != nil {
+		if count, err := metrics.options.ActiveSessions(); err == nil {
+			metrics.authSessions.Set(float64(max(count, 0)))
+		}
+	}
+	if metrics.options.BusinessCounts != nil {
+		if users, active, tokens, err := metrics.options.BusinessCounts(); err == nil {
+			metrics.SetBusinessCounts(users, active, tokens)
+		}
 	}
 	if metrics.options.IncludeSystem {
 		metrics.collectSystem()
@@ -291,6 +312,10 @@ func (metrics *Metrics) RecordSQL(query string, duration time.Duration, err erro
 
 func (metrics *Metrics) RecordDatabaseBusy() { metrics.dbBusy.Inc() }
 
+func (metrics *Metrics) RecordDatabaseError() {
+	metrics.dbErrors.WithLabelValues("update", "other").Inc()
+}
+
 func (metrics *Metrics) ObserveDatabaseWriteWait(duration time.Duration) {
 	metrics.dbWriteWait.Observe(max(duration.Seconds(), 0))
 }
@@ -352,6 +377,11 @@ func (cache *instrumentedCache) Delete(ctx context.Context, key string) error {
 func (cache *instrumentedCache) Ping(ctx context.Context) error { return cache.inner.Ping(ctx) }
 func (cache *instrumentedCache) Close() error                   { return cache.inner.Close() }
 
+func (cache *instrumentedCache) UsingFallback() bool {
+	fallbackState, ok := cache.inner.(interface{ UsingFallback() bool })
+	return ok && fallbackState.UsingFallback()
+}
+
 func (cache *instrumentedCache) Increment(ctx context.Context, key string, ttl time.Duration) (int64, error) {
 	counter, ok := cache.inner.(servercache.CounterStore)
 	if !ok {
@@ -386,9 +416,16 @@ func (metrics *Metrics) WrapScheduler(task string, handler func(context.Context)
 	return func(ctx context.Context) error {
 		started := time.Now()
 		metrics.RecordSchedulerStart(task)
-		err := handler(ctx)
-		metrics.RecordSchedulerEnd(task, time.Since(started), err)
-		return err
+		var resultErr error
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				metrics.RecordSchedulerEnd(task, time.Since(started), errors.New("scheduled task panicked"))
+				panic(recovered)
+			}
+			metrics.RecordSchedulerEnd(task, time.Since(started), resultErr)
+		}()
+		resultErr = handler(ctx)
+		return resultErr
 	}
 }
 
@@ -699,14 +736,51 @@ func (writer *responseWriter) Write(data []byte) (int, error) {
 func (writer *responseWriter) Unwrap() http.ResponseWriter { return writer.ResponseWriter }
 
 func grafanaDashboard() map[string]any {
-	panels := make([]map[string]any, 0, 7)
+	panels := make([]map[string]any, 0, 41)
 	for index, item := range []struct{ title, metric, kind string }{
+		{"Application info", "casai_app_info", "stat"},
+		{"Application uptime", "casai_app_uptime_seconds", "timeseries"},
+		{"Application start", "casai_app_start_timestamp", "stat"},
 		{"HTTP requests", "rate(casai_http_requests_total[5m])", "timeseries"},
-		{"Database connections", "casai_db_connections_in_use", "timeseries"},
+		{"HTTP latency p95", "histogram_quantile(0.95, sum by (le) (rate(casai_http_request_duration_seconds_bucket[5m])))", "timeseries"},
+		{"HTTP request bytes", "sum(rate(casai_http_request_size_bytes_sum[5m]))", "timeseries"},
+		{"HTTP response bytes", "sum(rate(casai_http_response_size_bytes_sum[5m]))", "timeseries"},
+		{"HTTP active requests", "casai_http_active_requests", "timeseries"},
+		{"Database queries", "rate(casai_db_queries_total[5m])", "timeseries"},
+		{"Database query latency p95", "histogram_quantile(0.95, sum by (le) (rate(casai_db_query_duration_seconds_bucket[5m])))", "timeseries"},
+		{"Database connections open", "casai_db_connections_open", "timeseries"},
+		{"Database connections in use", "casai_db_connections_in_use", "timeseries"},
+		{"Database errors", "rate(casai_db_errors_total[5m])", "timeseries"},
+		{"Database busy retries", "rate(casai_db_busy_total[5m])", "timeseries"},
+		{"Database write wait p95", "histogram_quantile(0.95, rate(casai_db_write_wait_seconds_bucket[5m]))", "timeseries"},
+		{"Authentication attempts", "rate(casai_auth_attempts_total[5m])", "timeseries"},
+		{"Active authentication sessions", "casai_auth_sessions_active", "stat"},
 		{"Cache hits", "rate(casai_cache_hits_total[5m])", "timeseries"},
+		{"Cache misses", "rate(casai_cache_misses_total[5m])", "timeseries"},
+		{"Cache evictions", "rate(casai_cache_evictions_total[5m])", "timeseries"},
+		{"Cache items", "casai_cache_size", "timeseries"},
+		{"Cache bytes", "casai_cache_bytes", "timeseries"},
 		{"Scheduler runs", "rate(casai_scheduler_tasks_total[5m])", "timeseries"},
-		{"System memory", "casai_system_memory_usage_percent", "gauge"},
+		{"Scheduler duration p95", "histogram_quantile(0.95, sum by (le) (rate(casai_scheduler_task_duration_seconds_bucket[5m])))", "timeseries"},
+		{"Scheduler tasks running", "casai_scheduler_tasks_running", "timeseries"},
+		{"Scheduler last run", "casai_scheduler_last_run_timestamp", "timeseries"},
+		{"System CPU", "casai_system_cpu_usage_percent", "gauge"},
+		{"System memory usage", "casai_system_memory_usage_percent", "gauge"},
+		{"System memory used", "casai_system_memory_used_bytes", "timeseries"},
+		{"System memory total", "casai_system_memory_total_bytes", "timeseries"},
+		{"System disk usage", "casai_system_disk_usage_percent", "timeseries"},
+		{"System disk used", "casai_system_disk_used_bytes", "timeseries"},
+		{"System disk total", "casai_system_disk_total_bytes", "timeseries"},
+		{"Go goroutines", "casai_go_goroutines", "timeseries"},
+		{"Go allocated memory", "casai_go_mem_alloc_bytes", "timeseries"},
+		{"Go system memory", "casai_go_mem_sys_bytes", "timeseries"},
+		{"Go GC runs", "rate(casai_go_gc_runs_total[5m])", "timeseries"},
+		{"Go GC pause time", "rate(casai_go_gc_pause_total_seconds[5m])", "timeseries"},
+		{"Rate limit requests", "rate(casai_ratelimit_requests_total[5m])", "timeseries"},
+		{"Rate limit blocked", "rate(casai_ratelimit_blocked_total[5m])", "timeseries"},
+		{"Users", "casai_users_total", "stat"},
 		{"Active users", "casai_users_active", "stat"},
+		{"Active API tokens", "casai_api_tokens_active", "stat"},
 		{"Remote log drops", "rate(casai_remote_log_dropped_events_total[5m])", "timeseries"},
 	} {
 		panels = append(panels, map[string]any{"id": index + 1, "title": item.title, "type": item.kind, "datasource": map[string]any{"type": "prometheus", "uid": "${datasource}"}, "targets": []any{map[string]any{"expr": item.metric, "refId": "A"}}, "gridPos": map[string]int{"h": 8, "w": 12, "x": (index % 2) * 12, "y": (index / 2) * 8}})

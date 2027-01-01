@@ -79,13 +79,12 @@ build: clean
 		set -e; \
 		$(TRIM_GO_BUILD); \
 		go mod tidy; \
-		go mod download; \
+		go mod download all; \
 		GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME) ./src; \
 		for platform in $$(echo "$(PLATFORMS)" | tr "," " "); do \
 			OS=$${platform%/*}; ARCH=$${platform#*/}; EXT=""; \
 			if [ "$$OS" = windows ]; then EXT=.exe; fi; \
 			GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME)-$$OS-$$ARCH$$EXT ./src; \
-			if [ "$$OS" != freebsd ]; then GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -tags gui -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME)-gui-$$OS-$$ARCH$$EXT ./src; fi; \
 		done'
 
 release:
@@ -96,18 +95,19 @@ release:
 		set -e; \
 		$(TRIM_GO_BUILD); \
 		go mod tidy; \
-		go mod download; \
+		go mod download all; \
 		for platform in $$(echo "$(PLATFORMS)" | tr "," " "); do \
 			OS=$${platform%/*}; ARCH=$${platform#*/}; EXT=""; \
 			if [ "$$OS" = windows ]; then EXT=.exe; fi; \
 			GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -trimpath -ldflags "$$BUILD_LDFLAGS" -o $(RELDIR)/$(PROJECT_NAME)-$$OS-$$ARCH$$EXT ./src; \
-			if [ "$$OS" != freebsd ]; then GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -trimpath -tags gui -ldflags "$$BUILD_LDFLAGS" -o $(RELDIR)/$(PROJECT_NAME)-gui-$$OS-$$ARCH$$EXT ./src; fi; \
+			CASAI_RELEASE_GOOS=$$OS CASAI_RELEASE_GOARCH=$$ARCH CASAI_RELEASE_BINARY=$(RELDIR)/$(PROJECT_NAME)-$$OS-$$ARCH$$EXT GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink; \
 		done'
 	@printf '%s\n' '$(VERSION)' > $(RELDIR)/version.txt
 	@tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' \
 		--exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' \
 		--exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' \
 		--exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' \
+		--exclude='./src/server/server.db' --exclude='./src/server/server.db-wal' --exclude='./src/server/server.db-shm' \
 		--exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
 		-czf $(RELDIR)/$(PROJECT_NAME)-$(VERSION)-source.tar.gz .
 	@$(GO_DOCKER) cyclonedx-gomod app -json -output "$(RELDIR)/$(PROJECT_NAME)-bom.json" -main src .
@@ -159,6 +159,8 @@ test:
 		set -e; \
 		$(TRIM_GO_BUILD); \
 		go mod download; \
+		linux_deps=$$(GOOS=linux GOARCH=amd64 go list -deps ./src); \
+		if printf "%s\n" "$$linux_deps" | grep -Eq "(^|/)goffi$$"; then echo "Linux GUI dependency graph must not contain goffi" >&2; exit 1; fi; \
 		unformatted=$$(gofmt -l .); if [ -n "$$unformatted" ]; then printf "Unformatted Go files:\\n%s\\n" "$$unformatted" >&2; exit 1; fi; \
 		golangci-lint run ./...; \
 		go vet ./...; \
@@ -182,9 +184,9 @@ clean:
 
 help:
 	@echo "Targets:"
-	@echo "  build    Debug binaries for all supported platforms to $(BINDIR)/"
+	@echo "  build    Debug binary for all platforms, to $(BINDIR)/"
 	@echo "  test     Lint, vulnerability scan, unit tests, coverage and X11/Wayland GUI checks"
-	@echo "  release  Production binaries, source archive and checksums to $(RELDIR)/"
+	@echo "  release  Production binaries, source archive, SBOM and checksums to $(RELDIR)/"
 	@echo "  docker   Build the local-platform container image without pushing"
 	@echo "  clean    Remove generated binaries and release files under the project temp root"
 	@echo "  help     Show this list"

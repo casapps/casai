@@ -1,6 +1,8 @@
 package scheduler
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -23,6 +26,15 @@ func TestValidNVDTimeAcceptsUTCWithoutZoneAndOffsets(t *testing.T) {
 	}
 	if validNVDTime("not-a-timestamp") {
 		t.Fatal("validNVDTime accepted malformed timestamp")
+	}
+}
+
+func TestParseRetryAfterCapsLargeNumericDelay(t *testing.T) {
+	now := time.Date(2026, time.December, 30, 12, 0, 0, 0, time.UTC)
+	for _, value := range []string{"300", "999999999999999999999999999999999999"} {
+		if got := parseRetryAfter(value, now); got != 5*time.Minute {
+			t.Errorf("parseRetryAfter(%q) = %s, want five-minute cap", value, got)
+		}
 	}
 }
 
@@ -71,6 +83,106 @@ func TestStageReleaseVerifiesAndWritesVersionSelectorLast(t *testing.T) {
 	}
 }
 
+func TestDiscardStagedReleaseRemovesBinaryAndMetadata(t *testing.T) {
+	directory := t.TempDir()
+	for _, name := range []string{"casai.new", "casai.new.sha256", "casai.new.version"} {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte("staged"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := DiscardStagedRelease(directory); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"casai.new", "casai.new.sha256", "casai.new.version"} {
+		if _, err := os.Lstat(filepath.Join(directory, name)); !os.IsNotExist(err) {
+			t.Errorf("%s remains after staged release cleanup: %v", name, err)
+		}
+	}
+}
+
+func TestValidOCISHA256RejectsUnverifiedDigestForms(t *testing.T) {
+	valid := "sha256:" + strings.Repeat("a", 64)
+	if !validOCISHA256(valid) {
+		t.Fatal("valid SHA-256 OCI digest was rejected")
+	}
+	for _, digest := range []string{"sha512:" + strings.Repeat("a", 128), "sha256:abc", "sha256:" + strings.Repeat("z", 64)} {
+		if validOCISHA256(digest) {
+			t.Errorf("invalid OCI digest was accepted: %q", digest)
+		}
+	}
+}
+
+func TestRecoverTrivyDirectoryRestoresOldAfterInterruptedSwap(t *testing.T) {
+	parent := t.TempDir()
+	final := filepath.Join(parent, "trivy")
+	stage := filepath.Join(parent, ".trivy.new")
+	old := filepath.Join(parent, ".trivy.old")
+	if err := os.Mkdir(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(old, "trivy.db"), []byte("last good"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverTrivyDirectory(final, stage, old); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(final, "trivy.db"))
+	if err != nil || string(data) != "last good" {
+		t.Fatalf("recovered Trivy data = %q, %v", data, err)
+	}
+}
+
+func TestTrivyFreshnessRequiresNonEmptyDatabaseAndMarker(t *testing.T) {
+	directory := t.TempDir()
+	now := time.Date(2026, time.December, 30, 12, 0, 0, 0, time.UTC)
+	if err := os.WriteFile(filepath.Join(directory, "trivy.db"), []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "metadata.json"), []byte(`{"NextUpdate":"2027-01-01T00:00:00Z"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, ".last_updated"), []byte(now.Format(time.RFC3339)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !trivyDatabaseCurrent(directory, now) {
+		t.Fatal("current Trivy database was not recognized")
+	}
+	if err := os.Remove(filepath.Join(directory, "trivy.db")); err != nil {
+		t.Fatal(err)
+	}
+	if trivyDatabaseCurrent(directory, now) {
+		t.Fatal("missing Trivy database was treated as current")
+	}
+}
+
+func TestSwapTrivyDirectoryPublishesMarkerAfterReplacement(t *testing.T) {
+	parent := t.TempDir()
+	final := filepath.Join(parent, "trivy")
+	stage := filepath.Join(parent, ".trivy.new")
+	old := filepath.Join(parent, ".trivy.old")
+	if err := os.Mkdir(final, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(final, "trivy.db"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(stage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "trivy.db"), []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, time.December, 30, 12, 0, 0, 0, time.UTC)
+	if err := swapTrivyDirectory(final, stage, old, now); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(final, "trivy.db"))
+	marker, markerErr := os.ReadFile(filepath.Join(final, ".last_updated"))
+	if err != nil || markerErr != nil || string(data) != "new" || strings.TrimSpace(string(marker)) != now.Format(time.RFC3339) {
+		t.Fatalf("published Trivy replacement = data %q marker %q errors (%v, %v)", data, marker, err, markerErr)
+	}
+}
+
 func TestMergeNVDModifiedRecordsReplaceMatchingIDs(t *testing.T) {
 	old := json.RawMessage(`{"id":"CVE-1","published":"old"}`)
 	other := json.RawMessage(`{"id":"CVE-2"}`)
@@ -95,6 +207,32 @@ func TestCheckReleaseChannelUsesNewestEligibleStableRelease(t *testing.T) {
 	}
 }
 
+func TestCheckReleaseChannelDefersByDuration(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"tag_name":"v1.2.3","published_at":"2026-12-01T00:00:00Z"},{"tag_name":"v1.2.4","published_at":"2026-12-28T12:00:00Z"}]`))
+	}))
+	defer server.Close()
+	now := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	latest, available, err := CheckReleaseChannel(context.Background(), server.Client(), server.URL, "stable", "v1.2.2", 24*time.Hour, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if latest != "v1.2.3" || !available {
+		t.Fatalf("CheckReleaseChannel() = (%q, %v), want the newest release older than the 24-hour defer", latest, available)
+	}
+}
+
+func TestReleaseVersionIsNewerAcceptsDeferredEligibleCandidate(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"tag_name":"v1.2.3","published_at":"2026-01-01T00:00:00Z"},{"tag_name":"v1.2.4","published_at":"2026-06-01T00:00:00Z"},{"tag_name":"v1.2.5","published_at":"2026-12-29T00:00:00Z"}]`))
+	}))
+	defer server.Close()
+	isNewer, err := ReleaseVersionIsNewer(context.Background(), server.Client(), server.URL, "stable", "v1.2.3", "v1.2.4", time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC), time.Time{})
+	if err != nil || !isNewer {
+		t.Fatalf("ReleaseVersionIsNewer() = (%v, %v), want (true, nil) for selected eligible candidate", isNewer, err)
+	}
+}
+
 func TestSelectBetaUsesStableOnPublicationTie(t *testing.T) {
 	published := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	selected, ok := selectRelease([]release{
@@ -115,6 +253,111 @@ func TestDevelCandidateMustBeOverOneHourNewerThanBuild(t *testing.T) {
 	candidate.PublishedAt = build.Add(30 * time.Minute)
 	if candidateIsNewer(candidate, "devel", []release{candidate}, build.Add(2*time.Hour), build) {
 		t.Fatal("devel release within one hour was accepted")
+	}
+}
+
+func TestCVEUpdaterReadFeedVerifiesPersistsAndReusesCachedFeed(t *testing.T) {
+	feed := []byte(`{"vulnerabilities":[{"cve":{"id":"CVE-2027-0001","published":"2027-01-01T00:00:00Z","lastModified":"2027-01-01T00:00:00Z"}}]}`)
+	digest := sha256.Sum256(feed)
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	if _, err := writer.Write(feed); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	feedRequests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".meta") {
+			_, _ = fmt.Fprintf(w, "sha256: %x\n", digest)
+			return
+		}
+		feedRequests++
+		_, _ = w.Write(compressed.Bytes())
+	}))
+	defer server.Close()
+	directory := t.TempDir()
+	updater := &CVEUpdater{Source: server.URL, Client: server.Client()}
+	for attempt := 0; attempt < 2; attempt++ {
+		records, err := updater.readFeed(context.Background(), server.Client(), directory, "2027")
+		if err != nil {
+			t.Fatalf("readFeed() attempt %d: %v", attempt+1, err)
+		}
+		if len(records) != 1 || !bytes.Equal(records[0], []byte(`{"id":"CVE-2027-0001","published":"2027-01-01T00:00:00Z","lastModified":"2027-01-01T00:00:00Z"}`)) {
+			t.Fatalf("readFeed() records = %s", mustMarshal(records))
+		}
+	}
+	if feedRequests != 1 {
+		t.Fatalf("compressed feed requests = %d, want one cache miss", feedRequests)
+	}
+}
+
+func TestCVEUpdateHelpersRejectInvalidFilesAndBoundResponses(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "updates", "feed.json")
+	if !fileMissingOrEmpty(path) {
+		t.Fatal("missing update file was not reported missing")
+	}
+	if err := writeUpdateFile(path, nil); err == nil {
+		t.Fatal("empty update data was written")
+	}
+	if err := writeUpdateFile(path, []byte("[]")); err != nil {
+		t.Fatal(err)
+	}
+	if fileMissingOrEmpty(path) {
+		t.Fatal("non-empty update file was reported missing")
+	}
+	if _, err := readCVEArray(path); err != nil {
+		t.Fatalf("readCVEArray() failed for valid JSON: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readCVEArray(path); err == nil {
+		t.Fatal("readCVEArray() accepted malformed JSON")
+	}
+	if err := os.WriteFile(path, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseNVDFeedFile(path); err == nil {
+		t.Fatal("parseNVDFeedFile() accepted malformed JSON")
+	}
+	if err := restoreNVDFile(path, nil, os.ErrNotExist); err != nil {
+		t.Fatalf("restoreNVDFile() did not remove absent prior file: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("restored file still exists: %v", err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("too large"))
+	}))
+	defer server.Close()
+	if _, status, err := fetchLimited(context.Background(), server.Client(), server.URL, 4); err == nil || status != http.StatusOK {
+		t.Fatalf("oversized response = status %d, error %v", status, err)
+	}
+	if !retryableHTTP(http.StatusServiceUnavailable, nil) || retryableHTTP(http.StatusBadRequest, nil) || !retryableHTTP(0, context.Canceled) {
+		t.Fatal("retryableHTTP() misclassified a status or transport failure")
+	}
+}
+
+func TestParseOCIReferenceValidatesRegistryRepositoryAndTag(t *testing.T) {
+	for _, test := range []struct {
+		input, registry, repository, tag string
+	}{
+		{"registry.example/team/trivy-db", "registry.example", "team/trivy-db", "latest"},
+		{"https://registry.example/team/trivy-db:2027", "registry.example", "team/trivy-db", "2027"},
+	} {
+		registry, repository, tag, err := parseOCIReference(test.input)
+		if err != nil || registry != test.registry || repository != test.repository || tag != test.tag {
+			t.Errorf("parseOCIReference(%q) = (%q, %q, %q, %v)", test.input, registry, repository, tag, err)
+		}
+	}
+	for _, input := range []string{"", "registry.example", "registry.example/", "registry.example/repo:"} {
+		if _, _, _, err := parseOCIReference(input); err == nil {
+			t.Errorf("parseOCIReference(%q) accepted an incomplete reference", input)
+		}
 	}
 }
 

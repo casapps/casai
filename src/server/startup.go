@@ -6,9 +6,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	"embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -28,13 +30,13 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/term"
-
 	"github.com/casapps/casai/src/common/i18n"
+	modelprovider "github.com/casapps/casai/src/common/provider"
 	"github.com/casapps/casai/src/config"
 	"github.com/casapps/casai/src/platform"
 	"github.com/casapps/casai/src/server/auth"
 	"github.com/casapps/casai/src/server/backup"
+	serverbanner "github.com/casapps/casai/src/server/banner"
 	"github.com/casapps/casai/src/server/blocklist"
 	servercache "github.com/casapps/casai/src/server/cache"
 	servercontact "github.com/casapps/casai/src/server/contact"
@@ -48,7 +50,6 @@ import (
 	serverservice "github.com/casapps/casai/src/server/service"
 	"github.com/casapps/casai/src/server/web"
 	"github.com/casapps/casai/src/support"
-	"github.com/spf13/pflag"
 )
 
 type startupOverrides struct {
@@ -57,20 +58,29 @@ type startupOverrides struct {
 	mode        string
 	address     string
 	port        string
+	basePath    string
 	dataDir     string
 	cacheDir    string
 	logDir      string
 	backupDir   string
+	pidFile     string
 	addressSet  bool
 	portSet     bool
+	basePathSet bool
 	dataSet     bool
 	cacheSet    bool
 	logSet      bool
 	backupSet   bool
+	pidFileSet  bool
 	modeSet     bool
 	debug       bool
 	debugSet    bool
+	status      bool
+	daemon      bool
 }
+
+//go:embed template/email/*.tmpl
+var emailTemplateFiles embed.FS
 
 // StartupOptions contains explicit command-line overrides for the server.
 type StartupOptions struct {
@@ -84,26 +94,32 @@ type StartupOptions struct {
 	CacheDir   string
 	LogDir     string
 	BackupDir  string
+	PIDFile    string
 	AddressSet bool
 	PortSet    bool
 	DataSet    bool
 	CacheSet   bool
 	LogSet     bool
 	BackupSet  bool
+	PIDFileSet bool
 }
 
 type systemWebChildRuntime struct {
-	brokerClient *instances.SystemWebChildRPCClient
-	listeners    []net.Listener
+	brokerClient         *instances.SystemWebChildRPCClient
+	listeners            []net.Listener
+	operatorTokenCreated bool
 }
 
 type serverSettings struct {
 	serverScope          string
+	mode                 string
 	debugEnabled         bool
 	address              string
 	ports                []int
 	persist              bool
 	rootHealthAlias      bool
+	pidFile              string
+	pidEnabled           bool
 	directories          config.Directories
 	databaseDir          string
 	databaseDriver       string
@@ -165,10 +181,42 @@ func RunContext(ctx context.Context, args []string) error {
 	if err != nil {
 		return commandError{code: 2, err: err}
 	}
+	if err := validateStartupCLIOverrides(overrides); err != nil {
+		return commandError{code: 2, err: err}
+	}
 	if overrides.serverScope == "agent" {
 		return commandError{code: 2, err: errors.New("agent server mode is unavailable for this project")}
 	}
+	if overrides.status && overrides.daemon {
+		return commandError{code: 2, err: errors.New("--status and --daemon cannot be used together")}
+	}
+	if overrides.status {
+		return commandError{code: 69, err: errors.New("status query requires the local server broker")}
+	}
+	if overrides.daemon {
+		parent, err := daemonizeServer(args)
+		if err != nil {
+			return err
+		}
+		if parent {
+			return nil
+		}
+	}
 	return runWithOverridesContext(ctx, overrides)
+}
+
+func validateStartupCLIOverrides(overrides startupOverrides) error {
+	if overrides.addressSet {
+		if _, err := normalizeAddress(overrides.address); err != nil {
+			return fmt.Errorf("invalid --address: %w", err)
+		}
+	}
+	if overrides.portSet {
+		if _, err := parsePorts(overrides.port); err != nil {
+			return fmt.Errorf("invalid --port: %w", err)
+		}
+	}
+	return nil
 }
 
 // StartupHelpText returns the server usage with the running binary's name.
@@ -211,7 +259,7 @@ func startupHelpLanguage(args []string) string {
 
 // RunSystemWebChildContext runs the system-mode web process with a private
 // broker client and listeners inherited from the root broker parent.
-func RunSystemWebChildContext(ctx context.Context, args []string, brokerClient *instances.SystemWebChildRPCClient, listeners []net.Listener) error {
+func RunSystemWebChildContext(ctx context.Context, args []string, brokerClient *instances.SystemWebChildRPCClient, listeners []net.Listener, tokenCreated ...bool) error {
 	if ctx == nil || brokerClient == nil || len(listeners) == 0 {
 		return errors.New("system web child runtime is incomplete")
 	}
@@ -225,7 +273,8 @@ func RunSystemWebChildContext(ctx context.Context, args []string, brokerClient *
 	if overrides.serverScope != "system" {
 		return commandError{code: 2, err: errors.New("internal web child requires system server mode")}
 	}
-	return runWithRuntimeContext(ctx, overrides, &systemWebChildRuntime{brokerClient: brokerClient, listeners: listeners})
+	created := len(tokenCreated) > 0 && tokenCreated[0]
+	return runWithRuntimeContext(ctx, overrides, &systemWebChildRuntime{brokerClient: brokerClient, listeners: listeners, operatorTokenCreated: created})
 }
 
 // RunWithOptions starts the server with the supplied command-line settings.
@@ -238,6 +287,7 @@ func RunWithOptions(options StartupOptions) error {
 		cacheDir:   options.CacheDir,
 		logDir:     options.LogDir,
 		backupDir:  options.BackupDir,
+		pidFile:    options.PIDFile,
 		mode:       options.Mode,
 		modeSet:    options.Mode != "",
 		debug:      options.Debug,
@@ -248,6 +298,7 @@ func RunWithOptions(options StartupOptions) error {
 		cacheSet:   options.CacheSet,
 		logSet:     options.LogSet,
 		backupSet:  options.BackupSet,
+		pidFileSet: options.PIDFileSet,
 	})
 }
 
@@ -261,6 +312,8 @@ func runWithOverridesContext(ctx context.Context, overrides startupOverrides) er
 func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, systemChild *systemWebChildRuntime) error {
 	startedElevated := platform.IsPrivileged() && systemChild == nil
 	startedAt := time.Now().UTC()
+	var generatedContactSecrets []string
+	var contactSecretErr error
 	serverContext, stopServer := context.WithCancel(ctx)
 	defer stopServer()
 	if overrides.serverScope == "" {
@@ -298,6 +351,45 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 		}
 		overrides.configDir = directories.Config
 	}
+	instanceLock, err := acquireStartupInstanceLock(overrides.configDir)
+	if err != nil {
+		return fmt.Errorf("starting server: %w", err)
+	}
+	defer func() {
+		if err := instanceLock.close(); err != nil {
+			fmt.Fprintf(os.Stderr, "WARN could not release instance lock: %v\n", err)
+		}
+	}()
+	if err := checkEarlyServerPID(overrides, isAppContainer()); err != nil {
+		return err
+	}
+	if err := enforceStartupConfigPermissions(overrides.configDir, startupPermissionWarning); err != nil {
+		return commandError{code: 78, err: fmt.Errorf("private path enforcement failed; fix the named path: %w", err)}
+	}
+	preflightSettings, err := resolveSettingsReadOnly(overrides, os.Getenv("LISTEN"), os.Getenv("PORT"), isAppContainer())
+	if err != nil {
+		return fmt.Errorf("checking template reset cutoff: %w", err)
+	}
+	preflightCacheConfig, err := cacheSettingsFrom(preflightSettings.values, overrides.configDir)
+	if err != nil {
+		return fmt.Errorf("checking template reset cache configuration: %w", err)
+	}
+	cutoffWarningLogged := false
+	reset, recordedVersion, err := prepareSpecVersionWithResetLock(overrides.configDir, preflightSettings.databaseDir, preflightSettings.databaseDriver, preflightSettings.databaseURL, preflightSettings.databaseToken, preflightCacheConfig, instanceLock.acquireExclusiveForReset, preflightSettings.directories)
+	remoteResetRequired := errors.Is(err, errRemoteTemplateResetRequired)
+	if err != nil {
+		if !remoteResetRequired {
+			return fmt.Errorf("template reset cutoff: %w", err)
+		}
+		fmt.Fprintln(os.Stderr, "ERROR required remote application reset could not complete; entering maintenance mode")
+	}
+	if reset {
+		fmt.Fprintf(os.Stderr, "WARN installation reset: recorded specification version %q is older than required %s\n", recordedVersion, requiredSpecVersion())
+		cutoffWarningLogged = true
+	} else if !AppReset && AppResetFloor == "" && recordedVersion != "" && !versionAtOrAboveCutoff(recordedVersion) {
+		fmt.Fprintf(os.Stderr, "WARN installation specification version %q is older than required %s; no reset is configured\n", recordedVersion, requiredSpecVersion())
+		cutoffWarningLogged = true
+	}
 	if overrides.serverScope == "user" {
 		cliPaths, err := config.DefaultCLIPaths("casapps", "casai")
 		if err != nil {
@@ -310,36 +402,113 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 			return fmt.Errorf("preparing system user token: %w", err)
 		}
 	}
-	if err := config.EnforceConfigPermissions(overrides.configDir, true, startupPermissionWarning); err != nil {
-		return commandError{code: 78, err: fmt.Errorf("configuration directory is not private; fix its permissions: %w", err)}
+	if !remoteResetRequired {
+		if err := config.SeedInitOnlyEnvironment(overrides.configDir, os.Getenv, func(message string) {
+			fmt.Fprintf(os.Stderr, "warning: %s\n", message)
+		}); err != nil {
+			return fmt.Errorf("seeding first-run configuration: %w", err)
+		}
+		if err := config.EnsureBaseConfigFile(overrides.configDir); err != nil {
+			return fmt.Errorf("creating base configuration: %w", err)
+		}
+		if err := ensureSpecVersion(overrides.configDir, nil); err != nil {
+			return err
+		}
+		if err := config.EnsureEncryptionKey(overrides.configDir); err != nil {
+			return fmt.Errorf("preparing at-rest encryption key: %w", err)
+		}
+		if err := config.MoveOperatorCredentialsToSecrets(overrides.configDir, startupPermissionWarning); err != nil {
+			return fmt.Errorf("protecting configured credentials: %w", err)
+		}
+		generated, secretErr := config.EnsureContactWebhookSecrets(overrides.configDir)
+		if secretErr != nil {
+			contactSecretErr = errors.Join(contactSecretErr, secretErr)
+			fmt.Fprintf(os.Stderr, "ERROR %v; starting in maintenance mode\n", secretErr)
+		} else {
+			generatedContactSecrets = append(generatedContactSecrets, generated...)
+		}
 	}
-	if err := config.SeedInitOnlyEnvironment(overrides.configDir, os.Getenv, func(message string) {
-		fmt.Fprintf(os.Stderr, "warning: %s\n", message)
-	}); err != nil {
-		return fmt.Errorf("seeding first-run configuration: %w", err)
+	var settings serverSettings
+	if remoteResetRequired {
+		settings, err = resolveSettingsReadOnly(overrides, os.Getenv("LISTEN"), os.Getenv("PORT"), isAppContainer())
+	} else {
+		settings, err = resolveSettings(overrides, os.Getenv("LISTEN"), os.Getenv("PORT"), isAppContainer())
 	}
-	if err := config.EnsureBaseConfigFile(overrides.configDir); err != nil {
-		return fmt.Errorf("creating base configuration: %w", err)
-	}
-	if err := config.EnsureEncryptionKey(overrides.configDir); err != nil {
-		return fmt.Errorf("preparing at-rest encryption key: %w", err)
-	}
-	settings, err := resolveSettings(overrides, os.Getenv("LISTEN"), os.Getenv("PORT"), isAppContainer())
 	if err != nil {
 		return err
 	}
-	lokiURL, err := configuredLokiURL(settings.values)
-	if err != nil {
-		return err
+	if !remoteResetRequired {
+		resetCacheConfig, cacheConfigErr := cacheSettingsFrom(settings.values, overrides.configDir)
+		if cacheConfigErr != nil {
+			return fmt.Errorf("checking reset cache configuration: %w", cacheConfigErr)
+		}
+		resetAfterSeed, recordedAfterSeed, cutoffErr := prepareSpecVersionWithResetLock(overrides.configDir, settings.databaseDir, settings.databaseDriver, settings.databaseURL, settings.databaseToken, resetCacheConfig, instanceLock.acquireExclusiveForReset, settings.directories)
+		if errors.Is(cutoffErr, errRemoteTemplateResetRequired) {
+			remoteResetRequired = true
+			fmt.Fprintln(os.Stderr, "ERROR required remote application reset could not complete; entering maintenance mode")
+		} else if cutoffErr != nil {
+			return fmt.Errorf("template reset cutoff after first-run seed: %w", cutoffErr)
+		} else if resetAfterSeed {
+			fmt.Fprintf(os.Stderr, "WARN installation reset: recorded specification version %q is older than required %s\n", recordedAfterSeed, requiredSpecVersion())
+			if err := config.SeedInitOnlyEnvironment(overrides.configDir, os.Getenv, startupPermissionWarning); err != nil {
+				return fmt.Errorf("seeding reset configuration: %w", err)
+			}
+			if err := config.EnsureBaseConfigFile(overrides.configDir); err != nil {
+				return fmt.Errorf("creating reset configuration: %w", err)
+			}
+			if err := ensureSpecVersion(overrides.configDir, nil); err != nil {
+				return err
+			}
+			if err := config.EnsureEncryptionKey(overrides.configDir); err != nil {
+				return fmt.Errorf("preparing reset at-rest encryption key: %w", err)
+			}
+			if err := config.MoveOperatorCredentialsToSecrets(overrides.configDir, startupPermissionWarning); err != nil {
+				return fmt.Errorf("protecting reset configuration credentials: %w", err)
+			}
+			generated, secretErr := config.EnsureContactWebhookSecrets(overrides.configDir)
+			if secretErr != nil {
+				contactSecretErr = errors.Join(contactSecretErr, secretErr)
+				fmt.Fprintf(os.Stderr, "ERROR %v; starting in maintenance mode\n", secretErr)
+			} else {
+				generatedContactSecrets = append(generatedContactSecrets, generated...)
+			}
+			settings, err = resolveSettings(overrides, os.Getenv("LISTEN"), os.Getenv("PORT"), isAppContainer())
+			if err != nil {
+				return err
+			}
+		} else if !cutoffWarningLogged && !AppReset && AppResetFloor == "" && recordedAfterSeed != "" && !versionAtOrAboveCutoff(recordedAfterSeed) {
+			fmt.Fprintf(os.Stderr, "WARN installation specification version %q is older than required %s; no reset is configured\n", recordedAfterSeed, requiredSpecVersion())
+		}
 	}
+	lokiURL := configuredLokiURL(settings.values)
 	if err := ensureMetricsTokens(&settings); err != nil {
 		return fmt.Errorf("preparing metrics service tokens: %w", err)
 	}
 	if err := prepareServerDirectories(settings); err != nil {
 		return err
 	}
+	if err := cleanupClaimedUpdateNotices(filepath.Join(settings.directories.Data, "update")); err != nil {
+		return fmt.Errorf("update notice cleanup: %w", err)
+	}
+	if systemChild == nil {
+		cleanupPID, err := acquireServerPID(settings, settings.serverScope == "system", isAppContainer())
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if cleanupPID != nil {
+				if err := cleanupPID(); err != nil {
+					fmt.Fprintf(os.Stderr, "warning removing server PID file: %v\n", err)
+				}
+			}
+		}()
+	}
+	if err := recoverInterruptedRestores(settings.directories.Cache); err != nil {
+		return fmt.Errorf("restore recovery: %w", err)
+	}
 	updateBoot, err := recoverStagedUpdate(settings, startedElevated)
 	if err != nil {
+		notifyUpdateFailure(updateBoot, settings)
 		return fmt.Errorf("update recovery: %w", err)
 	}
 	notifyUpdateFailure(updateBoot, settings)
@@ -348,14 +517,22 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 	defer stopUpdateWatchdog()
 	setOriginLearner(nil)
 	setURLResolver(settings)
+	invalidHostInput, unresolvedHost, cleanedDomains := hostnameInputWarnings(settings)
+	for _, entry := range cleanedDomains {
+		fmt.Fprintf(os.Stderr, "INFO hostname.domain_normalized entry=%s\n", entry)
+	}
+	if invalidHostInput {
+		fmt.Fprintln(os.Stderr, "WARN hostname.input_invalid source=DOMAIN,HOSTNAME action=skip_invalid")
+	}
+	if unresolvedHost {
+		fmt.Fprintln(os.Stderr, "WARN hostname.unresolved action=omit_absolute_urls")
+	}
 	configState, err := NewConfigState(config.ReloadEvent{Values: settings.values, Sources: settings.sources})
 	if err != nil {
 		return fmt.Errorf("initializing configuration state: %w", err)
 	}
-	if settings.operatorTokenCreated {
-		if err := writeOperatorTokenDisclosure(os.Stdout, settings.operatorToken, term.IsTerminal(int(os.Stdout.Fd()))); err != nil {
-			return fmt.Errorf("displaying generated operator token: %w", err)
-		}
+	if systemChild != nil && systemChild.operatorTokenCreated {
+		settings.operatorTokenCreated = true
 	}
 	var listeners []net.Listener
 	if systemChild != nil {
@@ -389,7 +566,7 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 			return fmt.Errorf("saving selected server port: %w", err)
 		}
 	}
-	tlsSettings, err := readTLSSettings(overrides.configDir)
+	tlsSettings, err := readTLSSettingsForMode(overrides.configDir, settings.mode)
 	if err != nil {
 		return err
 	}
@@ -397,11 +574,11 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 	if err != nil {
 		return err
 	}
-	auditName := stringValueAtPath(settings.values, "log.audit.file", "audit.log")
+	auditName := stringValueAtPath(settings.values, "logging.audit_log.file", "audit.log")
 	if auditName == "" || !validUpdateAuditFilename(auditName) {
 		auditName = "audit.log"
 	}
-	if settings.serverScope == "user" && strings.TrimSpace(stringValueAtPath(settings.values, "log.audit.group", "")) != "" {
+	if settings.serverScope == "user" && strings.TrimSpace(stringValueAtPath(settings.values, "logging.audit_log.group", "")) != "" {
 		fmt.Fprintln(os.Stderr, "WARN log.audit.group_ignored scope=user")
 	}
 	if settings.serverScope == "user" {
@@ -410,27 +587,47 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 		}
 	}
 	auditPath := filepath.Join(settings.directories.Log, auditName)
-	auditRemote := &auditRemotePublisher{enabled: boolValueAtPath(settings.values, "metrics.loki.enabled", false) || boolValueAtPath(settings.values, "log.syslog.enabled", false)}
+	auditRemote := &auditRemotePublisher{enabled: strings.TrimSpace(stringValueAtPath(settings.values, "metric.loki.url", "")) != "" || strings.TrimSpace(stringValueAtPath(settings.values, "logging.syslog.address", "")) != ""}
 	if integrityErr := logrotation.VerifyAudit(auditPath); integrityErr != nil {
-		if appendErr := logrotation.ReportAuditIntegrity(auditPath, integrityErr); appendErr != nil {
+		if appendErr := logrotation.ReportAuditIntegrityFormat(auditPath, integrityErr, stringValueAtPath(settings.values, "logging.audit_log.format", "ocsf"), auditProductMetadata()); appendErr != nil {
 			fmt.Fprintf(os.Stderr, "ERROR audit chain verification failed and could not be recorded: %v\n", appendErr)
 		}
 	}
-	store, databaseErr := database.OpenRecovering(context.Background(), database.Config{
-		Driver: settings.databaseDriver,
-		URL:    settings.databaseURL,
-		Token:  settings.databaseToken,
-		Path:   filepath.Join(settings.databaseDir, "server.db"),
-	})
+	if err := appendGeneratedSecretAudit(auditPath, generatedContactSecrets, stringValueAtPath(settings.values, "logging.audit_log.format", "ocsf")); err != nil {
+		return fmt.Errorf("recording generated contact webhook secrets: %w", err)
+	}
+	var store *database.Store
+	var databaseErr error
+	if remoteResetRequired {
+		databaseErr = errRemoteTemplateResetRequired
+	} else {
+		store, databaseErr = database.OpenRecovering(context.Background(), databaseConfigForSettings(settings, "server"))
+	}
+	databaseErr = errors.Join(databaseErr, contactSecretErr)
 	if store != nil {
+		recordedVersion, _, stateErr := store.GetServerState(context.Background(), "spec_version")
+		if stateErr == nil {
+			stateErr = runMigrations(context.Background(), store, recordedVersion, migrationSteps)
+		}
+		if stateErr != nil {
+			databaseErr = errors.Join(databaseErr, stateErr)
+			fmt.Fprintln(os.Stderr, "ERROR database migrations could not be applied; starting in maintenance mode")
+		} else if err := ensureSpecVersion(overrides.configDir, store); err != nil {
+			databaseErr = errors.Join(databaseErr, err)
+			fmt.Fprintln(os.Stderr, "ERROR specification version could not be recorded; starting in maintenance mode")
+		}
 		store.SetAuditSink(func(entry database.AuditEntry) (string, error) {
-			return appendDatabaseAudit(auditPath, entry, configuredSecretValues(settings.values), auditRemote)
+			values := configState.Snapshot().Values
+			return appendDatabaseAudit(auditPath, entry, configuredSecretValues(values), auditRemote, auditOutputOptionsFor(values))
 		})
 		defer func() {
 			if err := store.Close(); err != nil {
 				_, _ = fmt.Fprintf(os.Stderr, "warning closing server database: %v\n", err)
 			}
 		}()
+	}
+	if databaseErr != nil && contactSecretErr == nil && store != nil && store.MirrorState() == "degraded" {
+		databaseErr = nil
 	}
 	var userStore *database.Store
 	if databaseErr != nil {
@@ -452,19 +649,15 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 		}
 	}
 	if settings.serverScope == "system" {
-		userStore, err = database.OpenUserStoreRecovering(context.Background(), database.Config{
-			Driver: settings.databaseDriver,
-			URL:    settings.databaseURL,
-			Token:  settings.databaseToken,
-			Path:   filepath.Join(settings.databaseDir, "users.db"),
-		})
+		userStore, err = database.OpenUserStoreRecovering(context.Background(), databaseConfigForSettings(settings, "user"))
 		if err != nil {
 			databaseErr = errors.Join(databaseErr, fmt.Errorf("open system user database: %w", err))
 			fmt.Fprintln(os.Stderr, "ERROR system user database unavailable; starting in maintenance mode")
 		}
 		if userStore != nil {
 			userStore.SetAuditSink(func(entry database.AuditEntry) (string, error) {
-				return appendDatabaseAudit(auditPath, entry, configuredSecretValues(settings.values), auditRemote)
+				values := configState.Snapshot().Values
+				return appendDatabaseAudit(auditPath, entry, configuredSecretValues(values), auditRemote, auditOutputOptionsFor(values))
 			})
 			defer func() {
 				if err := userStore.Close(); err != nil {
@@ -473,25 +666,36 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 			}()
 		}
 	}
-	maintenance, maintenanceErr := newMaintenanceRecovery(settings.directories.Data, filepath.Join(settings.directories.Log, auditName))
+	maintenance, maintenanceErr := newMaintenanceRecovery(settings.directories.Data, filepath.Join(settings.directories.Log, auditName), func() string {
+		return stringValueAtPath(configState.Snapshot().Values, "logging.audit_log.format", "ocsf")
+	})
 	if maintenanceErr != nil {
 		fmt.Fprintln(os.Stderr, "ERROR maintenance state could not be loaded; database writes remain gated")
 		maintenance = &maintenanceRecovery{statePath: filepath.Join(settings.directories.Data, "maintenance-state.json"), auditPath: filepath.Join(settings.directories.Log, auditName), active: true, record: maintenanceRecord{Reason: "database_connection", Since: startedAt.UTC().Format(time.RFC3339), Phase: "open"}}
 	}
 	currentMaintenanceValues := func() map[string]any { return configState.Snapshot().Values }
-	maintenanceNotifier := servercontact.NewAdminNotifier(currentMaintenanceValues)
+	smtpRuntime := servercontact.NewSMTPRuntime()
+	smtpHost, smtpPort, smtpAvailable := probeSMTPRuntime(context.Background(), smtpRuntime, currentMaintenanceValues())
+	if smtpAvailable && strings.TrimSpace(stringValueAtPath(currentMaintenanceValues(), "notify.email.smtp.host", "")) == "" {
+		fmt.Fprintf(os.Stderr, "INFO smtp.autodetected host=%s port=%s\n", smtpHost, smtpPort)
+	} else if !smtpAvailable && strings.TrimSpace(stringValueAtPath(currentMaintenanceValues(), "notify.email.smtp.host", "")) != "" {
+		fmt.Fprintln(os.Stderr, "WARN smtp.configured_unavailable action=email_disabled")
+	}
+	if smtpAvailable {
+		logSMTPVerificationPolicy(slog.New(slog.NewTextHandler(os.Stderr, nil)), currentMaintenanceValues())
+	}
+	maintenanceNotifier := servercontact.NewAdminNotifier(currentMaintenanceValues, smtpRuntime)
 	maintenanceNotify := func(ctx context.Context, event string) error {
 		values := currentMaintenanceValues()
-		if event == "maintenance_entered" && !boolValueAtPath(values, "maintenance.notify.on_enter", true) || event == "maintenance_recovered" && !boolValueAtPath(values, "maintenance.notify.on_exit", true) {
+		if !maintenanceNoticeEnabled(values, event) {
 			return nil
 		}
 		recipient := stringValueAtPath(values, "contact.admin.email", "")
-		smtpHost := stringValueAtPath(values, "notify.email.smtp_host", "")
-		fqdn := stringValueAtPath(values, "server.fqdn", "")
+		fqdn := resolvedFQDN()
 		if fqdn == "" {
 			_, fqdn, _ = GetURLVars(nil)
 		}
-		if strings.TrimSpace(recipient) == "" || strings.TrimSpace(smtpHost) == "" || fqdn == "" {
+		if strings.TrimSpace(recipient) == "" || !smtpRuntime.SMTPAvailability(values) || fqdn == "" {
 			return nil
 		}
 		language := stringValueAtPath(values, "i18n.default_language", "en")
@@ -516,44 +720,51 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 		healthURL, _ := BuildStartupURL("/server/healthz")
 		now := time.Now().UTC()
 		variables := map[string]string{
-			"app_name": appName, "app_url": appURL, "health_url": healthURL, "fqdn": fqdn, "timestamp": now.Format(time.RFC3339),
+			"app_name": appName, "app_url": appURL, "health_url": healthURL, "fqdn": fqdn, "timestamp": formatOperatorEmailTimestamp(values, now),
 			"year": strconv.Itoa(now.Year()), "notification_reply_to": stringValueAtPath(values, "notify.email.reply_to", ""),
-			"attempts": "0", "reason": "database_connection", "cause": "self_healing", "since": now.Format(time.RFC3339),
-			"recovered_at": now.Format(time.RFC3339), "status": "healthy",
+			"attempts": "0", "reason": "database_connection", "cause": "self_healing", "since": formatOperatorEmailTimestamp(values, now),
+			"recovered_at": formatOperatorEmailTimestamp(values, now), "status": "healthy",
 			"maintenance_message": locale.Text("health.maintenance.message.database_connection"),
 			"since_label":         locale.Text("health.maintenance.since"), "recovery_state": locale.Text("health.self_healing.exhausted"),
 		}
+		if maintenance != nil {
+			record := maintenance.Snapshot()
+			variables["since"] = record.Since
+			if sinceTime, parseErr := time.Parse(time.RFC3339, record.Since); parseErr == nil {
+				variables["since"] = formatOperatorEmailTimestamp(values, sinceTime)
+			}
+			variables["attempts"] = strconv.Itoa(record.Attempts)
+			variables["cause"], variables["status"] = maintenanceRecoveryDisplayValues(locale, record.Cause, variables["status"])
+		}
 		localizedVariables := map[string]string{
-			"app": appName, "host": fqdn, "time": now.Format(time.RFC3339), "reason": "database_connection",
+			"app": appName, "host": fqdn, "time": formatOperatorEmailTimestamp(values, now), "reason": "database_connection",
 			"since": variables["since"], "health_url": healthURL, "cause": variables["cause"],
 			"recovered_at": variables["recovered_at"], "status": variables["status"], "attempts": variables["attempts"], "url": appURL,
 		}
 		subject := i18n.TranslateFormat(locale, subjectKey, map[string]string{"app": appName})
 		body := i18n.TranslateFormat(locale, bodyKey, localizedVariables)
-		if maintenance != nil {
-			record := maintenance.Snapshot()
-			variables["since"] = record.Since
-			variables["attempts"] = strconv.Itoa(record.Attempts)
-			if record.Cause != "" {
-				variables["cause"] = record.Cause
-			}
-		}
 		renderedSubject, renderedBody, renderErr := renderBackupEmailTemplate(settings.directories.Config, templateName, subject, body, variables)
 		if renderErr != nil {
 			return renderErr
 		}
-		return maintenanceNotifier.SendAdminNotice(ctx, renderedSubject, renderedBody)
+		noticeContext, cancelNotice := context.WithTimeout(ctx, 15*time.Second)
+		defer cancelNotice()
+		webhookEvent, ok := maintenanceWebhookEvent(event)
+		if !ok {
+			return fmt.Errorf("maintenance notice event %q has no webhook event", event)
+		}
+		return maintenanceNotifier.SendAdminEvent(noticeContext, webhookEvent, renderedSubject, renderedBody)
 	}
 	canSendMaintenanceNotice := func(event string) bool {
 		values := currentMaintenanceValues()
-		if event == "maintenance_entered" && !boolValueAtPath(values, "maintenance.notify.on_enter", true) || event == "maintenance_recovered" && !boolValueAtPath(values, "maintenance.notify.on_exit", true) {
+		if !maintenanceNoticeEnabled(values, event) {
 			return false
 		}
-		fqdn := stringValueAtPath(values, "server.fqdn", "")
+		fqdn := resolvedFQDN()
 		if fqdn == "" {
 			_, fqdn, _ = GetURLVars(nil)
 		}
-		return strings.TrimSpace(stringValueAtPath(values, "contact.admin.email", "")) != "" && strings.TrimSpace(stringValueAtPath(values, "notify.email.smtp_host", "")) != "" && fqdn != ""
+		return strings.TrimSpace(stringValueAtPath(values, "contact.admin.email", "")) != "" && smtpRuntime.SMTPAvailability(values) && fqdn != ""
 	}
 	enterMaintenance := func(writeErr error) {
 		if maintenance == nil {
@@ -602,7 +813,7 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 	cacheOpenErr := cacheSettingsErr
 	if cacheSettingsErr != nil {
 		fmt.Fprintln(os.Stderr, "WARN cache.configuration_unavailable action=use_memory_fallback")
-		cacheStore = servercache.NewMemory(stringValueAtPath(settings.values, "cache.prefix", "casai:"), 10000, time.Hour)
+		cacheStore = servercache.NewMemory(stringValueAtPath(settings.values, "db.cache.key_prefix", "casai:"), 10000, time.Hour)
 		cacheExternal = configuredExternalCache(settings.values)
 	} else {
 		cacheStore, cacheExternal, cacheOpenErr = openConfiguredCache(cacheSettings)
@@ -633,52 +844,133 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 		}
 	}
 	authenticator := auth.NewAuthenticator(settings.operatorToken, databaseTokenStore{store: store, driver: settings.databaseDriver},
-		auth.StaticCredential{Kind: auth.KindMetrics, Subject: "prometheus", Scope: auth.ScopeRead, Raw: stringValueAtPath(settings.values, "metrics.prometheus.token", "")},
-		auth.StaticCredential{Kind: auth.KindMetrics, Subject: "grafana", Scope: auth.ScopeRead, Raw: stringValueAtPath(settings.values, "metrics.grafana.token", "")},
-		auth.StaticCredential{Kind: auth.KindMetrics, Subject: "loki", Scope: auth.ScopeRead, Raw: stringValueAtPath(settings.values, "metrics.loki.token.pull", "")},
+		auth.StaticCredential{Kind: auth.KindMetrics, Subject: "prometheus", Scope: auth.ScopeRead, Raw: stringValueAtPath(settings.values, "metric.prometheus.token", "")},
+		auth.StaticCredential{Kind: auth.KindMetrics, Subject: "grafana", Scope: auth.ScopeRead, Raw: stringValueAtPath(settings.values, "metric.grafana.token", "")},
+		auth.StaticCredential{Kind: auth.KindMetrics, Subject: "loki", Scope: auth.ScopeRead, Raw: stringValueAtPath(settings.values, "metric.loki.status_token", "")},
 	)
 	var rateCache servercache.Store
 	if cacheExternal {
 		rateCache = cacheStore
 	}
 	rateLimiter := security.NewRateLimiter(store, rateCache)
-	securityNotifier := servercontact.NewAdminNotifier(func() map[string]any { return configState.Snapshot().Values })
+	securityNotifier := servercontact.NewAdminNotifier(func() map[string]any { return configState.Snapshot().Values }, smtpRuntime)
 	rateLimiter.SetSecurityAlert(func(ctx context.Context, event, ip, details string) {
 		values := configState.Snapshot().Values
-		if !boolValueAtPath(values, "notify.email.events_security_alert", true) {
+		if !securityAlertEmailEnabled(values, event) {
 			return
 		}
-		appName := stringValueAtPath(values, "branding.title", "casai")
-		locale, localeErr := i18n.Load(stringValueAtPath(values, "i18n.default_language", "en"))
-		if localeErr != nil {
-			locale, _ = i18n.Load("en")
-		}
-		url, _ := BuildStartupURL("/server")
-		variables := map[string]string{"app": appName, "app_name": appName, "event": event, "ip": ip, "details": details, "host": appName, "time": time.Now().UTC().Format(time.RFC3339), "url": url}
-		subject := i18n.TranslateFormat(locale, "email.security_alert.subject", variables)
-		body := i18n.TranslateFormat(locale, "email.security_alert.body", variables)
-		renderedSubject, renderedBody, renderErr := renderBackupEmailTemplate(settings.directories.Config, "security_alert", subject, body, variables)
-		if renderErr != nil {
-			slog.Warn("security_alert.template_failed")
-			return
-		}
-		if err := securityNotifier.SendAdminNotice(ctx, renderedSubject, renderedBody); err != nil {
+		if err := sendSecurityAlertEmail(ctx, securityNotifier, settings.directories.Config, values, event, ip, details); err != nil {
 			slog.Warn("security_alert.delivery_failed")
 		}
 	})
+	var taskScheduler *serverscheduler.Scheduler
 	pageOptions := pageOptionsFor(settings)
+	pageOptions.DebugEndpointFor = func(request *http.Request, name string) (any, bool) {
+		return runtimeDebugEndpointData(request, name, configState.Snapshot().Values, cacheStore, cacheSettings.Type, store, userStore, taskScheduler)
+	}
+	pageOptions.DatabaseSyncing = func() bool {
+		return store != nil && store.MirrorSyncing() || userStore != nil && userStore.MirrorSyncing()
+	}
+	var announcementConfigMu sync.Mutex
+	var announcementConfigKey string
+	var announcementConfig []web.SiteAnnouncement
+	pageOptions.AnnouncementsFor = func() []web.SiteAnnouncement {
+		values := configState.Snapshot().Values
+		messageValue := valueAtPath(values, "announcements.messages")
+		enabled := len(configuredSiteAnnouncements(messageValue)) > 0
+		encoded, err := json.Marshal(struct {
+			Enabled  bool `json:"enabled"`
+			Messages any  `json:"messages"`
+		}{Enabled: enabled, Messages: messageValue})
+		if err != nil {
+			return nil
+		}
+		announcementConfigMu.Lock()
+		defer announcementConfigMu.Unlock()
+		if string(encoded) != announcementConfigKey {
+			announcementConfigKey = string(encoded)
+			announcementConfig = nil
+			if enabled {
+				announcementConfig = configuredSiteAnnouncements(messageValue)
+			}
+		}
+		return append([]web.SiteAnnouncement(nil), announcementConfig...)
+	}
+	pageOptions.RobotsFor = func() ([]string, []string) {
+		values := configState.Snapshot().Values
+		return configuredStringList(valueAtPath(values, "web.robots.allow"), []string{"/", "/api"}), configuredStringList(valueAtPath(values, "web.robots.deny"), nil)
+	}
+	pageOptions.SitemapMaxURLsFor = func() int {
+		value := integerValueAtPath(configState.Snapshot().Values, "seo.sitemap.max_urls", 50000)
+		if value < 1 || value > 50000 {
+			return 50000
+		}
+		return value
+	}
+	pageOptions.FeedTitleFor = func() string {
+		return stringValueAtPath(configState.Snapshot().Values, "seo.feed.title", "")
+	}
+	pageOptions.CORSPolicyFor = func(*http.Request) string {
+		return stringValueAtPath(configState.Snapshot().Values, "web.cors", "*")
+	}
+	pageOptions.CSRFSecureFor = func(request *http.Request) bool {
+		return csrfCookieSecureFromSettings(request, valueAtPath(configState.Snapshot().Values, "web.csrf.secure"))
+	}
+	pageOptions.CSRFSecretFor = func() ([]byte, error) {
+		if store == nil {
+			return nil, errors.New("application secrets are unavailable")
+		}
+		secret, _, found, err := store.GetAppSecretBytes(context.Background(), "csrf_token_secret")
+		if err != nil {
+			return nil, err
+		}
+		if !found || len(secret) != 32 {
+			return nil, web.ErrCSRFSecret
+		}
+		return secret, nil
+	}
 	pageOptions.PrivacyFor = func(_ *http.Request, _ string) web.PrivacyPageData {
 		return privacyPageDataFromValues(configState.Snapshot().Values)
 	}
 	pageOptions.ContactEnabled = boolValueAtPath(settings.values, "page.contact.enabled", true)
+	pageOptions.ContactEnabledFor = func() bool {
+		return boolValueAtPath(configState.Snapshot().Values, "page.contact.enabled", true)
+	}
 	if systemChild != nil {
 		systemSessions, err := web.NewSystemSessions(web.SystemSessionOptions{
 			Store: databaseSystemSessionStore{
 				store: userStore, driver: settings.databaseDriver,
-				config: database.Config{Driver: settings.databaseDriver, URL: settings.databaseURL, Token: settings.databaseToken, Path: filepath.Join(settings.databaseDir, "users.db")},
+				config: databaseConfigForSettings(settings, "user"),
 			},
 			Resolver:     brokerSystemSessionResolver{client: systemChild.brokerClient},
 			OnFlushError: func(error) { slog.Warn("system_session.activity_flush_failed") },
+			AuthenticationResult: func(method, status string) {
+				if pageOptions.AuthenticationResult != nil {
+					pageOptions.AuthenticationResult(method, status)
+				}
+			},
+			AuthenticationAttempt: func(request *http.Request, failed bool, prefixHash string) (bool, int) {
+				if pageOptions.AuthenticationAttempt == nil {
+					return false, 0
+				}
+				if prefixHash != "" && failed {
+					return rateLimiter.AuthenticationAttemptWithPrefixHash(request, true, configuredRateLimits(configState.Snapshot().Values), prefixHash)
+				}
+				return pageOptions.AuthenticationAttempt(request, failed)
+			},
+			CSRFSecretFor: pageOptions.CSRFSecretFor,
+			CSRFSecureFor: pageOptions.CSRFSecureFor,
+			OnCSRFFailure: func(request *http.Request) {
+				if pageOptions.ReportLog != nil {
+					pageOptions.ReportLog("security.csrf_failure", "ip", remoteClientIP(request), "endpoint", request.URL.Path, "reason", "missing_or_invalid_token")
+				}
+			},
+			ClearSiteDataOnTokenRevocation: func() bool {
+				return boolValueAtPath(configState.Snapshot().Values, "web.headers.clear_site_data_on_token_revocation", true)
+			},
+			ClearSiteDataExecutionContexts: func() bool {
+				return boolValueAtPath(configState.Snapshot().Values, "web.headers.clear_site_data_execution_contexts", false)
+			},
 		})
 		if err != nil {
 			return fmt.Errorf("initialize system-user sessions: %w", err)
@@ -687,11 +979,100 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 		pageOptions.AuthLogoutSubmit = systemSessions.LogoutHandler()
 		pageOptions.IsAuthenticated = systemSessions.IsAuthenticated
 		pageOptions.AuthFor = systemSessions.PageData
+		pageOptions.AgentIdentityFor = func(request *http.Request) (web.AgentIdentity, bool) {
+			identity, ok := systemSessions.Identity(request)
+			return web.AgentIdentity(identity), ok
+		}
+		pageOptions.UserPreferencesFor = func(request *http.Request) (map[string]string, bool) {
+			identity, ok := pageOptions.AgentIdentityFor(request)
+			if !ok {
+				return nil, false
+			}
+			result, err := systemChild.brokerClient.RelayRequest(request.Context(), identity.RelayID, "preferences.get", json.RawMessage(`{}`))
+			if err != nil {
+				return nil, false
+			}
+			var values map[string]string
+			if json.Unmarshal(result, &values) != nil {
+				return nil, false
+			}
+			return values, true
+		}
+		pageOptions.SaveUserPreferencesFor = func(request *http.Request, values map[string]string) error {
+			identity, ok := pageOptions.AgentIdentityFor(request)
+			if !ok {
+				return errors.New("signed-in preference relay is unavailable")
+			}
+			params, err := json.Marshal(map[string]any{"values": values})
+			if err != nil {
+				return err
+			}
+			_, err = systemChild.brokerClient.RelayRequest(request.Context(), identity.RelayID, "preferences.set", params)
+			return err
+		}
+		pageOptions.AgentService = web.NewAgentService(nil, pageOptions.AgentIdentityFor, systemChild.brokerClient.RelayRequest)
+		pageOptions.AgentService.SetProviderFor(func() web.AgentToolCallingProvider {
+			return adaptServerAgentProvider(serverAgentProvider(configState.Snapshot().Values))
+		})
+		go func(service *web.AgentService) {
+			ticker := time.NewTicker(time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-serverContext.Done():
+					return
+				case <-ticker.C:
+					service.SweepExpired()
+				}
+			}
+		}(pageOptions.AgentService)
 		instanceBackend, err := NewSystemInstanceActionBackend(systemChild.brokerClient)
 		if err != nil {
 			return fmt.Errorf("initialize system instance actions: %w", err)
 		}
-		pageOptions.InstanceAction = web.NewInstanceActionHandler(instanceBackend, systemSessions.Identity)
+		pageOptions.AuthFor = func(request *http.Request, language string) web.AuthPageData {
+			data := systemSessions.PageData(request, language)
+			identity, authenticated := systemSessions.Identity(request)
+			if !authenticated {
+				return data
+			}
+			data.AttachURL = "/server/instances/attach"
+			data.CreateURL = "/server/instances/create"
+			data.CloseURL = "/server/instances/close"
+			instances, listErr := instanceBackend.ListInstances(request.Context(), identity)
+			if listErr != nil {
+				return data
+			}
+			data.Instances = instances
+			selected := strings.TrimSpace(request.URL.Query().Get("instance"))
+			if selected == "" {
+				if cookie, cookieErr := request.Cookie(web.CurrentInstanceCookieName); cookieErr == nil {
+					selected = strings.TrimSpace(cookie.Value)
+				}
+			}
+			for _, instance := range instances {
+				if instance.ID != selected || instance.Stale {
+					continue
+				}
+				data.CurrentInstanceID = instance.ID
+				data.CurrentInstance = instance.Title
+				if data.CurrentInstance == "" {
+					data.CurrentInstance = instance.ID
+				}
+				encoded := url.QueryEscape(instance.ID)
+				data.StreamURL = "/server/instances/stream?instance=" + encoded
+				data.InputURL = "/server/instances/input"
+				data.ResizeURL = "/server/instances/resize"
+				data.RefreshURL = "/?instance=" + encoded
+				break
+			}
+			return data
+		}
+		pageOptions.InstanceAction = web.NewInstanceActionHandlerWithCSRF(instanceBackend, systemSessions.Identity, pageOptions.CSRFSecretFor, func(request *http.Request) {
+			if pageOptions.ReportLog != nil {
+				pageOptions.ReportLog("security.csrf_failure", "ip", remoteClientIP(request), "endpoint", request.URL.Path, "reason", "missing_or_invalid_token")
+			}
+		})
 		flushContext, stopFlushing := context.WithCancel(serverContext)
 		flushDone := make(chan error, 1)
 		go func() { flushDone <- systemSessions.RunActivityFlusher(flushContext) }()
@@ -707,7 +1088,7 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 		mirrorStore := databaseSystemTokenMirrorStore{
 			store:  userStore,
 			driver: settings.databaseDriver,
-			config: database.Config{Driver: settings.databaseDriver, URL: settings.databaseURL, Token: settings.databaseToken, Path: filepath.Join(settings.databaseDir, "users.db")},
+			config: databaseConfigForSettings(settings, "user"),
 		}
 		mirror := &web.TokenMirror{Broker: systemChild.brokerClient, Store: mirrorStore}
 		go func() {
@@ -717,15 +1098,60 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 		}()
 	}
 	var databaseStats func() (int, int)
-	if store != nil {
-		databaseStats = store.ConnectionStats
+	if store != nil || userStore != nil {
+		databaseStats = func() (int, int) {
+			open, inUse := 0, 0
+			if store != nil {
+				storeOpen, storeInUse := store.ConnectionStats()
+				open += storeOpen
+				inUse += storeInUse
+			}
+			if userStore != nil {
+				userOpen, userInUse := userStore.ConnectionStats()
+				open += userOpen
+				inUse += userInUse
+			}
+			return open, inUse
+		}
 	}
-	metricsRuntime := servermetrics.New(servermetrics.Options{Version: support.Version, Commit: support.CommitID, BuildDate: support.BuildDate, IncludeSystem: boolValueAtPath(settings.values, "metrics.include_system", true), IncludeRuntime: boolValueAtPath(settings.values, "metrics.include_runtime", true), DataDirectory: settings.directories.Data, DatabaseStats: databaseStats})
+	var activeSessions func() (int, error)
+	if userStore != nil {
+		activeSessions = func() (int, error) {
+			ctx, cancel := context.WithTimeout(serverContext, 2*time.Second)
+			defer cancel()
+			return userStore.CountActiveSystemSessions(ctx, time.Now().UTC())
+		}
+	}
+	businessCounts := func() (int64, int64, int64, error) {
+		ctx, cancel := context.WithTimeout(serverContext, 2*time.Second)
+		defer cancel()
+		var users, active, tokens int64
+		if userStore != nil {
+			var err error
+			users, err = userStore.CountSystemUsers(ctx)
+			if err != nil {
+				return 0, 0, 0, err
+			}
+			active, err = userStore.CountRecentlyActiveSystemUsers(ctx, time.Now().UTC())
+			if err != nil {
+				return 0, 0, 0, err
+			}
+		}
+		if store != nil {
+			var err error
+			tokens, err = store.CountActiveAPITokens(ctx, time.Now().UTC())
+			if err != nil {
+				return 0, 0, 0, err
+			}
+		}
+		return users, active, tokens, nil
+	}
+	metricsRuntime := servermetrics.New(servermetrics.Options{Version: support.Version, Commit: support.CommitID, BuildDate: support.BuildDate, IncludeSystem: boolValueAtPath(settings.values, "metric.include_system", true), IncludeRuntime: boolValueAtPath(settings.values, "metric.include_runtime", true), DataDirectory: settings.directories.Data, DatabaseStats: databaseStats, ActiveSessions: activeSessions, BusinessCounts: businessCounts})
 	metricsRuntime.SetClientIPResolver(func(request *http.Request) string { return geoip.ClientAddress(request).String() })
-	syslogEnabled := boolValueAtPath(settings.values, "log.syslog.enabled", false)
+	syslogEnabled := strings.TrimSpace(stringValueAtPath(settings.values, "logging.syslog.address", "")) != ""
 	var syslogSink *servermetrics.SyslogSink
 	if syslogEnabled {
-		transport := stringValueAtPath(settings.values, "log.syslog.transport", "udp")
+		transport := stringValueAtPath(settings.values, "logging.syslog.transport", "udp")
 		var tlsConfig *tls.Config
 		if transport == "tls" {
 			var tlsErr error
@@ -737,9 +1163,9 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 		var lastDropWarning atomic.Int64
 		var sinkErr error
 		syslogSink, sinkErr = servermetrics.NewSyslogSink(servermetrics.SyslogSinkConfig{
-			Address: stringValueAtPath(settings.values, "log.syslog.address", ""), Transport: transport,
-			AppName: stringValueAtPath(settings.values, "log.syslog.app_name", "casai"), Facility: stringValueAtPath(settings.values, "log.syslog.facility", "user"),
-			ForwardDebug: boolValueAtPath(settings.values, "log.syslog.forward_debug", false), Secrets: configuredSecretValues(settings.values), TLSConfig: tlsConfig,
+			Address: stringValueAtPath(settings.values, "logging.syslog.address", ""), Transport: transport,
+			AppName: "casai", Facility: stringValueAtPath(settings.values, "logging.syslog.facility", "user"),
+			ForwardDebug: boolValueAtPath(settings.values, "logging.syslog.debug", false), Secrets: configuredSecretValues(settings.values), TLSConfig: tlsConfig,
 			OnDrop: func() {
 				metricsRuntime.RecordRemoteLogDropped("syslog")
 				now := time.Now().Unix()
@@ -760,16 +1186,16 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 			}
 		}()
 	}
-	lokiEnabled := boolValueAtPath(settings.values, "metrics.loki.enabled", false)
+	lokiEnabled := strings.TrimSpace(stringValueAtPath(settings.values, "metric.loki.url", "")) != ""
 	var lastLokiDropWarning atomic.Int64
 	lokiSink, lokiErr := servermetrics.NewLokiSink(servermetrics.LokiSinkConfig{
 		URL:          lokiURL,
-		BearerToken:  stringValueAtPath(settings.values, "metrics.loki.token.push", ""),
-		Username:     stringValueAtPath(settings.values, "metrics.loki.username", ""),
-		Password:     stringValueAtPath(settings.values, "metrics.loki.password", ""),
-		Tenant:       stringValueAtPath(settings.values, "metrics.loki.tenant", ""),
-		Environment:  stringValueAtPath(settings.values, "metrics.loki.environment", ""),
-		ForwardDebug: boolValueAtPath(settings.values, "metrics.loki.debug", false),
+		BearerToken:  stringValueAtPath(settings.values, "metric.loki.push_token", ""),
+		Username:     stringValueAtPath(settings.values, "metric.loki.user", ""),
+		Password:     stringValueAtPath(settings.values, "metric.loki.password", ""),
+		Tenant:       stringValueAtPath(settings.values, "metric.loki.tenant", ""),
+		Environment:  stringValueAtPath(settings.values, "metric.loki.environment", ""),
+		ForwardDebug: boolValueAtPath(settings.values, "metric.loki.debug", false),
 		Secrets:      configuredSecretValues(settings.values),
 		OnStatus:     metricsRuntime.SetLokiStatus,
 		OnDrop: func() {
@@ -795,7 +1221,10 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 	if err := os.MkdirAll(settings.directories.Log, 0o700); err != nil {
 		return fmt.Errorf("creating log directory: %w", err)
 	}
-	serverLogPath := filepath.Join(settings.directories.Log, "server.log")
+	serverLogPath := configuredLogFile(settings.directories.Log, settings.values, "logging.server_log.file", "server.log")
+	if err := ensureServerDirectory(filepath.Dir(serverLogPath), 0o700); err != nil {
+		return fmt.Errorf("prepare server log directory: %w", err)
+	}
 	serverLogFile, err := os.OpenFile(serverLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("opening server log: %w", err)
@@ -809,13 +1238,22 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 			fmt.Fprintln(os.Stderr, "WARN server.log.close_failed")
 		}
 	}()
-	debugLogging := strings.EqualFold(stringValueAtPath(settings.values, "log.level", "info"), "debug")
-	errorFileName := stringValueAtPath(settings.values, "log.error.file", "error.log")
-	safeErrorFileName := safeLogFileName(errorFileName, "error.log")
-	if safeErrorFileName != errorFileName {
-		fmt.Fprintln(os.Stderr, "WARN log.error.file_invalid using=error.log")
+	logLevel := strings.ToLower(strings.TrimSpace(stringValueAtPath(settings.values, "logging.level", "")))
+	if logLevel == "" {
+		logLevel = "info"
+		if settings.mode == "debug" || settings.debugEnabled {
+			logLevel = "debug"
+		}
 	}
-	errorLogFile, err := os.OpenFile(filepath.Join(settings.directories.Log, safeErrorFileName), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	debugLogging := logLevel == "debug" && settings.debugEnabled
+	if logLevel == "debug" && !settings.debugEnabled {
+		logLevel = "info"
+	}
+	errorLogPath := configuredLogFile(settings.directories.Log, settings.values, "logging.error_log.file", "error.log")
+	if err := ensureServerDirectory(filepath.Dir(errorLogPath), 0o700); err != nil {
+		return fmt.Errorf("prepare error log directory: %w", err)
+	}
+	errorLogFile, err := os.OpenFile(errorLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("opening error log: %w", err)
 	}
@@ -828,13 +1266,34 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 			fmt.Fprintln(os.Stderr, "WARN error.log.close_failed")
 		}
 	}()
-	logger := support.NewServerLoggerWithErrors(debugLogging, serverLogFile, stringValueAtPath(settings.values, "log.server.type", "text"), errorLogFile, stringValueAtPath(settings.values, "log.error.type", "nginx"))
-	accessFileName := stringValueAtPath(settings.values, "log.access.file", "access.log")
-	safeAccessFileName := safeLogFileName(accessFileName, "access.log")
-	if safeAccessFileName != accessFileName {
-		fmt.Fprintln(os.Stderr, "WARN log.access.file_invalid using=access.log")
+	var debugLogFile *os.File
+	if debugLogging {
+		debugLogPath := configuredLogFile(settings.directories.Log, settings.values, "logging.debug_log.file", "debug.log")
+		if err := ensureServerDirectory(filepath.Dir(debugLogPath), 0o700); err != nil {
+			return fmt.Errorf("prepare debug log directory: %w", err)
+		}
+		debugLogFile, err = os.OpenFile(debugLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return fmt.Errorf("opening debug log: %w", err)
+		}
+		if err := debugLogFile.Chmod(0o600); err != nil {
+			_ = debugLogFile.Close()
+			return fmt.Errorf("securing debug log: %w", err)
+		}
+		defer func() {
+			if err := debugLogFile.Close(); err != nil {
+				fmt.Fprintln(os.Stderr, "WARN debug.log.close_failed")
+			}
+		}()
 	}
-	accessLogFile, err := os.OpenFile(filepath.Join(settings.directories.Log, safeAccessFileName), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	var loggerLevel slog.LevelVar
+	loggerLevel.Set(serverLogLevel(logLevel))
+	logger := support.NewServerLoggerWithLevelVar(&loggerLevel, serverLogFile, "text", errorLogFile, "nginx", debugLogFile)
+	accessLogPath := configuredLogFile(settings.directories.Log, settings.values, "logging.access_log.file", "access.log")
+	if err := ensureServerDirectory(filepath.Dir(accessLogPath), 0o700); err != nil {
+		return fmt.Errorf("prepare access log directory: %w", err)
+	}
+	accessLogFile, err := os.OpenFile(accessLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("opening access log: %w", err)
 	}
@@ -847,8 +1306,8 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 			fmt.Fprintln(os.Stderr, "WARN access.log.close_failed")
 		}
 	}()
-	accessFormat := stringValueAtPath(settings.values, "log.access.type", "apache")
-	accessCustom := stringValueAtPath(settings.values, "log.access.custom", stringValueAtPath(settings.values, "log.custom", ""))
+	accessFormat := stringValueAtPath(settings.values, "logging.access_log.format", "apache")
+	accessCustom := stringValueAtPath(settings.values, "logging.access_log.pattern", "")
 	if accessFormat == "custom" && (accessCustom == "" || !validAccessCustomFormat(accessCustom)) {
 		fmt.Fprintln(os.Stderr, "WARN log.access.custom_invalid using=apache")
 		accessFormat = "apache"
@@ -910,6 +1369,9 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 	if store != nil {
 		store.SetMetrics(metricsRuntime)
 	}
+	if userStore != nil {
+		userStore.SetMetrics(metricsRuntime)
+	}
 	if cacheStore != nil {
 		cacheStore = metricsRuntime.InstrumentCache(cacheStore, "api")
 		if cacheExternal {
@@ -918,9 +1380,9 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 	}
 	rateLimiter.SetMetrics(metricsRuntime)
 	pageOptions.AuthenticationResult = metricsRuntime.RecordAuthentication
-	pageOptions.MetricsEnabled = boolValueAtPath(settings.values, "metrics.enabled", true)
-	pageOptions.MetricsRootEnabled = boolValueAtPath(settings.values, "metrics.root.enabled", true)
-	pageOptions.MetricsAllowUnauthenticated = boolValueAtPath(settings.values, "metrics.allow_unauthenticated", false)
+	pageOptions.MetricsEnabled = boolValueAtPath(settings.values, "metric.enabled", true)
+	pageOptions.MetricsRootEnabled = boolValueAtPath(settings.values, "metric.root_alias", true)
+	pageOptions.MetricsAllowUnauthenticated = boolValueAtPath(settings.values, "metric.allow_unauthenticated", false)
 	pageOptions.MetricsPrometheus = metricsRuntime.PrometheusHandler()
 	pageOptions.MetricsGrafana = metricsRuntime.GrafanaHandler()
 	pageOptions.MetricsLoki = metricsRuntime.LokiStatusHandler()
@@ -940,7 +1402,7 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 			}
 		}
 	}
-	pgpKeyservers := configuredPGPKeyservers(valueAtPath(settings.values, "web.security.keyservers"))
+	pgpKeyservers := configuredPGPKeyservers(valueAtPath(settings.values, "web.security_txt.keyservers"))
 	encryptSecurityReport := func(ctx context.Context, plaintext []byte, researcherPublicKey string) ([]byte, string, error) {
 		if pgpManager == nil {
 			return nil, "", errors.New("project security encryption is unavailable")
@@ -982,28 +1444,45 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 	if store != nil {
 		installationSecret, _, found, secretErr := store.GetAppSecretBytes(context.Background(), "installation_secret")
 		if secretErr == nil && found {
+			var previousInstallationSecret []byte
+			var previousInstallationSecretUntil time.Time
+			previousRecord, previousFound, previousErr := store.GetAppSecret(context.Background(), "installation_secret_previous")
+			untilRecord, untilFound, untilErr := store.GetAppSecret(context.Background(), "installation_secret_previous_until")
+			if previousErr == nil && untilErr == nil && previousFound && untilFound {
+				previousInstallationSecret, previousErr = base64.StdEncoding.DecodeString(previousRecord.Value)
+				if previousErr == nil {
+					previousInstallationSecretUntil, previousErr = database.ParseSecretTimestamp(untilRecord.Value)
+				}
+				if previousErr != nil || len(previousInstallationSecret) != 32 || !time.Now().Before(previousInstallationSecretUntil) {
+					previousInstallationSecret = nil
+				}
+			}
 			encryptionKey, encryptionErr := base64.StdEncoding.DecodeString(stringValueAtPath(settings.values, "security.encryption_key", ""))
 			if encryptionErr != nil || len(encryptionKey) != 32 {
 				encryptionKey = nil
 			}
 			contactService, contactErr := servercontact.New(context.Background(), servercontact.Options{
-				Enabled:               pageOptions.ContactEnabled,
-				EnabledFor:            func() bool { return boolValueAtPath(configState.Snapshot().Values, "page.contact.enabled", true) },
-				CurrentValues:         func() map[string]any { return configState.Snapshot().Values },
-				SuccessMessage:        stringValueAtPath(settings.values, "page.contact.success_message", "Thank you for your message. We'll respond soon."),
-				CaptchaProvider:       stringValueAtPath(settings.values, "page.contact.captcha", "simple"),
-				CaptchaSiteKey:        stringValueAtPath(settings.values, "page.contact.captcha_site_key", ""),
-				CaptchaSecret:         stringValueAtPath(settings.values, "page.contact.captcha_secret_key", ""),
-				TemplateDirectory:     settings.directories.Config,
-				InstallationSecret:    installationSecret,
-				EncryptionKey:         encryptionKey,
-				EncryptSecurityReport: encryptSecurityReport,
-				AppVersion:            support.Version,
-				CommitHash:            support.CommitID,
-				Values:                settings.values,
-				Store:                 store,
-				ResolveHost:           func(request *http.Request) string { _, hostname, _ := GetURLVars(request); return hostname },
-				BuildURL:              BuildAbsoluteURL,
+				Enabled:                         pageOptions.ContactEnabled,
+				EnabledFor:                      func() bool { return boolValueAtPath(configState.Snapshot().Values, "page.contact.enabled", true) },
+				CurrentValues:                   func() map[string]any { return configState.Snapshot().Values },
+				SMTPRuntime:                     smtpRuntime,
+				SuccessMessage:                  stringValueAtPath(settings.values, "page.contact.success_message", "Thank you for your message. We'll respond soon."),
+				CaptchaProvider:                 stringValueAtPath(settings.values, "page.contact.captcha.provider", "simple"),
+				CaptchaSiteKey:                  stringValueAtPath(settings.values, "page.contact.captcha.site_key", ""),
+				CaptchaSecret:                   stringValueAtPath(settings.values, "page.contact.captcha.secret_key", ""),
+				TemplateDirectory:               settings.directories.Config,
+				InstallationSecret:              installationSecret,
+				PreviousInstallationSecret:      previousInstallationSecret,
+				PreviousInstallationSecretUntil: previousInstallationSecretUntil,
+				EncryptionKey:                   encryptionKey,
+				EncryptSecurityReport:           encryptSecurityReport,
+				AppVersion:                      support.Version,
+				CommitHash:                      support.CommitID,
+				Values:                          settings.values,
+				Store:                           store,
+				ResolveHost:                     func(request *http.Request) string { _, hostname, _ := GetURLVars(request); return hostname },
+				AllowedHosts:                    currentDomainHosts,
+				BuildURL:                        BuildAbsoluteURL,
 				RouteExists: func(request *http.Request, path string) bool {
 					if !web.PublicPageRouteExists(path) {
 						return false
@@ -1071,6 +1550,9 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 	pageOptions.ReportingHeadersFor = func(request *http.Request) http.Header {
 		return reportingHeadersFor(request, pageOptions.PublicURLs, configState.Snapshot().Values)
 	}
+	pageOptions.ClearSiteDataOnConsentWithdrawal = func() bool {
+		return boolValueAtPath(configState.Snapshot().Values, "web.headers.clear_site_data_on_consent_withdrawal", true)
+	}
 	pageOptions.ReportsRateLimits = func() (int, int) {
 		values := configState.Snapshot().Values
 		return integerValueAtPath(values, "web.reports.rate_limit_per_minute", 60), integerValueAtPath(values, "web.reports.rate_limit_per_ip_burst", 10)
@@ -1081,13 +1563,34 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 	pageOptions.CSPReportsEnabled = func() bool {
 		return boolValueAtPath(configState.Snapshot().Values, "web.csp.reports_enabled", true)
 	}
-	pageOptions.ReportLog = securityEventLogger(filepath.Join(settings.directories.Log, "security.log"), func(timestamp time.Time, line, level string, debug bool) {
+	securityLogPath := configuredLogFile(settings.directories.Log, settings.values, "logging.security_log.file", "security.log")
+	if err := ensureServerDirectory(filepath.Dir(securityLogPath), 0o700); err != nil {
+		return fmt.Errorf("prepare security log directory: %w", err)
+	}
+	pageOptions.ReportLog = securityEventLogger(securityLogPath, stringValueAtPath(settings.values, "logging.security_log.format", "fail2ban"), func(timestamp time.Time, line, level string, debug bool) {
 		event := servermetrics.LokiEvent{Timestamp: timestamp, Line: line, Level: level, Stream: "security", Debug: debug}
 		lokiSink.Write(event)
 		if syslogSink != nil {
 			syslogSink.Write(event)
 		}
 	}, configuredSecretValues(configState.Snapshot().Values))
+	pageOptions.AuthenticationFailure = func(request *http.Request, reason string) {
+		if request == nil || pageOptions.ReportLog == nil {
+			return
+		}
+		source := "api"
+		if request.URL.Path == "/mcp" || request.URL.Path == "/api/mcp" || request.URL.Path == "/api/v1/server/mcp" {
+			source = "mcp"
+		}
+		pageOptions.ReportLog("security.suspicious_activity",
+			"request_id", request.Header.Get("X-Request-ID"),
+			"ip", geoip.ClientAddress(request).String(),
+			"endpoint", request.URL.Path,
+			"source", source,
+			"activity_type", "authentication_failure",
+			"details", reason,
+		)
+	}
 	pageOptions.AuthenticationAttempt = func(request *http.Request, failed bool) (bool, int) {
 		return rateLimiter.AuthenticationAttempt(request, failed, configuredRateLimits(configState.Snapshot().Values))
 	}
@@ -1120,7 +1623,7 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 	if blocklistErr != nil {
 		fmt.Fprintln(os.Stderr, "WARN blocklist.manager_unavailable")
 	} else {
-		sources, invalidSources := blocklistSources(valueAtPath(settings.values, "security.blocklists.extra_sources"))
+		sources, invalidSources := blocklistSources(valueAtPath(settings.values, "security.blocklists.sources"))
 		for _, invalid := range invalidSources {
 			fmt.Fprintln(os.Stderr, "WARN blocklist.source_invalid", invalid)
 		}
@@ -1133,6 +1636,14 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 			}
 		}()
 	}
+	warmDatasetCache := func(ctx context.Context) error {
+		return warmSecurityDatasetCache(ctx, cacheStore, blocklistManager, geoIPManager)
+	}
+	warmContext, cancelWarm := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := warmDatasetCache(warmContext); err != nil {
+		fmt.Fprintln(os.Stderr, "WARN cache.dataset_warm_failed")
+	}
+	cancelWarm()
 	var contentRestrictionWarning sync.Once
 	warnUnsupportedContentRestrictions := func(values map[string]any) {
 		restrictions, _ := valueAtPath(values, "geoip.content_restrictions").(map[string]any)
@@ -1143,44 +1654,46 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 	warnUnsupportedContentRestrictions(settings.values)
 	var monitor *HealthMonitor
 	pageOptions.GeoIPMiddleware = func(next http.Handler) http.Handler {
-		geoIPHandler := geoip.GeoIPMiddleware(geoIPManager, func() geoip.Policy {
+		return geoip.GeoIPMiddleware(geoIPManager, func() geoip.Policy {
 			return geoip.PolicyFromValues(configState.Snapshot().Values)
-		}, next, func(string, ...any) {
-			fmt.Fprintln(os.Stderr, "WARN geoip_unavailable")
-		})
-		if blocklistManager != nil {
-			geoIPHandler = blocklistManager.MiddlewareFor(func() (bool, string, string, bool) {
-				values := configState.Snapshot().Values
-				if monitor != nil && boolValueAtPath(values, "security.blocklists.enabled", true) {
-					for _, status := range blocklistManager.Statuses() {
-						blocklistID := status.ID
-						_ = monitor.Register("blocklist_"+blocklistID, false, func(context.Context) (string, error) {
-							for _, current := range blocklistManager.Statuses() {
-								if current.ID == blocklistID {
-									return current.State, nil
-								}
-							}
-							return "degraded", nil
-						})
-					}
-				}
-				return boolValueAtPath(values, "security.blocklists.enabled", true),
-					stringValueAtPath(values, "security.blocklists.action", "reject"),
-					stringValueAtPath(values, "security.blocklists.reject_message", ""),
-					boolValueAtPath(values, "security.blocklists.log_blocked", true)
-			},
-				geoip.IsAllowlisted,
-				func(message string, arguments ...any) { fmt.Fprintln(os.Stderr, message, arguments) },
-			)(geoIPHandler)
+		}, next, func(string, ...any) { logger.Warn("geoip_unavailable") })
+	}
+	pageOptions.RateLimitMiddleware = rateLimiter.Middleware(authenticator, func() security.Limits {
+		return configuredRateLimits(configState.Snapshot().Values)
+	}, geoip.IsAllowlisted, func(message string, arguments ...any) {
+		fmt.Fprintln(os.Stderr, message, arguments)
+	})
+	pageOptions.BlocklistMiddleware = func(next http.Handler) http.Handler {
+		if blocklistManager == nil {
+			return next
 		}
-		geoIPHandler = rateLimiter.Middleware(authenticator, func() security.Limits {
-			return configuredRateLimits(configState.Snapshot().Values)
-		}, geoip.IsAllowlisted, func(message string, arguments ...any) {
-			fmt.Fprintln(os.Stderr, message, arguments)
-		})(geoIPHandler)
-		geoIPHandler = geoip.AllowlistMiddlewareFor(func() []netip.Prefix {
+		return blocklistManager.MiddlewareFor(func() (bool, string, string, bool) {
+			values := configState.Snapshot().Values
+			if monitor != nil && boolValueAtPath(values, "security.blocklists.enabled", true) {
+				for _, status := range blocklistManager.Statuses() {
+					blocklistID := status.ID
+					_ = monitor.Register("blocklist_"+blocklistID, false, func(context.Context) (string, error) {
+						for _, current := range blocklistManager.Statuses() {
+							if current.ID == blocklistID {
+								return current.State, nil
+							}
+						}
+						return "degraded", nil
+					})
+				}
+			}
+			return boolValueAtPath(values, "security.blocklists.enabled", true),
+				stringValueAtPath(values, "security.blocklists.action", "reject"),
+				stringValueAtPath(values, "security.blocklists.message", ""),
+				boolValueAtPath(values, "security.blocklists.log_blocked", true)
+		}, geoip.IsAllowlisted,
+			func(message string, arguments ...any) { fmt.Fprintln(os.Stderr, message, arguments) },
+		)(next)
+	}
+	pageOptions.AllowlistMiddleware = func(next http.Handler) http.Handler {
+		allowlist := geoip.AllowlistMiddlewareFor(func() []netip.Prefix {
 			return geoip.PolicyFromValues(configState.Snapshot().Values).Allowlist
-		}, geoIPHandler)
+		}, next)
 		return geoip.ClientIPMiddlewareFor(func() []netip.Prefix {
 			values := configState.Snapshot().Values
 			listenAddress := netip.Addr{}
@@ -1193,7 +1706,7 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 			return prefixes
 		}, func() string {
 			return stringValueAtPath(configState.Snapshot().Values, "proxy.ip_header", "auto")
-		}, geoIPHandler)
+		}, allowlist)
 	}
 	stats := newHealthStatsCollector()
 	if store != nil {
@@ -1241,6 +1754,28 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 		Disk:          func(ctx context.Context) error { return checkHealthDisk(ctx, settings.directories.Data) },
 		Scheduler:     func(context.Context) error { return errors.New("scheduler unavailable") },
 	})
+	monitor.probes.DatabaseStatus = func(ctx context.Context) (string, error) {
+		if store == nil {
+			return "error", errors.New("database unavailable")
+		}
+		if _, err := store.CheckRemote(ctx); err != nil {
+			if store.MirrorState() == "degraded" {
+				return "degraded", nil
+			}
+			enterMaintenance(err)
+			return "error", err
+		}
+		if userStore != nil {
+			if _, err := userStore.CheckRemote(ctx); err != nil {
+				if userStore.MirrorState() == "degraded" {
+					return "degraded", nil
+				}
+				enterMaintenance(err)
+				return "error", err
+			}
+		}
+		return "ok", nil
+	}
 	for _, id := range []string{"asn", "country", "city_ipv4", "city_ipv6"} {
 		databaseID := id
 		if err := monitor.Register("geoip_"+databaseID, false, func(context.Context) (string, error) {
@@ -1272,11 +1807,10 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 			}
 		}
 	}
-	var taskScheduler *serverscheduler.Scheduler
 	var updateRestart atomic.Bool
 	if store != nil {
 		var schedulerLog *os.File
-		taskScheduler, schedulerLog, err = startServerScheduler(settings, store, userStore, monitor, geoIPManager, blocklistManager, tlsSettings.acme, pgpManager, pgpPublisher, pgpKeyservers, metricsRuntime, listeners, tlsConfig, func() map[string]any { return configState.Snapshot().Values }, startedElevated, func() { updateRestart.Store(true); stopServer() }, "")
+		taskScheduler, schedulerLog, err = startServerScheduler(settings, store, userStore, monitor, geoIPManager, blocklistManager, tlsSettings.acme, pgpManager, pgpPublisher, pgpKeyservers, metricsRuntime, listeners, tlsConfig, func() map[string]any { return configState.Snapshot().Values }, smtpRuntime, startedElevated, func() { updateRestart.Store(true); stopServer() }, "", warmDatasetCache)
 		if err != nil {
 			return fmt.Errorf("start scheduler: %w", err)
 		}
@@ -1511,6 +2045,7 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 			response.Maintenance = nil
 		}
 		response.Features.Cache.Fallback = snapshot.CacheFallback
+		response.Features.Database.Fallback = store != nil && store.MirrorState() == "degraded"
 		return response
 	}
 	pageOptions.HealthJSONFor = healthResponseFor
@@ -1557,10 +2092,20 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 		return page
 	}
 	pageOptions.Health.Status = "healthy"
-	for _, listener := range listeners {
-		fmt.Fprintf(os.Stderr, "casai server listening on %s\n", listener.Addr())
-	}
 	handler := NewHandlerWithOptions(settings.rootHealthAlias, authenticator, pageOptions)
+	handler = BodyLoggingMiddleware(BodyLogOptions{
+		Enabled: boolValueAtPath(settings.values, "debug.log_bodies", false),
+		Debug:   settings.debugEnabled,
+		MaxSize: bodyLogSize(stringValueAtPath(settings.values, "debug.max_body_log_size", "10KB")),
+		Logger:  logger,
+		Settings: func() BodyLogSettings {
+			values := configState.Snapshot().Values
+			return BodyLogSettings{
+				Enabled: boolValueAtPath(values, "debug.log_bodies", false),
+				MaxSize: bodyLogSize(stringValueAtPath(values, "debug.max_body_log_size", "10KB")),
+			}
+		},
+	})(handler)
 	if maintenance != nil {
 		retryAfter := int(databaseRetryInterval / time.Second)
 		if retryAfter < 1 {
@@ -1596,53 +2141,165 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 		}
 		handler = maintenanceGate(handler, maintenance.Active, healingEnabled, readBackendAvailable, maintenanceDashboardRequired, maintenancePublic, retryAfter)
 	}
-	watchContext, stopWatching := context.WithCancel(context.Background())
+	watchContext, stopWatching := context.WithCancel(serverContext)
+	defer stopWatching()
 	watchDone := make(chan struct{})
 	go func() {
 		defer close(watchDone)
 		watchErr := config.WatchFiles(watchContext, overrides.configDir, settings.directories.Data, config.DefaultValues(), config.ExplicitEmptyKeys(), settings.environmentOverrides, settings.flagOverrides, 5*time.Second, startupPermissionWarning, func(event config.ReloadEvent, reloadErr error) {
+			previousSnapshot := configState.Snapshot()
+			var pendingACMESettings *acmeSettings
+			changedKeys := changedConfigKeys(previousSnapshot.Values, event.Values)
+			if reloadErr == nil && tlsSettings.acme != nil && acmeConfigChanged(changedKeys) {
+				if hasConfigChange(changedKeys, "ssl.letsencrypt.challenge") && boolValueAtPath(event.Values, "ssl.letsencrypt.enabled", false) && strings.EqualFold(stringValueAtPath(event.Values, "ssl.letsencrypt.challenge", "http-01"), "http-01") && len(settings.ports) != 2 {
+					logger.Warn("acme.http01_requires_http_listener", "action", "using_tls_alpn")
+				}
+				nextSettings, settingsErr := acmeSettingsFromValues(event.Values, tlsSettings, settings.ports)
+				if settingsErr != nil {
+					logger.Warn("config.reload_rejected", "action", "keep_last_known_good", "error", settingsErr.Error())
+					return
+				}
+				pendingACMESettings = &nextSettings
+			}
 			result, applyErr := configState.Apply(event, reloadErr)
 			if applyErr != nil {
-				fmt.Fprintln(os.Stderr, "WARN config.reload_rejected action=keep_last_known_good")
+				logger.Warn("config.reload_rejected", "action", "keep_last_known_good", "error", applyErr.Error())
 				return
 			}
+			if pendingACMESettings != nil {
+				if err := tlsSettings.acme.Reconfigure(*pendingACMESettings); err != nil {
+					logger.Error("acme.config_reload_failed", "action", "retain_last_known_good_manager")
+				}
+			}
+			if hasConfigChange(result.LiveChanged, "security.ip_block.addresses") {
+				notifyConfiguredIPBlockAdditions(watchContext, logger, securityNotifier, settings.directories.Config, previousSnapshot.Values, result.Snapshot.Values)
+			}
 			if len(result.RestartRequired) > 0 {
-				fmt.Fprintf(os.Stderr, "WARN config.restart_required keys=%q action=restart\n", result.RestartRequired)
+				logger.Warn("config.restart_required", "keys", result.RestartRequired, "action", "restart")
+			}
+			if hasConfigChange(result.LiveChanged, "logging.level") {
+				activeLevel := strings.ToLower(strings.TrimSpace(stringValueAtPath(result.Snapshot.Values, "logging.level", "")))
+				if activeLevel == "" {
+					activeLevel = "info"
+					if settings.mode == "debug" || settings.debugEnabled {
+						activeLevel = "debug"
+					}
+				}
+				if activeLevel == "debug" && !settings.debugEnabled {
+					activeLevel = "info"
+				}
+				loggerLevel.Set(serverLogLevel(activeLevel))
 			}
 			if store != nil {
 				if err := store.ReleaseAllowlistedIPBlocks(watchContext, geoip.PolicyFromValues(result.Snapshot.Values).Allowlist); err != nil {
-					fmt.Fprintln(os.Stderr, "WARN ip_block.allowlist_release_failed")
+					logger.Warn("ip_block.allowlist_release_failed")
 				}
 			}
 			if blocklistManager != nil {
-				sources, invalid := blocklistSources(valueAtPath(result.Snapshot.Values, "security.blocklists.extra_sources"))
+				sources, invalid := blocklistSources(valueAtPath(result.Snapshot.Values, "security.blocklists.sources"))
 				for _, sourceErr := range invalid {
-					fmt.Fprintln(os.Stderr, "WARN blocklist.source_invalid", sourceErr)
+					logger.Warn("blocklist.source_invalid", "error", sourceErr)
 				}
 				if err := blocklistManager.Configure(sources); err != nil {
-					fmt.Fprintln(os.Stderr, "WARN blocklist.configuration_invalid")
+					logger.Warn("blocklist.configuration_invalid")
+				} else if err := warmDatasetCache(watchContext); err != nil {
+					logger.Warn("cache.dataset_warm_failed", "dataset", "blocklist")
 				}
 			}
 			warnUnsupportedContentRestrictions(result.Snapshot.Values)
 			activeSettings := settings
 			activeSettings.values = result.Snapshot.Values
+			if smtpRuntime != nil && smtpConfigurationChanged(result.LiveChanged) {
+				host, port, available := probeSMTPRuntime(watchContext, smtpRuntime, result.Snapshot.Values)
+				if available && strings.TrimSpace(stringValueAtPath(result.Snapshot.Values, "notify.email.smtp.host", "")) == "" {
+					logger.Info("smtp.autodetected", "host", host, "port", port)
+				} else if !available && strings.TrimSpace(stringValueAtPath(result.Snapshot.Values, "notify.email.smtp.host", "")) != "" {
+					logger.Warn("smtp.configured_unavailable", "action", "email_disabled")
+				}
+				if available {
+					logSMTPVerificationPolicy(logger, result.Snapshot.Values)
+				}
+			}
+			if taskScheduler != nil && schedulerConfigurationChanged(result.LiveChanged) {
+				if err := applyLiveSchedulerConfiguration(watchContext, taskScheduler, result.Snapshot.Values); err != nil {
+					logger.Warn("scheduler.config_reload_failed", "action", "keep_last_known_good")
+				}
+			}
 			if originLearningSettingsChanged(append(append([]string(nil), result.LiveChanged...), result.GracefulReloadRequired...)) {
 				configureOriginLearner(store, activeSettings)
 			}
-			setURLResolver(activeSettings)
+			setURLResolverContext(watchContext, activeSettings)
 			if len(result.LiveChanged) > 0 || len(result.GracefulReloadRequired) > 0 {
-				fmt.Fprintf(os.Stderr, "INFO config.reloaded live=%q graceful=%q\n", result.LiveChanged, result.GracefulReloadRequired)
+				logger.Info("config.reloaded", "live", result.LiveChanged, "graceful", result.GracefulReloadRequired)
 			}
 		})
 		if watchErr != nil && !errors.Is(watchErr, context.Canceled) {
-			fmt.Fprintln(os.Stderr, "WARN config.watcher_stopped")
+			logger.Warn("config.watcher_stopped", "error", watchErr.Error())
 		}
 	}()
 	var readyCallback func() error
 	if updateBoot != nil {
 		readyCallback = func() error { return updateReadyMarker(updateBoot) }
 	}
-	serveErr := serveListenersUntilSignal(serverContext, listeners, settings.ports, tlsConfig, tlsSettings, settings.rootHealthAlias, stats, handler, readyCallback)
+	mode := stringValueAtPath(settings.values, "server.mode", "production")
+	publicIPv4, publicIPv6 := publicAddressSnapshot()
+	if strings.EqualFold(strings.TrimSpace(settings.address), "private") {
+		publicIPv4, publicIPv6 = "", ""
+	}
+	listenHost := serverbanner.PrimaryListenHost(publicIPv4, publicIPv6)
+	listenPort := 0
+	for _, port := range settings.ports {
+		if port > 0 {
+			listenPort = port
+			break
+		}
+	}
+	urls := startupBannerURLs(settings)
+	processUser, processGroup := serverbanner.ProcessIdentity()
+	operatorToken := ""
+	if settings.operatorTokenCreated {
+		operatorToken = settings.operatorToken
+	}
+	support.ColorEnabled = support.ResolveColor(stringValueAtPath(settings.values, "terminal.color", "auto"))
+	if err := serverbanner.PrintServerStartupBanner(serverbanner.ServerBannerInfo{
+		AppName: stringValueAtPath(settings.values, "branding.title", "casai"), Version: support.Version,
+		Mode: mode, Debugging: settings.debugEnabled, User: processUser, Group: processGroup,
+		ListeningHost: listenHost, ListeningPort: listenPort, URLs: urls,
+		OperatorToken: operatorToken,
+		StartedAt:     time.Now(), Timezone: resolveServerTimeZone(os.Getenv, nil),
+		Language:    stringValueAtPath(settings.values, "i18n.default_language", "en"),
+		OutputEmoji: boolValueAtPath(settings.values, "terminal.emoji", true),
+	}); err != nil {
+		return fmt.Errorf("print server startup banner: %w", err)
+	}
+	logger.Info("Listening on", "address", settings.address, "port", listenPort)
+	logger.Info("Mode", "mode", mode)
+	valuesForLifecycle := func() map[string]any { return configState.Snapshot().Values }
+	lifecycleNotifier := servercontact.NewAdminNotifier(valuesForLifecycle, smtpRuntime)
+	serveErr := serveListenersUntilSignal(serverContext, listeners, settings.ports, tlsConfig, tlsSettings, settings.rootHealthAlias, stats, handler,
+		durationValueAtPath(configState.Snapshot().Values, "limit.timeout.read", 30*time.Second),
+		durationValueAtPath(configState.Snapshot().Values, "limit.timeout.write", 30*time.Second), readyCallback,
+		func() {
+			logger.Info("server.started", "version", support.Version, "mode", mode)
+			if notificationEventEnabled(valuesForLifecycle(), "startup") {
+				if err := sendLifecycleEmail(context.Background(), lifecycleNotifier, settings.directories.Config, valuesForLifecycle(), "startup", ""); err != nil {
+					logger.Warn("startup notification could not be sent")
+				}
+			}
+		},
+		func(reason string) {
+			if updateRestart.Load() {
+				reason = "update restart"
+			}
+			logger.Info("server.stopped", "reason", reason)
+			if notificationEventEnabled(valuesForLifecycle(), "shutdown") {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := sendLifecycleEmail(ctx, lifecycleNotifier, settings.directories.Config, valuesForLifecycle(), "shutdown", reason); err != nil {
+					logger.Warn("shutdown notification could not be sent")
+				}
+			}
+		})
 	stopWatching()
 	<-watchDone
 	if updateRestart.Load() {
@@ -1653,20 +2310,630 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 	return serveErr
 }
 
-func configuredLokiURL(values map[string]any) (string, error) {
-	if !boolValueAtPath(values, "metrics.loki.enabled", false) {
-		return "", nil
+func smtpConfigurationChanged(keys []string) bool {
+	for _, key := range keys {
+		if strings.HasPrefix(key, "notify.email.") {
+			return true
+		}
 	}
-	url := strings.TrimSpace(stringValueAtPath(values, "metrics.loki.url", ""))
-	if url == "" {
-		return "", errors.New("metrics.loki.url is required when metrics.loki.enabled is true")
-	}
-	return url, nil
+	return false
 }
 
-func startServerScheduler(settings serverSettings, store, userStore *database.Store, monitor *HealthMonitor, geoIPManager *geoip.Manager, blocklistManager *blocklist.Manager, acme *acmeManager, pgpManager *security.PGPManager, pgpPublisher *PGPKeyserverPublisher, pgpKeyservers []string, metricsRuntime *servermetrics.Metrics, listeners []net.Listener, tlsConfig *tls.Config, currentValues func() map[string]any, startedElevated bool, requestUpdateRestart func(), manualRunTaskID string) (*serverscheduler.Scheduler, *os.File, error) {
+func sendLifecycleEmail(ctx context.Context, notifier *servercontact.AdminNotifier, configDirectory string, values map[string]any, template, reason string) error {
+	if notifier == nil || !notifier.Available(values) || strings.TrimSpace(stringValueAtPath(values, "contact.admin.email", "")) == "" {
+		return nil
+	}
+	fqdn := strings.TrimSpace(resolvedFQDN())
+	if fqdn == "" || strings.Contains(fqdn, "{") {
+		_, fqdn, _ = GetURLVars(nil)
+	}
+	if fqdn == "" {
+		return errors.New("lifecycle email is unavailable")
+	}
+	hostname, err := os.Hostname()
+	if err != nil {
+		return fmt.Errorf("resolve lifecycle hostname: %w", err)
+	}
+	appName := stringValueAtPath(values, "branding.title", "casai")
+	mode := stringValueAtPath(values, "server.mode", "production")
+	now := time.Now().UTC()
+	appURL, _ := BuildStartupURL("/server")
+	variables := map[string]string{
+		"app_name": appName, "app_url": appURL, "fqdn": fqdn, "hostname": hostname,
+		"version": support.Version, "mode": mode, "timestamp": formatOperatorEmailTimestamp(values, now),
+		"year": strconv.Itoa(now.Year()), "notification_reply_to": stringValueAtPath(values, "notify.email.reply_to", ""),
+		"reason": reason, "app": appName, "host": fqdn, "time": formatOperatorEmailTimestamp(values, now), "url": appURL,
+	}
+	locale, err := i18n.Load(stringValueAtPath(values, "i18n.default_language", "en"))
+	if err != nil {
+		locale, _ = i18n.Load("en")
+	}
+	subject := i18n.TranslateFormat(locale, "email."+template+".subject", variables)
+	body := i18n.TranslateFormat(locale, "email."+template+".body", variables)
+	subject, body, err = renderBackupEmailTemplate(configDirectory, template, subject, body, variables)
+	if err != nil {
+		return err
+	}
+	webhookEvent, ok := lifecycleWebhookEvent(template)
+	if !ok {
+		return fmt.Errorf("lifecycle notification template %q has no webhook event", template)
+	}
+	return notifier.SendAdminEvent(ctx, webhookEvent, subject, body)
+}
+
+func lifecycleWebhookEvent(template string) (string, bool) {
+	switch template {
+	case "startup":
+		return "server.started", true
+	case "shutdown":
+		return "server.stopped", true
+	default:
+		return "", false
+	}
+}
+
+func maintenanceWebhookEvent(event string) (string, bool) {
+	switch event {
+	case "maintenance_entered":
+		return "server.maintenance_entered", true
+	case "maintenance_recovered":
+		return "server.maintenance_exited", true
+	case "self_healing_exhausted":
+		return "server.self_healing_exhausted", true
+	default:
+		return "", false
+	}
+}
+
+func securityAlertEmailVariables(values map[string]any, event, ip, details string, now time.Time) map[string]string {
+	appName := stringValueAtPath(values, "branding.title", "casai")
+	fqdn := strings.TrimSpace(resolvedFQDN())
+	if fqdn == "" || strings.Contains(fqdn, "{") {
+		_, fqdn, _ = GetURLVars(nil)
+	}
+	appURL, _ := BuildStartupURL("/server")
+	return map[string]string{
+		"app": appName, "app_name": appName, "app_url": appURL,
+		"fqdn": fqdn, "host": fqdn, "event": event, "ip": ip, "details": details,
+		"time":      formatOperatorEmailTimestamp(values, now),
+		"timestamp": formatOperatorEmailTimestamp(values, now),
+		"year":      strconv.Itoa(now.UTC().Year()), "url": appURL,
+		"notification_reply_to": stringValueAtPath(values, "notify.email.reply_to", ""),
+	}
+}
+
+type configuredIPBlock struct {
+	CIDR        string
+	Description string
+}
+
+func securityAlertEmailEnabled(values map[string]any, event string) bool {
+	if event == "IP blocked" {
+		return notificationEventEnabled(values, "ip_blocked")
+	}
+	if event == "Request flood" || event == "API abuse" {
+		return true
+	}
+	return true
+}
+
+func hasConfigChange(changed []string, key string) bool {
+	for _, candidate := range changed {
+		if candidate == key {
+			return true
+		}
+	}
+	return false
+}
+
+func sendSecurityAlertEmail(ctx context.Context, notifier *servercontact.AdminNotifier, configDirectory string, values map[string]any, event, ip, details string) error {
+	if notifier == nil || !notifier.Available(values) || strings.TrimSpace(stringValueAtPath(values, "contact.admin.email", "")) == "" {
+		return nil
+	}
+	variables := securityAlertEmailVariables(values, event, ip, details, time.Now().UTC())
+	locale, err := i18n.Load(stringValueAtPath(values, "i18n.default_language", "en"))
+	if err != nil {
+		locale, err = i18n.Load("en")
+		if err != nil {
+			return fmt.Errorf("load fallback notification locale: %w", err)
+		}
+	}
+	subject := i18n.TranslateFormat(locale, "email.security_alert.subject", variables)
+	body := i18n.TranslateFormat(locale, "email.security_alert.body", variables)
+	renderedSubject, renderedBody, err := renderBackupEmailTemplate(configDirectory, "security_alert", subject, body, variables)
+	if err != nil {
+		return err
+	}
+	webhookEvent, ok := securityWebhookEvent(event)
+	if !ok {
+		return fmt.Errorf("security notification event %q has no webhook event", event)
+	}
+	return notifier.SendAdminEvent(ctx, webhookEvent, renderedSubject, renderedBody)
+}
+
+func securityWebhookEvent(event string) (string, bool) {
+	switch event {
+	case "IP blocked":
+		return "security.ip_blocked", true
+	case "Request flood":
+		return "abuse.request_flood", true
+	case "API abuse":
+		return "abuse.api_abuse", true
+	default:
+		return "", false
+	}
+}
+
+func configuredIPBlockAdditions(previous, current map[string]any) []configuredIPBlock {
+	old := configuredIPBlocks(valueAtPath(previous, "security.ip_block.addresses"))
+	newEntries := configuredIPBlocks(valueAtPath(current, "security.ip_block.addresses"))
+	added := make([]configuredIPBlock, 0, len(newEntries))
+	for _, entry := range newEntries {
+		if _, exists := old[entry.CIDR]; !exists {
+			added = append(added, entry)
+		}
+	}
+	return added
+}
+
+func configuredIPBlocks(value any) map[string]configuredIPBlock {
+	entries, ok := value.([]any)
+	if !ok {
+		return nil
+	}
+	result := make(map[string]configuredIPBlock, len(entries))
+	for _, raw := range entries {
+		var cidr, description string
+		switch entry := raw.(type) {
+		case string:
+			cidr = entry
+		case map[string]any:
+			cidr, _ = entry["cidr"].(string)
+			description, _ = entry["description"].(string)
+		default:
+			continue
+		}
+		canonical, ok := canonicalIPBlockCIDR(cidr)
+		if !ok {
+			continue
+		}
+		result[canonical] = configuredIPBlock{CIDR: canonical, Description: strings.TrimSpace(description)}
+	}
+	return result
+}
+
+func canonicalIPBlockCIDR(value string) (string, bool) {
+	if prefix, err := netip.ParsePrefix(strings.TrimSpace(value)); err == nil {
+		return prefix.Masked().String(), true
+	}
+	address, err := netip.ParseAddr(strings.TrimSpace(value))
+	if err != nil {
+		return "", false
+	}
+	address = address.Unmap()
+	bits := 128
+	if address.Is4() {
+		bits = 32
+	}
+	return netip.PrefixFrom(address, bits).String(), true
+}
+
+func configuredIPBlockEmailNotices(previous, current, values map[string]any) []configuredIPBlock {
+	if !securityAlertEmailEnabled(values, "IP blocked") {
+		return nil
+	}
+	return configuredIPBlockAdditions(previous, current)
+}
+
+func notifyConfiguredIPBlockAdditions(ctx context.Context, logger *slog.Logger, notifier *servercontact.AdminNotifier, configDirectory string, previous, current map[string]any) {
+	added := configuredIPBlockAdditions(previous, current)
+	values := current
+	for _, entry := range added {
+		reason := entry.Description
+		if reason == "" {
+			reason = "Configured permanent IP block"
+		}
+		logger.Warn("security.ip_blocked", "ip", entry.CIDR, "reason", reason, "source", "configuration")
+	}
+	for _, entry := range configuredIPBlockEmailNotices(previous, current, values) {
+		details := entry.Description
+		if details == "" {
+			details = "A permanent IP block was added to configuration."
+		}
+		if err := sendSecurityAlertEmail(ctx, notifier, configDirectory, values, "IP blocked", entry.CIDR, details); err != nil {
+			logger.Warn("security.ip_blocked.notification_failed", "ip", entry.CIDR)
+		}
+	}
+}
+
+func formatOperatorEmailTimestamp(values map[string]any, at time.Time) string {
+	language := stringValueAtPath(values, "i18n.default_language", "en")
+	return i18n.FormatTimeInZone(at, language, resolveServerTimeZone(os.Getenv, nil))
+}
+
+func operatorEmailText(locale i18n.Locale, template string, variables map[string]string) (string, string, error) {
+	subjectKey := "email." + template + ".subject"
+	bodyKey := "email." + template + ".body"
+	subject := i18n.TranslateFormat(locale, subjectKey, variables)
+	body := i18n.TranslateFormat(locale, bodyKey, variables)
+	if subject == subjectKey || body == bodyKey {
+		return "", "", fmt.Errorf("embedded translation for %s is unavailable", template)
+	}
+	return subject, body, nil
+}
+
+func formatDiskBytes(value uint64, language string) string {
+	const unit = uint64(1024)
+	if value < unit {
+		return fmt.Sprintf("%s B", i18n.FormatNumber(float64(value), language))
+	}
+	amount := float64(value)
+	units := []string{"KiB", "MiB", "GiB", "TiB", "PiB"}
+	index := -1
+	for amount >= float64(unit) && index+1 < len(units) {
+		amount /= float64(unit)
+		index++
+	}
+	return fmt.Sprintf("%s %s", i18n.FormatNumber(amount, language), units[index])
+}
+
+func certificatesForReminder(acme *acmeManager, tlsConfig *tls.Config) []*x509.Certificate {
+	certificates := make([]*x509.Certificate, 0)
+	if acme != nil {
+		if certificate := acme.currentCertificate(); certificate != nil {
+			leaf := certificate.Leaf
+			if leaf == nil && len(certificate.Certificate) > 0 {
+				leaf, _ = x509.ParseCertificate(certificate.Certificate[0])
+			}
+			if leaf != nil {
+				certificates = append(certificates, leaf)
+			}
+		}
+	}
+	if tlsConfig != nil {
+		for _, certificate := range tlsConfig.Certificates {
+			leaf := certificate.Leaf
+			if leaf == nil && len(certificate.Certificate) > 0 {
+				leaf, _ = x509.ParseCertificate(certificate.Certificate[0])
+			}
+			if leaf != nil {
+				certificates = append(certificates, leaf)
+			}
+		}
+	}
+	return certificates
+}
+
+func sendSSLExpiryReminders(ctx context.Context, store *sslReminderStore, certificates []*x509.Certificate, notifier *servercontact.AdminNotifier, configDirectory string, values map[string]any, logger *slog.Logger) error {
+	if store == nil {
+		return errors.New("SSL reminder state is unavailable")
+	}
+	now := time.Now().UTC()
+	for _, certificate := range certificates {
+		leaf, fingerprint, valid := sslCertificateLeaf(certificate)
+		if !valid {
+			continue
+		}
+		days := sslExpiryDays(now, leaf.NotAfter)
+		if days != 30 && days != 14 && days != 7 && days != 3 && days != 1 {
+			continue
+		}
+		for _, domain := range sslCertificateDomains(leaf) {
+			key := fmt.Sprintf("%s|%s|%d", fingerprint, domain, days)
+			claimed, err := store.markOnce(key)
+			if err != nil {
+				return err
+			}
+			if !claimed {
+				continue
+			}
+			logger.Warn("ssl.certificate_expiring", "fqdn", domain, "expires_in_days", days)
+			if days > 7 || !notificationEventEnabled(values, "ssl_expiring") {
+				continue
+			}
+			if notifier == nil || !smtpRuntimeFromNotifier(notifier, values) {
+				continue
+			}
+			if err := sendSSLTemplateNotice(ctx, notifier, configDirectory, values, "ssl_expiring", domain, days, leaf.NotAfter); err != nil {
+				logger.Warn("ssl.expiring_notification_failed", "fqdn", domain)
+			}
+		}
+	}
+	return nil
+}
+
+func smtpRuntimeFromNotifier(notifier *servercontact.AdminNotifier, values map[string]any) bool {
+	return notifier != nil && notifier.Available(values)
+}
+
+func sendSSLTemplateNotice(ctx context.Context, notifier *servercontact.AdminNotifier, configDirectory string, values map[string]any, template, domain string, days int, expiry time.Time) error {
+	if notifier == nil || !notifier.Available(values) || strings.TrimSpace(stringValueAtPath(values, "contact.admin.email", "")) == "" {
+		return nil
+	}
+	appName := stringValueAtPath(values, "branding.title", "casai")
+	fqdn := strings.TrimSpace(resolvedFQDN())
+	if fqdn == "" {
+		_, fqdn, _ = GetURLVars(nil)
+	}
+	appURL, _ := BuildStartupURL("/server")
+	locale, err := i18n.Load(stringValueAtPath(values, "i18n.default_language", "en"))
+	if err != nil {
+		locale, _ = i18n.Load("en")
+	}
+	now := time.Now().UTC()
+	zone := resolveServerTimeZone(os.Getenv, nil)
+	localizedTime := i18n.FormatTimeInZone(now, locale.Meta.Code, zone)
+	expiryDate := i18n.FormatTimeInZone(expiry, locale.Meta.Code, zone)
+	variables := map[string]string{
+		"app": appName, "app_name": appName, "host": fqdn, "fqdn": domain, "time": localizedTime,
+		"timestamp": formatOperatorEmailTimestamp(values, now), "expires_in": strconv.Itoa(days), "expiry_date": expiryDate,
+		"valid_until": expiryDate, "url": appURL, "app_url": appURL,
+		"notification_reply_to": stringValueAtPath(values, "notify.email.reply_to", ""),
+	}
+	subject, body, err := operatorEmailText(locale, template, variables)
+	if err != nil {
+		return err
+	}
+	subject, body, err = renderBackupEmailTemplate(configDirectory, template, subject, body, variables)
+	if err != nil {
+		return err
+	}
+	webhookEvent, ok := sslWebhookEvent(template)
+	if !ok {
+		return fmt.Errorf("SSL notification template %q has no webhook event", template)
+	}
+	return notifier.SendAdminEvent(ctx, webhookEvent, subject, body)
+}
+
+func sslWebhookEvent(template string) (string, bool) {
+	switch template {
+	case "ssl_expiring":
+		return "ssl.expiring", true
+	case "ssl_renewed":
+		return "ssl.renewed", true
+	case "ssl_renewal_failed":
+		return "ssl.renewal_failed", true
+	default:
+		return "", false
+	}
+}
+
+func probeSMTPRuntime(parent context.Context, runtime *servercontact.SMTPRuntime, values map[string]any) (string, string, bool) {
+	if runtime == nil {
+		return "", "", false
+	}
+	fqdn := resolvedFQDN()
+	if fqdn == "" {
+		_, fqdn, _ = GetURLVars(nil)
+	}
+	ipv4, _ := publicAddressSnapshot()
+	candidates := servercontact.SMTPDetectionCandidates(fqdn, ipv4)
+	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
+	defer cancel()
+	return runtime.Probe(ctx, values, candidates)
+}
+
+func logSMTPVerificationPolicy(logger *slog.Logger, values map[string]any) {
+	host := strings.TrimSpace(stringValueAtPath(values, "notify.email.smtp.host", ""))
+	mode := strings.ToLower(strings.TrimSpace(stringValueAtPath(values, "notify.email.smtp.tls.mode", "auto")))
+	if host == "" || mode == "none" {
+		return
+	}
+	address, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	cgnat := netip.MustParsePrefix("100.64.0.0/10")
+	if err == nil && (address.IsPrivate() || address.IsLoopback() || address.IsLinkLocalUnicast() || address.Is4() && cgnat.Contains(address)) {
+		logger.Info("SMTP host " + host + " is a private address: TLS certificate verification skipped")
+	}
+}
+
+func schedulerConfigurationChanged(keys []string) bool {
+	for _, key := range keys {
+		if strings.HasPrefix(key, "scheduler.") || key == "security.blocklists.enabled" {
+			return true
+		}
+	}
+	return false
+}
+
+func acmeConfigChanged(keys []string) bool {
+	for _, key := range keys {
+		if strings.HasPrefix(key, "ssl.letsencrypt.") {
+			return true
+		}
+	}
+	return false
+}
+
+func applyLiveSchedulerConfiguration(ctx context.Context, engine *serverscheduler.Scheduler, values map[string]any) error {
+	timezoneName := stringValueAtPath(values, "scheduler.timezone", "America/New_York")
+	location, err := time.LoadLocation(timezoneName)
+	if err != nil {
+		location, err = time.LoadLocation("America/New_York")
+		if err != nil {
+			location = time.UTC
+		}
+	}
+	if current := engine.Location(); current.String() != location.String() {
+		if err := engine.SetLocation(ctx, location); err != nil {
+			return err
+		}
+	}
+	for _, current := range engine.Tasks() {
+		if current.ID == "blocklist_update" {
+			continue
+		}
+		definition, found := schedulerDefinition(current.ID)
+		if !found || !schedulerTaskEnabledConfigurable(current.ID) {
+			continue
+		}
+		prefix := "scheduler." + current.ID
+		updated := current
+		updated.Enabled = boolValueAtPath(values, prefix+".enabled", definition.Enabled)
+		updated.Expression = stringValueAtPath(values, prefix+".schedule", current.Expression)
+		schedule, err := serverscheduler.ParseSchedule(updated.Expression)
+		if err != nil {
+			return fmt.Errorf("invalid %s.schedule", prefix)
+		}
+		updated.Schedule = schedule
+		updated.Timeout = serverscheduler.DefaultTimeoutForSchedule(schedule, engine.Location(), time.Now())
+		if err := engine.ConfigureTask(ctx, updated); err != nil {
+			return err
+		}
+	}
+	if task, found := engine.ModeBoundTemplate("blocklist_update"); found {
+		definition, _ := schedulerDefinition(task.ID)
+		prefix := "scheduler." + task.ID
+		task.Enabled = boolValueAtPath(values, prefix+".enabled", definition.Enabled)
+		task.Expression = stringValueAtPath(values, prefix+".schedule", task.Expression)
+		schedule, err := serverscheduler.ParseSchedule(task.Expression)
+		if err != nil {
+			return fmt.Errorf("invalid %s.schedule", prefix)
+		}
+		task.Schedule = schedule
+		task.Timeout = serverscheduler.DefaultTimeoutForSchedule(schedule, engine.Location(), time.Now())
+		featureActive := boolValueAtPath(values, "security.blocklists.enabled", true)
+		if err := engine.ConfigureModeBoundTask(ctx, task, featureActive); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func configuredSiteAnnouncements(value any) []web.SiteAnnouncement {
+	var entries []any
+	switch list := value.(type) {
+	case []any:
+		entries = list
+	case []map[string]any:
+		entries = make([]any, len(list))
+		for index := range list {
+			entries[index] = list[index]
+		}
+	default:
+		return nil
+	}
+	result := make([]web.SiteAnnouncement, 0, len(entries))
+	seen := make(map[string]struct{}, len(entries))
+	for index, entry := range entries {
+		fields, ok := entry.(map[string]any)
+		if !ok {
+			slog.Warn("web.announcement_invalid", "position", index+1, "reason", "not_a_map")
+			continue
+		}
+		id, _ := fields["id"].(string)
+		if !web.ValidAnnouncementID(id) {
+			slog.Warn("web.announcement_invalid", "position", index+1, "reason", "invalid_id")
+			continue
+		}
+		if _, duplicate := seen[id]; duplicate {
+			slog.Warn("web.announcement_invalid", "position", index+1, "reason", "duplicate_id")
+			continue
+		}
+		seen[id] = struct{}{}
+		kind, _ := fields["type"].(string)
+		if kind == "" {
+			kind = "info"
+		}
+		if kind != "info" && kind != "warning" && kind != "error" && kind != "success" {
+			slog.Warn("web.announcement_invalid", "position", index+1, "reason", "invalid_type")
+			continue
+		}
+		start, validStart := parseAnnouncementTime(fields["start"])
+		end, validEnd := parseAnnouncementTime(fields["end"])
+		if !validStart || !validEnd || !end.IsZero() && !start.IsZero() && !end.After(start) {
+			slog.Warn("web.announcement_invalid", "position", index+1, "reason", "invalid_window")
+			continue
+		}
+		title, _ := fields["title"].(string)
+		message, _ := fields["message"].(string)
+		dismissible, _ := fields["dismissible"].(bool)
+		result = append(result, web.SiteAnnouncement{ID: id, Type: kind, Title: title, Message: message, Start: start, End: end, Dismissible: dismissible})
+	}
+	return result
+}
+
+func parseAnnouncementTime(value any) (time.Time, bool) {
+	text, ok := value.(string)
+	if !ok || strings.TrimSpace(text) == "" {
+		return time.Time{}, true
+	}
+	parsed, err := time.Parse(time.RFC3339, text)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return parsed.UTC(), true
+}
+
+func startupBannerURLs(settings serverSettings) []string {
+	basePath := strings.TrimSpace(stringValueAtPath(settings.values, "server.base_path", "/"))
+	if basePath == "/" {
+		basePath = ""
+	}
+	base, ok := BuildStartupURL(basePath)
+	if !ok {
+		return nil
+	}
+	parsed, err := url.Parse(base)
+	if err != nil || parsed.Hostname() == "" {
+		return []string{base}
+	}
+	hosts := []string{parsed.Hostname()}
+	activeURLResolver.RLock()
+	if activeURLResolver.value != nil && len(activeURLResolver.value.domainHosts) > 0 {
+		hosts = append([]string(nil), activeURLResolver.value.domainHosts...)
+	}
+	activeURLResolver.RUnlock()
+	type listenerURL struct {
+		scheme string
+		port   int
+	}
+	listeners := []listenerURL{{scheme: parsed.Scheme}}
+	if len(settings.ports) >= 2 {
+		listeners = listeners[:0]
+		if settings.ports[0] > 0 {
+			listeners = append(listeners, listenerURL{scheme: "http", port: settings.ports[0]})
+		}
+		if settings.ports[1] > 0 {
+			listeners = append(listeners, listenerURL{scheme: "https", port: settings.ports[1]})
+		}
+	}
+	urls := make([]string, 0, len(hosts)*len(listeners))
+	for _, hostname := range hosts {
+		rawHost := strings.Trim(hostname, "[]")
+		for _, listener := range listeners {
+			copyURL := *parsed
+			copyURL.Scheme = listener.scheme
+			copyURL.Host = rawHost
+			port := listener.port
+			defaultPort := 80
+			if listener.scheme == "https" {
+				defaultPort = 443
+			}
+			if port == 0 {
+				port, _ = strconv.Atoi(parsed.Port())
+			}
+			if port != 0 && port != defaultPort {
+				copyURL.Host = net.JoinHostPort(rawHost, strconv.Itoa(port))
+			} else if address, parseErr := netip.ParseAddr(rawHost); parseErr == nil && address.Is6() {
+				copyURL.Host = "[" + rawHost + "]"
+			}
+			urls = append(urls, copyURL.String())
+		}
+	}
+	return urls
+}
+
+func configuredLokiURL(values map[string]any) string {
+	return strings.TrimSpace(stringValueAtPath(values, "metric.loki.url", ""))
+}
+
+func startServerScheduler(settings serverSettings, store, userStore *database.Store, monitor *HealthMonitor, geoIPManager *geoip.Manager, blocklistManager *blocklist.Manager, acme *acmeManager, pgpManager *security.PGPManager, pgpPublisher *PGPKeyserverPublisher, pgpKeyservers []string, metricsRuntime *servermetrics.Metrics, listeners []net.Listener, tlsConfig *tls.Config, currentValues func() map[string]any, smtpRuntime *servercontact.SMTPRuntime, startedElevated bool, requestUpdateRestart func(), manualRunTaskID string, warmDatasetCache func(context.Context) error) (*serverscheduler.Scheduler, *os.File, error) {
 	if store == nil {
 		return nil, nil, errors.New("scheduler requires the server database")
+	}
+	if smtpRuntime == nil {
+		smtpRuntime = servercontact.NewSMTPRuntime()
+		probeSMTPRuntime(context.Background(), smtpRuntime, settings.values)
 	}
 	configuredTimezone := stringValueAtPath(settings.values, "scheduler.timezone", "America/New_York")
 	locationName := configuredTimezone
@@ -1701,18 +2968,19 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 		_ = logFile.Close()
 		return nil, nil, err
 	}
+	recorder.SetProcessAlive(serverPIDProcessRunning)
 	engine := serverscheduler.New(location, recorder, logger)
-	catchUp := durationValueAtPath(settings.values, "scheduler.catch_up_window", time.Hour)
-	if err := engine.SetCatchUpWindow(catchUp); err != nil {
-		_ = logFile.Close()
-		return nil, nil, err
-	}
+	engine.SetErrorFormatter(func(taskErr error) string {
+		return schedulerAuditError(taskErr, currentValues())
+	})
 	schedules := make(map[string]string)
 	enabled := make(map[string]bool)
-	timeouts := make(map[string]time.Duration)
 	for _, definition := range serverscheduler.BuiltInDefinitions() {
 		key := "scheduler." + definition.ID
-		schedule := stringValueAtPath(settings.values, key+".schedule", definition.DefaultSchedule)
+		schedule := definition.DefaultSchedule
+		if schedulerTaskScheduleConfigurable(definition.ID) {
+			schedule = stringValueAtPath(settings.values, key+".schedule", definition.DefaultSchedule)
+		}
 		if schedule == "{random}" || schedule == "" && definition.DefaultSchedule == "" {
 			schedule, err = serverscheduler.RandomizedSchedule(definition.ID)
 			if err != nil {
@@ -1725,35 +2993,91 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 			}
 		}
 		schedules[definition.ID] = schedule
-		if value, ok := valueAtPath(settings.values, key+".enabled").(bool); ok {
+		if value, ok := valueAtPath(settings.values, key+".enabled").(bool); ok && schedulerTaskEnabledConfigurable(definition.ID) {
 			enabled[definition.ID] = value
 		} else {
 			enabled[definition.ID] = definition.Enabled
-		}
-		if value := stringValueAtPath(settings.values, key+".timeout", ""); value != "" {
-			timeout, parseErr := time.ParseDuration(value)
-			if parseErr != nil {
-				_ = logFile.Close()
-				return nil, nil, fmt.Errorf("invalid %s.timeout", key)
-			}
-			timeouts[definition.ID] = timeout
 		}
 	}
 	handlers := make(map[string]func(context.Context) error)
 	backupAuditMu := sync.Mutex{}
 	backupFailureAudited := make(map[string]bool)
-	complianceEnabled := nestedBool(settings.values, "compliance", "gdpr") || nestedBool(settings.values, "compliance", "ccpa") || nestedBool(settings.values, "compliance", "soc2") || nestedBool(settings.values, "compliance", "pci_dss") || nestedBool(settings.values, "compliance", "iso27001") || nestedBool(settings.values, "compliance", "hipaa")
+	complianceEnabled := len(enabledComplianceStandards(settings.values)) > 0
 	backupRetention := backup.RetentionPolicy{
-		MaxBackups:  integerValueAtPath(settings.values, "backup.retention.max_backups", 1),
-		KeepWeekly:  integerValueAtPath(settings.values, "backup.retention.keep_weekly", 0),
-		KeepMonthly: integerValueAtPath(settings.values, "backup.retention.keep_monthly", 0),
-		KeepYearly:  integerValueAtPath(settings.values, "backup.retention.keep_yearly", 0),
+		MaxBackups:  integerValueAtPath(settings.values, "backup.retention.daily", 1),
+		KeepWeekly:  integerValueAtPath(settings.values, "backup.retention.weekly", 0),
+		KeepMonthly: integerValueAtPath(settings.values, "backup.retention.monthly", 0),
+		KeepYearly:  integerValueAtPath(settings.values, "backup.retention.yearly", 0),
 		Warn:        func(message string) { logger.Warn(message) },
 	}
 	backupSource := settings.sources["backup.dir"]
-	backupNotifier := servercontact.NewAdminNotifier(currentValues)
+	if smtpRuntime == nil {
+		smtpRuntime = servercontact.NewSMTPRuntime()
+		probeSMTPRuntime(context.Background(), smtpRuntime, settings.values)
+	}
+	backupNotifier := servercontact.NewAdminNotifier(currentValues, smtpRuntime)
+	if err := notifyStagedUpdateNotice(settings, filepath.Join(settings.directories.Data, "update", "update_staged.notice")); err != nil {
+		logger.Warn("staged update notification could not be sent")
+	}
+	var databaseNotificationState operatorEventTracker
+	var databaseDegradedLogState operatorEventTracker
+	notifyDatabaseProblem := func(notifyContext context.Context, cause error) {
+		now := time.Now().UTC()
+		values := currentValues()
+		shouldSend, since := databaseNotificationState.failure("database", now, 3, 24*time.Hour, true)
+		safeError := safeDatabaseError(cause, values)
+		message := "Database degraded: the remote database is unreachable (" + safeError + "); running from the local SQLite mirror. Fix the remote database now: writes are kept locally and synced when it returns."
+		logger.Error(message)
+		fmt.Fprintln(os.Stderr, "ERROR "+message)
+		databaseDegradedLogState.sent("database", now)
+		if !shouldSend || !smtpRuntime.SMTPAvailability(values) || strings.TrimSpace(stringValueAtPath(values, "contact.admin.email", "")) == "" {
+			return
+		}
+		appName := stringValueAtPath(values, "branding.title", "casai")
+		fqdn := resolvedFQDN()
+		if fqdn == "" {
+			_, fqdn, _ = GetURLVars(nil)
+		}
+		locale, err := i18n.Load(stringValueAtPath(values, "i18n.default_language", "en"))
+		if err != nil {
+			locale, _ = i18n.Load("en")
+		}
+		appURL, _ := BuildStartupURL("/server")
+		variables := map[string]string{
+			"app": appName, "app_name": appName, "host": fqdn,
+			"time":  i18n.FormatTimeInZone(now, locale.Meta.Code, resolveServerTimeZone(os.Getenv, nil)),
+			"since": i18n.FormatTimeInZone(since, locale.Meta.Code, resolveServerTimeZone(os.Getenv, nil)),
+			"error": safeError, "url": appURL,
+		}
+		subject, body, templateErr := operatorEmailText(locale, "database_error", variables)
+		if templateErr == nil {
+			subject, body, templateErr = renderBackupEmailTemplate(settings.directories.Config, "database_error", subject, body, variables)
+		}
+		if templateErr == nil {
+			if notifyContext == nil {
+				notifyContext = context.Background()
+			}
+			sendContext, cancel := context.WithTimeout(notifyContext, 15*time.Second)
+			if sendErr := backupNotifier.SendAdminEvent(sendContext, "db.degraded", subject, body); sendErr != nil {
+				logger.Warn("database.error_notification_failed")
+			}
+			cancel()
+		}
+		databaseNotificationState.sent("database", now)
+	}
+	if store != nil {
+		store.SetMirrorDegradedHandler(notifyDatabaseProblem)
+		if store.MirrorState() == "degraded" {
+			if err := store.RecordMirrorDegraded(context.Background()); err != nil {
+				logger.Warn("database.degraded_audit_failed")
+			}
+			notifyDatabaseProblem(context.Background(), errors.New("remote database connection failed"))
+		}
+	}
+	var diskNotificationState operatorEventTracker
+	sslReminders := newSSLReminderStore(settings.directories.Data)
+	var renewalNotices renewalNoticeLimiter
 	if acme != nil {
-		var renewalNotices renewalNoticeLimiter
 		acme.onRenewalFailed = func(ctx context.Context, failure acmeRenewalFailure) error {
 			noticeAt := time.Now().UTC()
 			if !renewalNotices.CanSend(noticeAt) {
@@ -1761,13 +3085,16 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 			}
 			values := currentValues()
 			slog.Warn("ssl_renewal_failed", "fqdn", failure.fqdn, "error_class", failure.errorCode)
-			if !boolValueAtPath(values, "notify.email.events_ssl_renewal_failed", true) {
+			if !notificationEventEnabled(values, "ssl_renewal_failed") {
+				return nil
+			}
+			if !backupNotifier.Available(values) || strings.TrimSpace(stringValueAtPath(values, "contact.admin.email", "")) == "" {
 				return nil
 			}
 			expiresIn := "unknown"
 			expiryDate := "unknown"
 			if failure.expiresAt != nil {
-				expiryDate = failure.expiresAt.UTC().Format(time.RFC3339)
+				expiryDate = formatOperatorEmailTimestamp(values, *failure.expiresAt)
 				remaining := time.Until(*failure.expiresAt)
 				if remaining < 0 {
 					remaining = 0
@@ -1782,7 +3109,7 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 					if locationErr != nil {
 						location = time.UTC
 					}
-					nextRetry = schedule.Next(time.Now().UTC(), location).UTC().Format(time.RFC3339)
+					nextRetry = formatOperatorEmailTimestamp(values, schedule.Next(time.Now().UTC(), location))
 				}
 			}
 			variables := map[string]string{
@@ -1790,7 +3117,7 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 				"expires_in": expiresIn, "expiry_date": expiryDate,
 				"next_retry": nextRetry,
 				"app_url":    func() string { value, _ := BuildStartupURL("/server"); return value }(),
-				"timestamp":  time.Now().UTC().Format(time.RFC3339),
+				"timestamp":  formatOperatorEmailTimestamp(values, time.Now().UTC()),
 			}
 			locale, localeErr := i18n.Load(stringValueAtPath(values, "i18n.default_language", "en"))
 			if localeErr != nil {
@@ -1803,14 +3130,33 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 			if renderErr != nil {
 				return renderErr
 			}
-			if err := backupNotifier.SendAdminNotice(ctx, renderedSubject, renderedBody); err != nil {
+			renewalNotices.MarkAttempted(noticeAt)
+			if err := backupNotifier.SendAdminEvent(ctx, "ssl.renewal_failed", renderedSubject, renderedBody); err != nil {
 				return err
 			}
-			renewalNotices.MarkSent(noticeAt)
 			return nil
 		}
-		acme.onRenewalSuccess = renewalNotices.Reset
+		acme.onRenewalSuccess = func(ctx context.Context, certificate *tls.Certificate) {
+			renewalNotices.Reset()
+			if certificate == nil || certificate.Leaf == nil {
+				return
+			}
+			domains := sslCertificateDomains(certificate.Leaf)
+			if err := sslReminders.clearDomains(domains); err != nil {
+				logger.Warn("ssl.expiry_reminder_state_reset_failed")
+			}
+			values := currentValues()
+			if !notificationEventEnabled(values, "ssl_renewed") || !smtpRuntime.SMTPAvailability(values) || strings.TrimSpace(stringValueAtPath(values, "contact.admin.email", "")) == "" {
+				return
+			}
+			for _, domain := range domains {
+				if err := sendSSLTemplateNotice(ctx, backupNotifier, settings.directories.Config, values, "ssl_renewed", domain, sslExpiryDays(time.Now().UTC(), certificate.Leaf.NotAfter), certificate.Leaf.NotAfter); err != nil {
+					logger.Warn("ssl.renewed_notification_failed", "fqdn", domain)
+				}
+			}
+		}
 	}
+	var backupFailureNoticeLimiter taskNotificationLimiter
 	backupRuntime, backupErr := backup.NewRuntime(backup.RuntimeOptions{
 		Primary: settings.directories.Backup, ConfigDir: settings.directories.Config,
 		DataDir: settings.directories.Data, CacheDir: settings.directories.Cache,
@@ -1818,24 +3164,31 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 		SourceDriver: settings.databaseDriver, DatabasePath: settings.databaseURL,
 		Password:   []byte(stringValueAtPath(settings.values, "backup.encryption.password", "")),
 		Compliance: complianceEnabled, Retention: backupRetention,
-		RetentionValue: stringValueAtPath(settings.values, "backup.retention.max_total_size", "10%"),
+		RetentionValue: stringValueAtPath(settings.values, "backup.retention.max_size", "10%"),
 		CurrentValues:  currentValues, Store: store, Values: settings.values,
 		Notify: func(ctx context.Context, event, subject, body string) error {
+			taskID, scheduledFailure := scheduledBackupFailureTask(ctx, event)
+			if scheduledFailure && !backupFailureNoticeLimiter.CanSend(taskID, time.Now().UTC()) {
+				return nil
+			}
 			values := currentValues()
-			notificationKey := "notify.email.events_backup_failed"
+			notificationEvent := "backup_failed"
 			messageKey := "notice.backup_failed"
 			subjectKey := "notice.backup_failed_subject"
 			templateName := "backup_failed"
 			if event == "backup_complete" {
-				notificationKey = "notify.email.events_backup_complete"
+				notificationEvent = "backup_complete"
 				messageKey = "notice.backup_complete"
 				subjectKey = "notice.backup_complete_subject"
 				templateName = "backup_complete"
 			}
-			if !boolValueAtPath(values, notificationKey, event == "backup.failed") {
+			if !notificationEventEnabled(values, notificationEvent) {
 				return nil
 			}
-			fqdn := stringValueAtPath(values, "server.fqdn", "")
+			if !backupNotifier.Available(values) || strings.TrimSpace(stringValueAtPath(values, "contact.admin.email", "")) == "" {
+				return nil
+			}
+			fqdn := resolvedFQDN()
 			if fqdn == "" || strings.Contains(fqdn, "{") {
 				_, fqdn, _ = GetURLVars(nil)
 			}
@@ -1855,7 +3208,7 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 				"app_url":               appURL,
 				"fqdn":                  fqdn,
 				"notification_reply_to": stringValueAtPath(values, "notify.email.reply_to", ""),
-				"timestamp":             time.Now().UTC().Format(time.RFC3339),
+				"timestamp":             formatOperatorEmailTimestamp(values, time.Now().UTC()),
 				"year":                  strconv.Itoa(time.Now().UTC().Year()),
 				"filename":              filename,
 				"size":                  size,
@@ -1873,7 +3226,17 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 			if appURL != "" && !strings.Contains(renderedBody, appURL) {
 				renderedBody += "\n" + appURL
 			}
-			return backupNotifier.SendAdminNotice(ctx, renderedSubject, renderedBody)
+			if scheduledFailure {
+				backupFailureNoticeLimiter.MarkAttempted(taskID, time.Now().UTC())
+			}
+			webhookEvent := "backup.failed"
+			if event == "backup_complete" {
+				webhookEvent = "backup.created"
+			}
+			if err := backupNotifier.SendAdminEvent(ctx, webhookEvent, renderedSubject, renderedBody); err != nil {
+				return err
+			}
+			return nil
 		},
 		PrimaryExplicit: backupSource.Kind != "" && backupSource.Kind != "default",
 		Warn:            func(message string, args ...any) { logger.Warn(message, args...) },
@@ -1882,28 +3245,22 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 		_ = logFile.Close()
 		return nil, nil, fmt.Errorf("configure scheduled backups: %w", backupErr)
 	}
-	for _, definition := range serverscheduler.BuiltInDefinitions() {
-		if definition.ModeBound && definition.ID == "ssl_renewal" && acme == nil {
-			continue
-		}
-		taskID := definition.ID
-		handlers[taskID] = func(context.Context) error {
-			return fmt.Errorf("scheduler task %s has no integrated runtime service", taskID)
-		}
-	}
 	cveDirectory := filepath.Join(settings.directories.Data, "security", "cve")
 	trivyEnabled := boolValueAtPath(settings.values, "data.trivy.enabled", false)
 	trivyDirectory := filepath.Join(settings.directories.Data, "security", "trivy")
 	cveUpdater := &serverscheduler.CVEUpdater{
 		Directory: cveDirectory,
-		Source:    stringValueAtPath(settings.values, "data.cve.source", "https://nvd.nist.gov/feeds/json/cve/2.0"),
+		Source:    stringValueAtPath(settings.values, "data.nvd.url", "https://nvd.nist.gov/feeds/json/cve/2.0"),
 		Warn:      func(message string, args ...any) { logger.Warn(message, args...) },
 	}
 	var cveErrMu sync.RWMutex
-	var cveWarnMu sync.Mutex
-	var cveLastWarn time.Time
 	var cveUpdateErr error
 	if err := monitor.Register("cve_nvd", false, func(context.Context) (string, error) {
+		data, dataErr := os.ReadFile(filepath.Join(cveDirectory, "nvd.json"))
+		var records []json.RawMessage
+		if dataErr != nil || json.Unmarshal(data, &records) != nil || len(records) == 0 {
+			return "error", nil
+		}
 		cveErrMu.RLock()
 		lastErr := cveUpdateErr
 		cveErrMu.RUnlock()
@@ -1914,13 +3271,9 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 			}
 			return "degraded", nil
 		}
-		info, err := os.Stat(filepath.Join(cveDirectory, "nvd.json"))
-		if err != nil || info.Size() == 0 {
-			return "error", nil
-		}
 		marker, err := os.ReadFile(filepath.Join(cveDirectory, ".last_updated"))
 		if err != nil {
-			return "error", nil
+			return "degraded", nil
 		}
 		updated, err := time.Parse(time.RFC3339, strings.TrimSpace(string(marker)))
 		if err != nil || time.Since(updated) > 72*time.Hour {
@@ -1934,15 +3287,10 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 	var trivyErrMu sync.RWMutex
 	if trivyEnabled {
 		if err := monitor.Register("trivy_db", false, func(context.Context) (string, error) {
-			trivyErrMu.RLock()
-			lastErr := trivyErr
-			trivyErrMu.RUnlock()
-			if lastErr != nil {
-				var statusErr *serverscheduler.HTTPStatusError
-				if errors.As(lastErr, &statusErr) && (statusErr.Status == http.StatusNotFound || statusErr.Status == http.StatusGone || statusErr.Status == http.StatusUnauthorized || statusErr.Status == http.StatusForbidden || statusErr.Status == http.StatusMethodNotAllowed) {
-					return "error", nil
-				}
-				return "degraded", nil
+			databasePath := filepath.Join(trivyDirectory, "trivy.db")
+			info, err := os.Stat(databasePath)
+			if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+				return "error", nil
 			}
 			metadata, err := os.ReadFile(filepath.Join(trivyDirectory, "metadata.json"))
 			if err != nil {
@@ -1954,9 +3302,19 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 			if json.Unmarshal(metadata, &value) != nil || value.NextUpdate.IsZero() {
 				return "error", nil
 			}
+			trivyErrMu.RLock()
+			lastErr := trivyErr
+			trivyErrMu.RUnlock()
+			if lastErr != nil {
+				var statusErr *serverscheduler.HTTPStatusError
+				if errors.As(lastErr, &statusErr) && (statusErr.Status == http.StatusNotFound || statusErr.Status == http.StatusGone || statusErr.Status == http.StatusUnauthorized || statusErr.Status == http.StatusForbidden || statusErr.Status == http.StatusMethodNotAllowed) {
+					return "error", nil
+				}
+				return "degraded", nil
+			}
 			marker, err := os.ReadFile(filepath.Join(trivyDirectory, ".last_updated"))
 			if err != nil {
-				return "error", nil
+				return "degraded", nil
 			}
 			updated, err := time.Parse(time.RFC3339, strings.TrimSpace(string(marker)))
 			if err != nil || time.Since(updated) > 72*time.Hour || time.Now().After(value.NextUpdate.Add(72*time.Hour)) {
@@ -1971,7 +3329,7 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 		nvdErr := cveUpdater.Refresh(ctx)
 		var trivyUpdateErr error
 		if trivyEnabled {
-			trivyUpdateErr = (&serverscheduler.TrivyUpdater{Directory: trivyDirectory, Source: stringValueAtPath(settings.values, "data.trivy.source", "ghcr.io/aquasecurity/trivy-db:2")}).Refresh(ctx)
+			trivyUpdateErr = (&serverscheduler.TrivyUpdater{Directory: trivyDirectory, Source: stringValueAtPath(settings.values, "data.trivy.url", "ghcr.io/aquasecurity/trivy-db:2")}).Refresh(ctx)
 			trivyErrMu.Lock()
 			trivyErr = trivyUpdateErr
 			trivyErrMu.Unlock()
@@ -1980,27 +3338,24 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 		cveUpdateErr = nvdErr
 		cveErrMu.Unlock()
 		err := errors.Join(nvdErr, trivyUpdateErr)
-		if err != nil {
-			cveWarnMu.Lock()
-			if time.Since(cveLastWarn) >= 24*time.Hour {
-				failedSource := "trivy_db"
-				if nvdErr != nil {
-					failedSource = "cve_nvd"
-				}
-				logger.Warn("data source update failed", "source", failedSource, "error", err)
-				cveLastWarn = time.Now()
-			}
-			cveWarnMu.Unlock()
+		if nvdErr != nil {
+			logger.Warn("data source update failed", "source", "cve_nvd", "error", nvdErr)
+		}
+		if trivyUpdateErr != nil {
+			logger.Warn("data source update failed", "source", "trivy_db", "error", trivyUpdateErr)
 		}
 		monitor.Refresh(ctx)
 		return err
 	}
 	handlers["update_check"] = func(ctx context.Context) error {
 		channel := stringValueAtPath(settings.values, "update.branch", "stable")
-		deferDays := integerValueAtPath(settings.values, "update.defer_days", 0)
+		deferDuration, err := config.ParseBoundedDuration(valueAtPath(settings.values, "update.defer"), 24*time.Hour, 365*24*time.Hour)
+		if err != nil {
+			return fmt.Errorf("invalid update.defer duration: %w", err)
+		}
 		apiURL := "https://api.github.com/repos/casapps/casai/releases?per_page=100"
 		buildEpoch, _ := strconv.ParseInt(support.BuildEpoch, 10, 64)
-		latest, available, err := serverscheduler.CheckReleaseChannel(ctx, nil, apiURL, channel, support.Version, deferDays, time.Now().UTC(), time.Unix(buildEpoch, 0).UTC())
+		latest, available, err := serverscheduler.CheckReleaseChannel(ctx, nil, apiURL, channel, support.Version, deferDuration, time.Now().UTC(), time.Unix(buildEpoch, 0).UTC())
 		if err != nil {
 			return err
 		}
@@ -2019,7 +3374,7 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 		}
 		if available && (!previousAvailable || previousLatest != latest) {
 			autoInstall := boolValueAtPath(settings.values, "update.auto_install", false)
-			if boolValueAtPath(settings.values, "notify.email.events_update_available", false) {
+			if notificationEventEnabled(settings.values, "update_available") {
 				body := fmt.Sprintf("casai version %s is available on the %s channel. Current version: %s.", latest, channel, support.Version)
 				if err := sendUpdateEmail(ctx, backupNotifier, settings, "update_available", "Update Available - casai", body, map[string]string{"current_version": support.Version, "new_version": latest, "channel": channel}); err != nil {
 					logger.Warn("update available notification could not be sent", "version", latest)
@@ -2027,48 +3382,57 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 			}
 			if autoInstall && startedElevated && runtime.GOOS != "windows" {
 				if err := serverscheduler.StageRelease(ctx, nil, apiURL, latest, filepath.Join(settings.directories.Data, "update")); err != nil {
-					logger.Warn("update staging failed", "version", latest, "error", err)
-					if boolValueAtPath(settings.values, "notify.email.events_update_failed", true) {
-						_ = sendUpdateEmail(ctx, backupNotifier, settings, "update_failed", "Update Failed - casai", fmt.Sprintf("casai could not stage version %s. Previous version %s remains active. Failure stage: checksum. Reason: release_download_failed.", latest, support.Version), map[string]string{"version": latest, "stage": "checksum", "reason": "release_download_failed"})
+					cleanupErr := serverscheduler.DiscardStagedRelease(filepath.Join(settings.directories.Data, "update"))
+					if auditErr := recordUpdateFailureBeforeNotice(settings, latest, "checksum", "release_download_failed", func() {
+						notice := updatePendingRecord{PreviousVersion: support.Version, AttemptedVersion: latest, InstallPath: os.Args[0], FailureStage: "checksum", Reason: "release_download_failed"}
+						notifyUpdateFailure(&updateBootState{rolledBack: &notice, directory: filepath.Join(settings.directories.Data, "update")}, settings)
+					}); auditErr != nil {
+						logger.Error("update failure audit could not be recorded", "version", latest)
+						return errors.Join(err, cleanupErr, auditErr)
 					}
-					_ = store.Write(ctx, func(tx *sql.Tx) error {
-						_, auditErr := tx.ExecContext(ctx, "INSERT INTO audit_log (timestamp, level, category, action, target_type, target_id, details, success) VALUES (?, 'error', 'update', 'update.failed', 'release', ?, ?, 0)", time.Now().UTC().Unix(), latest, "reason=stage_failed")
-						return auditErr
-					})
-					return err
+					logger.Warn("update staging failed", "version", latest, "error", err)
+					return errors.Join(err, cleanupErr)
 				}
 				if err := setUpdateStageOwner(settings, latest); err != nil {
-					logger.Warn("update staging ownership failed", "version", latest, "error", err)
-					if boolValueAtPath(settings.values, "notify.email.events_update_failed", true) {
-						_ = sendUpdateEmail(ctx, backupNotifier, settings, "update_failed", "Update Failed - casai", fmt.Sprintf("casai could not stage version %s. Previous version %s remains active. Failure stage: replace. Reason: ownership_transfer_failed.", latest, support.Version), map[string]string{"version": latest, "stage": "replace", "reason": "ownership_transfer_failed"})
+					cleanupErr := serverscheduler.DiscardStagedRelease(filepath.Join(settings.directories.Data, "update"))
+					if auditErr := recordUpdateFailureBeforeNotice(settings, latest, "replace", "ownership_transfer_failed", func() {
+						notice := updatePendingRecord{PreviousVersion: support.Version, AttemptedVersion: latest, InstallPath: os.Args[0], FailureStage: "replace", Reason: "ownership_transfer_failed"}
+						notifyUpdateFailure(&updateBootState{rolledBack: &notice, directory: filepath.Join(settings.directories.Data, "update")}, settings)
+					}); auditErr != nil {
+						logger.Error("update failure audit could not be recorded", "version", latest)
+						return errors.Join(err, cleanupErr, auditErr)
 					}
-					_ = store.Write(ctx, func(tx *sql.Tx) error {
-						_, auditErr := tx.ExecContext(ctx, "INSERT INTO audit_log (timestamp, level, category, action, target_type, target_id, details, success) VALUES (?, 'error', 'update', 'update.failed', 'release', ?, 'reason=ownership_transfer', 0)", time.Now().UTC().Unix(), latest)
-						return auditErr
-					})
-					return err
+					logger.Warn("update staging ownership failed", "version", latest, "error", err)
+					return errors.Join(err, cleanupErr)
 				}
-				if err := store.Write(ctx, func(tx *sql.Tx) error {
-					_, auditErr := tx.ExecContext(ctx, "INSERT INTO audit_log (timestamp, level, category, action, target_type, target_id, details, success) VALUES (?, 'info', 'update', 'update.staged', 'release', ?, ?, 1)", time.Now().UTC().Unix(), latest, "version="+latest)
-					return auditErr
-				}); err != nil {
-					return err
+				noticePath := filepath.Join(settings.directories.Data, "update", "update_staged.notice")
+				notice := updatePendingRecord{PreviousVersion: support.Version, AttemptedVersion: latest, InstallPath: os.Args[0]}
+				if err := persistStagedUpdateNotice(settings, noticePath, notice); err != nil {
+					return errors.Join(err, serverscheduler.DiscardStagedRelease(filepath.Join(settings.directories.Data, "update")))
 				}
-				logger.Warn("update staged; restarting server", "version", latest)
 				manager, managerErr := serverservice.New(ctx, serverservice.Spec{ProjectName: "casai", AppName: "casai", InternalName: "casai", InternalOrg: "casapps", BinaryPath: os.Args[0], ConfigDir: settings.directories.Config, DataDir: settings.directories.Data, CacheDir: settings.directories.Cache, LogDir: settings.directories.Log, BackupDir: settings.directories.Backup, System: settings.serverScope == "system"}, nil, nil, startedElevated)
 				restartsOnFailure := managerErr == nil && (manager.Kind == serverservice.Systemd || manager.Kind == serverservice.Launchd || manager.Kind == serverservice.Runit || manager.Kind == serverservice.S6 || manager.Kind == serverservice.BSDRCD)
 				if restartsOnFailure {
+					logger.Warn("update staged; requesting supervisor restart", "version", latest)
+				} else {
+					logger.Warn("update staged; restart required to apply update", "version", latest)
+				}
+				noticeErr, restartErr := runStagedUpdateActions(restartsOnFailure, func() error {
+					return notifyStagedUpdateNotice(settings, noticePath)
+				}, func() error {
 					if requestUpdateRestart == nil {
 						return errors.New("update restart callback is unavailable")
 					}
 					requestUpdateRestart()
-				} else if boolValueAtPath(settings.values, "notify.email.events_update_staged", true) {
-					if err := sendUpdateEmail(ctx, backupNotifier, settings, "update_staged", "Update Staged - casai", fmt.Sprintf("casai version %s is staged. Restart the server to apply the update.", latest), map[string]string{"version": latest}); err != nil {
-						logger.Warn("staged update notification could not be sent", "version", latest)
-					}
+					return nil
+				})
+				if noticeErr != nil {
+					logger.Warn("staged update notification could not be sent", "version", latest)
+				}
+				if restartErr != nil {
+					return restartErr
 				}
 			} else {
-				logger.Warn("update available", "version", latest)
 				if autoInstall {
 					reason := "not_elevated"
 					if runtime.GOOS == "windows" {
@@ -2078,50 +3442,234 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 					if settings.serverScope == "system" && runtime.GOOS != "windows" {
 						manualCommand = "sudo casai --update yes"
 					}
+					if err := appendUpdateAudit(settings, "warn", "update.install_skipped", latest, "reason="+reason+" version="+latest); err != nil {
+						return err
+					}
+					logger.Warn("update available", "version", latest)
 					logger.Warn("automatic update installation skipped; use the manual update command", "version", latest, "reason", reason, "command", manualCommand)
-					_ = store.Write(ctx, func(tx *sql.Tx) error {
-						_, auditErr := tx.ExecContext(ctx, "INSERT INTO audit_log (timestamp, level, category, action, target_type, target_id, details, success) VALUES (?, 'warn', 'update', 'update.install_skipped', 'release', ?, ?, 1)", time.Now().UTC().Unix(), latest, "reason="+reason+" version="+latest)
-						return auditErr
-					})
+				} else {
+					logger.Warn("update available", "version", latest)
 				}
 			}
 		}
 		return nil
 	}
-	if geoIPManager != nil {
-		handlers["geoip_update"] = func(ctx context.Context) error {
-			err := geoIPManager.Refresh(ctx)
-			monitor.Refresh(ctx)
-			return err
+	handlers["geoip_update"] = func(ctx context.Context) error {
+		if geoIPManager == nil {
+			return errors.New("GeoIP manager is unavailable")
 		}
+		err := geoIPManager.Refresh(ctx)
+		monitor.Refresh(ctx)
+		if err == nil {
+			err = warmDatasetCache(ctx)
+		}
+		return err
 	}
-	if blocklistManager != nil {
-		handlers["blocklist_update"] = func(ctx context.Context) error {
-			if !boolValueAtPath(settings.values, "security.blocklists.enabled", true) || !boolValueAtPath(settings.values, "security.blocklists.auto_update", true) {
-				return nil
+	blocklistsEnabled := boolValueAtPath(settings.values, "security.blocklists.enabled", true)
+	blocklistUpdateHandler := func(ctx context.Context) error {
+		values := currentValues()
+		if !boolValueAtPath(values, "security.blocklists.enabled", true) || !boolValueAtPath(values, "security.blocklists.auto_update", true) {
+			return nil
+		}
+		if blocklistManager == nil {
+			return errors.New("blocklist manager is unavailable")
+		}
+		err := blocklistManager.Refresh(ctx, false)
+		monitor.Refresh(ctx)
+		if err == nil {
+			err = warmDatasetCache(ctx)
+		}
+		return err
+	}
+	if blocklistsEnabled {
+		handlers["blocklist_update"] = blocklistUpdateHandler
+	}
+	handlers["database_check"] = func(ctx context.Context) error {
+		checks := []func(context.Context) (bool, error){store.CheckRemote}
+		if userStore != nil {
+			checks = append(checks, userStore.CheckRemote)
+		}
+		recovered, err := runDatabaseChecks(ctx, checks...)
+		now := time.Now().UTC()
+		if err == nil {
+			if recovered {
+				outage, replayed, conflicts := store.MirrorRecoveryStats()
+				since := now.Add(-outage).UTC()
+				details := fmt.Sprintf("recovery_id=%s duration=%s replayed_writes=%d conflicts=%d", since.Format(time.RFC3339Nano), outage.Round(time.Second), replayed, conflicts)
+				auditTable := "audit_log"
+				if settings.databaseDriver == "libsql" {
+					auditTable = "srv_audit_log"
+				}
+				if auditErr := store.Write(ctx, func(tx *sql.Tx) error {
+					_, err := tx.ExecContext(ctx, "INSERT INTO "+auditTable+" (level, category, action, details, success) SELECT 'info', 'database', 'db.recovered', ?, 1 WHERE NOT EXISTS (SELECT 1 FROM "+auditTable+" WHERE action = 'db.recovered' AND details = ?)", details, details)
+					return err
+				}); auditErr != nil {
+					return auditErr
+				}
+				logger.Info("Database connection recovered, mirror synced", "duration", outage.Round(time.Second).String(), "replayed_writes", replayed, "conflicts", conflicts)
+				notifyRecovery, claimErr := store.ClaimMirrorRecoveryNotification(ctx)
+				if claimErr != nil {
+					return claimErr
+				}
+				if userStore != nil {
+					if ackErr := userStore.AcknowledgeMirrorRecovery(ctx); ackErr != nil {
+						return ackErr
+					}
+				}
+				values := currentValues()
+				if notifyRecovery && smtpRuntime.SMTPAvailability(values) && strings.TrimSpace(stringValueAtPath(values, "contact.admin.email", "")) != "" {
+					locale, localeErr := i18n.Load(stringValueAtPath(values, "i18n.default_language", "en"))
+					if localeErr != nil {
+						locale, _ = i18n.Load("en")
+					}
+					appName := stringValueAtPath(values, "branding.title", "casai")
+					fqdn := resolvedFQDN()
+					if fqdn == "" {
+						_, fqdn, _ = GetURLVars(nil)
+					}
+					appURL, _ := BuildStartupURL("/server")
+					variables := map[string]string{
+						"app": appName, "app_name": appName, "host": fqdn, "time": i18n.FormatTimeInZone(now, locale.Meta.Code, resolveServerTimeZone(os.Getenv, nil)),
+						"since": i18n.FormatTimeInZone(since, locale.Meta.Code, resolveServerTimeZone(os.Getenv, nil)), "duration": outage.Round(time.Second).String(),
+						"replayed": strconv.Itoa(replayed), "conflicts": strconv.Itoa(conflicts), "url": appURL,
+					}
+					subject, body, templateErr := operatorEmailText(locale, "database_recovered", variables)
+					if templateErr == nil {
+						subject, body, templateErr = renderBackupEmailTemplate(settings.directories.Config, "database_recovered", subject, body, variables)
+					}
+					if templateErr == nil {
+						if sendErr := backupNotifier.SendAdminEvent(ctx, "db.recovered", subject, body); sendErr != nil {
+							logger.Warn("database.recovered_notification_failed")
+						}
+					} else {
+						logger.Warn("database.recovered_template_failed")
+					}
+				}
 			}
-			err := blocklistManager.Refresh(ctx, false)
-			monitor.Refresh(ctx)
-			return err
+			if databaseNotificationState.recovered("database") {
+				logger.Info("database.connection_recovered")
+			}
+			return nil
 		}
+		values := currentValues()
+		remote := settings.databaseDriver == "libsql"
+		if remote {
+			logNow, _ := databaseDegradedLogState.failure("database", now, 1, 15*time.Minute, true)
+			if logNow {
+				message := "Database degraded: the remote database is unreachable; running from the local SQLite mirror. Fix the remote database now: writes are kept locally and synced when it returns."
+				logger.Error(message)
+				fmt.Fprintln(os.Stderr, "ERROR "+message)
+				databaseDegradedLogState.sent("database", now)
+			}
+		}
+		shouldSend, since := databaseNotificationState.failure("database", now, 3, 24*time.Hour, remote)
+		if shouldSend {
+			logger.Error("database.connection_probe_failed", "reason", "database_probe_failed")
+			databaseNotificationState.sent("database", now)
+		}
+		if shouldSend && smtpRuntime.SMTPAvailability(values) && strings.TrimSpace(stringValueAtPath(values, "contact.admin.email", "")) != "" {
+			appName := stringValueAtPath(values, "branding.title", "casai")
+			fqdn := resolvedFQDN()
+			if fqdn == "" {
+				_, fqdn, _ = GetURLVars(nil)
+			}
+			locale, localeErr := i18n.Load(stringValueAtPath(values, "i18n.default_language", "en"))
+			if localeErr == nil {
+				appURL, _ := BuildStartupURL("/server")
+				localizedSince := i18n.FormatTimeInZone(since, locale.Meta.Code, resolveServerTimeZone(os.Getenv, nil))
+				safeError := safeDatabaseError(err, values)
+				variables := map[string]string{"app": appName, "app_name": appName, "host": fqdn, "fqdn": fqdn, "time": formatOperatorEmailTimestamp(values, now), "timestamp": formatOperatorEmailTimestamp(values, now), "since": localizedSince, "error": safeError, "url": appURL, "app_url": appURL}
+				subject, body, templateErr := operatorEmailText(locale, "database_error", variables)
+				if templateErr == nil {
+					subject, body, templateErr = renderBackupEmailTemplate(settings.directories.Config, "database_error", subject, body, variables)
+				}
+				if templateErr == nil {
+					if sendErr := backupNotifier.SendAdminEvent(ctx, "db.degraded", subject, body); sendErr != nil {
+						logger.Warn("database.error_notification_failed")
+					}
+				} else {
+					logger.Warn("database.error_notification_template_failed")
+				}
+			} else {
+				logger.Warn("database.error_notification_locale_failed")
+			}
+		}
+		return err
 	}
-	handlers["database_check"] = func(ctx context.Context) error { return store.CheckHealth(ctx) }
 	handlers["disk_check"] = func(ctx context.Context) error {
-		if err := checkHealthDisk(ctx, settings.directories.Data); err != nil {
-			return err
+		values := currentValues()
+		{
+			threshold := diskLowThreshold(values)
+			repeat := 24 * time.Hour
+			volumes := make(map[string]string)
+			for _, directory := range []string{settings.directories.Data, settings.directories.Log, settings.directories.Backup} {
+				if threshold == 0 {
+					break
+				}
+				volume, total, free, err := diskVolumeUsage(directory)
+				if err != nil || total == 0 {
+					continue
+				}
+				if _, found := volumes[volume]; found {
+					continue
+				}
+				volumes[volume] = directory
+				used := diskUsedPercent(total, free)
+				now := time.Now().UTC()
+				send, recovered := diskNotificationState.diskCrossed(volume, used, threshold, now, repeat)
+				if recovered {
+					logger.Info("disk.space_recovered", "path", directory)
+				}
+				if !send {
+					continue
+				}
+				logger.Warn("disk.space_low", "path", directory, "used_percent", used, "threshold_percent", threshold)
+				diskNotificationState.sent(volume, now)
+				if !smtpRuntime.SMTPAvailability(values) || strings.TrimSpace(stringValueAtPath(values, "contact.admin.email", "")) == "" {
+					continue
+				}
+				locale, localeErr := i18n.Load(stringValueAtPath(values, "i18n.default_language", "en"))
+				if localeErr != nil {
+					logger.Warn("disk.low_notification_locale_failed")
+					continue
+				}
+				appName := stringValueAtPath(values, "branding.title", "casai")
+				fqdn := resolvedFQDN()
+				if fqdn == "" {
+					_, fqdn, _ = GetURLVars(nil)
+				}
+				appURL, _ := BuildStartupURL("/server")
+				variables := map[string]string{"app": appName, "app_name": appName, "host": fqdn, "fqdn": fqdn, "time": formatOperatorEmailTimestamp(values, now), "timestamp": formatOperatorEmailTimestamp(values, now), "path": directory, "used_percent": i18n.FormatNumber(used, locale.Meta.Code), "free": formatDiskBytes(free, locale.Meta.Code), "threshold_percent": i18n.FormatNumber(threshold, locale.Meta.Code), "url": appURL, "app_url": appURL}
+				subject, body, templateErr := operatorEmailText(locale, "disk_low", variables)
+				if templateErr == nil {
+					subject, body, templateErr = renderBackupEmailTemplate(settings.directories.Config, "disk_low", subject, body, variables)
+				}
+				if templateErr == nil {
+					if sendErr := backupNotifier.SendAdminEvent(ctx, "disk.low", subject, body); sendErr != nil {
+						logger.Warn("disk.low_notification_failed")
+					}
+				} else {
+					logger.Warn("disk.low_notification_template_failed")
+				}
+			}
 		}
-		return backupRuntime.SyncBack()
+		return backupRuntime.SyncBackContext(ctx)
 	}
 	wrapBackupTask := func(taskID string, run func(context.Context) error) func(context.Context) error {
 		return func(ctx context.Context) (runErr error) {
 			audited := &atomic.Bool{}
 			runContext := database.WithBackupFailureAuditObserver(ctx, func() { audited.Store(true) })
+			runContext = withScheduledBackupTask(runContext, taskID)
 			defer func() {
 				backupAuditMu.Lock()
 				backupFailureAudited[taskID] = audited.Load()
 				backupAuditMu.Unlock()
 			}()
-			return run(runContext)
+			runErr = run(runContext)
+			if runErr == nil {
+				backupFailureNoticeLimiter.Reset(taskID)
+			}
+			return runErr
 		}
 	}
 	handlers["backup_daily"] = wrapBackupTask("backup_daily", backupRuntime.RunDaily)
@@ -2140,6 +3688,10 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 	}
 	handlers["cookie_key_rotation"] = func(ctx context.Context) error {
 		_, invalidTimestamp, err := store.RotateCookieSigningKey(ctx, time.Now().UTC())
+		if errors.Is(err, database.ErrCookieKeyRotationDegraded) {
+			logger.Warn("cookie_key_rotation.deferred", "reason", "remote_database_degraded")
+			return nil
+		}
 		if invalidTimestamp != "" {
 			fmt.Fprintf(os.Stderr, "WARN app_secret.timestamp_invalid row=cookie_signing_key value=%q\n", invalidTimestamp)
 		}
@@ -2154,6 +3706,15 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 	}
 	handlers["security_cleanup"] = func(ctx context.Context) error {
 		now := time.Now().UTC()
+		values := currentValues()
+		retentionText := stringValueAtPath(values, "security.reports.retention", "365d")
+		retention, err := config.ParseDuration(retentionText, 24*time.Hour)
+		if err != nil {
+			return errors.New("security report retention is invalid")
+		}
+		if _, err := store.CleanupClosedSecurityReports(ctx, now.Add(-retention)); err != nil {
+			return err
+		}
 		if err := cleanupRetiredPGPKey(ctx, settings.directories.Config, now); err != nil {
 			return err
 		}
@@ -2166,37 +3727,42 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 		if err := store.PruneLearnedOrigins(ctx, now); err != nil {
 			return err
 		}
-		cutoff, keepAuditForever := auditMirrorCutoff(valueAtPath(settings.values, "log.audit.keep"), settings.values, now)
-		if keepAuditForever {
-			return nil
+		cutoff, keepAuditForever := auditMirrorCutoff(valueAtPath(values, "logging.audit_log.retention"), values, now)
+		if !keepAuditForever {
+			if err := store.PruneAuditMirror(ctx, cutoff); err != nil {
+				return err
+			}
 		}
-		return store.PruneAuditMirror(ctx, cutoff)
+		return store.PruneSchedulerHistory(ctx, 100)
 	}
 	handlers["log_rotation"] = func(ctx context.Context) error {
-		globalPolicy := stringValueAtPath(settings.values, "log.rotate", "weekly,50MB")
-		globalKeep := stringValueAtPath(settings.values, "log.keep", "none")
-		globalCompress := nestedBool(settings.values, "log", "compress")
-		accessPolicy := stringValueAtPath(settings.values, "log.access.rotate", globalPolicy)
-		auditPolicy := stringValueAtPath(settings.values, "log.audit.rotate", "daily")
-		auditKeep := stringValueAtPath(settings.values, "log.audit.keep", globalKeep)
+		globalPolicy := stringValueAtPath(settings.values, "logging.rotate", "weekly,50MB")
+		globalKeep := retentionValueAtPath(settings.values, "logging.retention", "0")
+		globalCompress := boolValueAtPath(settings.values, "logging.compress", true)
+		accessPolicy := stringValueAtPath(settings.values, "logging.access_log.rotate", "monthly")
+		auditPolicy := stringValueAtPath(settings.values, "logging.audit_log.rotate", "daily")
+		auditKeep := retentionValueAtPath(settings.values, "logging.audit_log.retention", globalKeep)
 		auditCompress := globalCompress
-		if value, ok := valueAtPath(settings.values, "log.audit.compress").(bool); ok {
-			auditCompress = value
-		}
+		serverPath := configuredLogFile(settings.directories.Log, settings.values, "logging.server_log.file", "server.log")
+		errorPath := configuredLogFile(settings.directories.Log, settings.values, "logging.error_log.file", "error.log")
+		securityPath := configuredLogFile(settings.directories.Log, settings.values, "logging.security_log.file", "security.log")
+		debugPath := configuredLogFile(settings.directories.Log, settings.values, "logging.debug_log.file", "debug.log")
+		accessPath := configuredLogFile(settings.directories.Log, settings.values, "logging.access_log.file", "access.log")
+		auditPath := filepath.Join(settings.directories.Log, stringValueAtPath(settings.values, "logging.audit_log.file", "audit.log"))
 		return logrotation.Rotate(ctx, []logrotation.File{
-			{Path: filepath.Join(settings.directories.Log, stringValueAtPath(settings.values, "log.access.file", "access.log")), Policy: accessPolicy, Keep: globalKeep, Compress: globalCompress},
-			{Path: filepath.Join(settings.directories.Log, "server.log"), Policy: globalPolicy, Keep: globalKeep, Compress: globalCompress},
-			{Path: filepath.Join(settings.directories.Log, stringValueAtPath(settings.values, "log.error.file", "error.log")), Policy: globalPolicy, Keep: globalKeep, Compress: globalCompress},
-			{Path: filepath.Join(settings.directories.Log, stringValueAtPath(settings.values, "log.audit.file", "audit.log")), Policy: auditPolicy, Keep: auditKeep, Compress: auditCompress, Audit: true},
-			{Path: filepath.Join(settings.directories.Log, "security.log"), Policy: globalPolicy, Keep: globalKeep, Compress: globalCompress},
-			{Path: filepath.Join(settings.directories.Log, "debug.log"), Policy: globalPolicy, Keep: globalKeep, Compress: globalCompress},
+			{Path: accessPath, Policy: accessPolicy, Keep: globalKeep, Compress: globalCompress},
+			{Path: serverPath, Policy: globalPolicy, Keep: globalKeep, Compress: globalCompress},
+			{Path: errorPath, Policy: globalPolicy, Keep: globalKeep, Compress: globalCompress},
+			{Path: auditPath, Policy: auditPolicy, Keep: auditKeep, Compress: auditCompress, Audit: true},
+			{Path: securityPath, Policy: globalPolicy, Keep: globalKeep, Compress: globalCompress},
+			{Path: debugPath, Policy: globalPolicy, Keep: globalKeep, Compress: globalCompress},
 		}, time.Now().UTC())
 	}
 	handlers["public_ip_refresh"] = func(ctx context.Context) error {
 		if err := refreshPublicAddresses(ctx); err != nil {
 			return err
 		}
-		setURLResolver(settings)
+		setURLResolverContext(ctx, settings)
 		return nil
 	}
 	handlers["health_probe"] = func(ctx context.Context) error {
@@ -2212,15 +3778,49 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 		}
 		return schedulerSelfHealthCheck(ctx, listeners, tlsConfig)
 	}
-	if acme != nil {
-		handlers["ssl_renewal"] = acme.RenewCertificate
+	if tlsConfig != nil {
+		handlers["ssl_renewal"] = func(ctx context.Context) error {
+			values := currentValues()
+			certificates := certificatesForReminder(acme, tlsConfig)
+			if err := sendSSLExpiryReminders(ctx, sslReminders, certificates, backupNotifier, settings.directories.Config, values, logger); err != nil {
+				logger.Warn("ssl.expiry_check_failed")
+			}
+			if acme != nil {
+				err := acme.RenewCertificate(ctx)
+				if err == nil {
+					renewalNotices.Reset()
+				}
+				return err
+			}
+			return nil
+		}
 	}
 	if metricsRuntime != nil {
 		for task, handler := range handlers {
 			handlers[task] = metricsRuntime.WrapScheduler(task, handler)
 		}
+		if handlers["blocklist_update"] == nil {
+			blocklistUpdateHandler = metricsRuntime.WrapScheduler("blocklist_update", blocklistUpdateHandler)
+		} else {
+			blocklistUpdateHandler = handlers["blocklist_update"]
+		}
 	}
-	if err := engine.RegisterBuiltIns(handlers, schedules, enabled, timeouts); err != nil {
+	if err := engine.RegisterBuiltIns(handlers, schedules, enabled); err != nil {
+		_ = logFile.Close()
+		return nil, nil, err
+	}
+	blocklistSchedule, err := serverscheduler.ParseSchedule(schedules["blocklist_update"])
+	if err != nil {
+		_ = logFile.Close()
+		return nil, nil, fmt.Errorf("parse blocklist_update schedule: %w", err)
+	}
+	blocklistTimeout := serverscheduler.DefaultTimeoutForSchedule(blocklistSchedule, location, time.Now())
+	blocklistTemplate := serverscheduler.Task{
+		ID: "blocklist_update", Expression: schedules["blocklist_update"], Schedule: blocklistSchedule,
+		Enabled: enabled["blocklist_update"], Skippable: true, ModeBound: true, Timeout: blocklistTimeout,
+		RetryOnFail: true, RetryDelay: time.Hour, Run: blocklistUpdateHandler,
+	}
+	if err := engine.SetModeBoundTemplate(blocklistTemplate); err != nil {
 		_ = logFile.Close()
 		return nil, nil, err
 	}
@@ -2240,7 +3840,7 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 		}
 		if err := recordSchedulerFailure(context.Background(), store, result, backupFailureCovered, settings.values); err != nil {
 			if result.Status == "failed" && !backupFailureCovered {
-				logger.Error("scheduler failure audit event could not be recorded", "task", result.TaskID, "error", err)
+				logger.Error("scheduler failure audit event could not be recorded", "task", result.TaskID, "error", schedulerAuditError(err, currentValues()))
 			}
 		}
 		if result.Status == "success" {
@@ -2252,6 +3852,9 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 		if result.Status != "failed" {
 			return
 		}
+		if result.RetryScheduled {
+			return
+		}
 		schedulerNoticeMu.Lock()
 		state := schedulerNotices[result.TaskID]
 		state.consecutive++
@@ -2260,32 +3863,33 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 		if result.TaskID == "geoip_update" || result.TaskID == "blocklist_update" || result.TaskID == "cve_update" {
 			shouldSend = shouldSend && state.consecutive >= 3
 		}
-		suppress := result.TaskID == "backup_daily" || result.TaskID == "backup_hourly" || result.TaskID == "ssl_renewal"
+		suppress := result.TaskID == "backup_daily" || result.TaskID == "backup_hourly" || result.TaskID == "ssl_renewal" || result.TaskID == "database_check"
 		schedulerNoticeMu.Unlock()
 		if !shouldSend || suppress {
 			return
 		}
 		values := currentValues()
-		if !boolValueAtPath(values, "notify.email.events_scheduler_error", true) {
+		if !notificationEventEnabled(values, "scheduler_error") {
 			return
 		}
-		fqdn := stringValueAtPath(values, "server.fqdn", "")
+		fqdn := resolvedFQDN()
 		if fqdn == "" {
 			_, fqdn, _ = GetURLVars(nil)
 		}
-		if fqdn == "" || stringValueAtPath(values, "notify.email.smtp_host", "") == "" {
+		if fqdn == "" || !smtpRuntime.SMTPAvailability(values) || strings.TrimSpace(stringValueAtPath(values, "contact.admin.email", "")) == "" {
 			return
 		}
 		locale, localeErr := i18n.Load(stringValueAtPath(values, "i18n.default_language", "en"))
 		if localeErr != nil {
+			slog.Warn("scheduler_error notification locale unavailable", "task", result.TaskID)
 			return
 		}
 		appName := stringValueAtPath(values, "branding.title", "casai")
 		appURL, _ := BuildStartupURL("/server")
-		failureText := "The task failed. See the server log for details."
+		failureText := safeOperatorError(result.Err, values, "The task failed. See the server log for details.")
 		localizedValues := map[string]string{
-			"app": appName, "host": fqdn, "time": result.FinishedAt.UTC().Format(time.RFC3339), "task": result.TaskID,
-			"error": failureText, "next_run": nextRun.UTC().Format(time.RFC3339), "url": appURL,
+			"app": appName, "host": fqdn, "time": formatOperatorEmailTimestamp(values, result.FinishedAt), "task": result.TaskID,
+			"error": failureText, "next_run": formatOperatorEmailTimestamp(values, nextRun), "url": appURL,
 		}
 		templateValues := map[string]string{
 			"app_name": appName, "app_url": appURL, "fqdn": fqdn, "timestamp": localizedValues["time"],
@@ -2295,19 +3899,20 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 		body := i18n.TranslateFormat(locale, "email.scheduler_error.body", localizedValues)
 		renderedSubject, renderedBody, renderErr := renderBackupEmailTemplate(settings.directories.Config, "scheduler_error", subject, body, templateValues)
 		if renderErr != nil {
+			slog.Warn("scheduler_error notification template unavailable", "task", result.TaskID)
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		if err := backupNotifier.SendAdminNotice(ctx, renderedSubject, renderedBody); err != nil {
+		schedulerNoticeMu.Lock()
+		state = schedulerNotices[result.TaskID]
+		state.lastNotice = time.Now().UTC()
+		schedulerNotices[result.TaskID] = state
+		schedulerNoticeMu.Unlock()
+		if err := backupNotifier.SendAdminEvent(ctx, "scheduler.task_failed", renderedSubject, renderedBody); err != nil {
 			slog.Warn("scheduler_error notification failed", "task", result.TaskID)
 			return
 		}
-		schedulerNoticeMu.Lock()
-		state = schedulerNotices[result.TaskID]
-		state.lastNotice = result.FinishedAt
-		schedulerNotices[result.TaskID] = state
-		schedulerNoticeMu.Unlock()
 	})
 	if manualRunTaskID != "" {
 		definition, found := schedulerDefinition(manualRunTaskID)
@@ -2325,10 +3930,7 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 			_ = logFile.Close()
 			return nil, nil, parseErr
 		}
-		timeout := timeouts[manualRunTaskID]
-		if timeout <= 0 {
-			timeout = serverscheduler.DefaultTimeout(definition.MinInterval)
-		}
+		timeout := serverscheduler.DefaultTimeoutForSchedule(parsed, location, time.Now())
 		task := serverscheduler.Task{
 			ID: definition.ID, Expression: expression, Schedule: parsed,
 			Enabled: enabled[manualRunTaskID], Skippable: definition.Skippable,
@@ -2350,12 +3952,17 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 		go func() { _ = engine.RunNow(context.Background(), "public_ip_refresh") }()
 	}
 	go func() {
-		if err := backupRuntime.SyncBack(); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := backupRuntime.SyncBackContext(ctx); err != nil {
 			logger.Warn("backup startup sync failed", "error", err)
 		}
 	}()
 	if geoIPManager != nil && enabled["geoip_update"] {
 		go func() { _ = engine.RunNow(context.Background(), "geoip_update") }()
+	}
+	if shouldRefreshCVEAtStartup(enabled["cve_update"], cveDirectory, trivyDirectory, trivyEnabled) {
+		go func() { _ = engine.RunNow(context.Background(), "cve_update") }()
 	}
 	if blocklistManager != nil && boolValueAtPath(settings.values, "security.blocklists.enabled", true) {
 		go func() {
@@ -2368,6 +3975,45 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 	return engine, logFile, nil
 }
 
+func shouldRefreshCVEAtStartup(enabled bool, cveDirectory, trivyDirectory string, trivyEnabled bool) bool {
+	if !enabled || !hasScheduledData(cveDirectory, "nvd.json") {
+		return enabled
+	}
+	if !hasScheduledData(cveDirectory, ".last_updated") {
+		return true
+	}
+	if !trivyEnabled {
+		return false
+	}
+	if !hasScheduledData(trivyDirectory, "trivy.db") || !hasScheduledData(trivyDirectory, ".last_updated") {
+		return true
+	}
+	metadata, err := os.ReadFile(filepath.Join(trivyDirectory, "metadata.json"))
+	if err != nil {
+		return true
+	}
+	var value struct {
+		NextUpdate time.Time `json:"NextUpdate"`
+	}
+	return json.Unmarshal(metadata, &value) != nil || value.NextUpdate.IsZero()
+}
+
+func hasScheduledData(directory, name string) bool {
+	info, err := os.Lstat(filepath.Join(directory, name))
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return false
+	}
+	if name != ".last_updated" {
+		return true
+	}
+	marker, err := os.ReadFile(filepath.Join(directory, name))
+	if err != nil {
+		return false
+	}
+	_, err = time.Parse(time.RFC3339, strings.TrimSpace(string(marker)))
+	return err == nil
+}
+
 func schedulerDefinition(id string) (serverscheduler.Definition, bool) {
 	for _, definition := range serverscheduler.BuiltInDefinitions() {
 		if definition.ID == id {
@@ -2377,16 +4023,39 @@ func schedulerDefinition(id string) (serverscheduler.Definition, bool) {
 	return serverscheduler.Definition{}, false
 }
 
+func schedulerTaskEnabledConfigurable(id string) bool {
+	switch id {
+	case "geoip_update", "blocklist_update", "cve_update", "update_check", "public_ip_refresh", "backup_daily", "backup_hourly":
+		return true
+	default:
+		return false
+	}
+}
+
+func schedulerTaskScheduleConfigurable(id string) bool {
+	return schedulerTaskEnabledConfigurable(id) && id != "public_ip_refresh"
+}
+
 func renderBackupEmailTemplate(configDirectory, name, defaultSubject, defaultBody string, variables map[string]string) (string, string, error) {
 	switch name {
-	case "backup_complete", "backup_failed", "maintenance_entered", "maintenance_recovered", "self_healing_exhausted", "ssl_renewal_failed", "scheduler_error":
+	case "security_alert", "backup_complete", "backup_failed", "ssl_expiring", "ssl_renewed", "ssl_renewal_failed", "scheduler_error", "startup", "shutdown", "disk_low", "database_error", "database_recovered", "update_available", "update_installed", "update_failed", "update_staged", "maintenance_entered", "self_healing_exhausted", "maintenance_recovered", "test":
 	default:
 		return "", "", errors.New("unsupported email template")
 	}
 	path := filepath.Join(configDirectory, "template", "email", name)
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return defaultSubject, defaultBody, nil
+		content, readErr := emailTemplateFiles.ReadFile("template/email/" + name + ".tmpl")
+		if readErr != nil {
+			return "", "", fmt.Errorf("read embedded %s email template: %w", name, readErr)
+		}
+		defaultVariables := make(map[string]string, len(variables)+2)
+		for key, value := range variables {
+			defaultVariables[key] = value
+		}
+		defaultVariables["subject"] = defaultSubject
+		defaultVariables["body"] = defaultBody
+		return parseBackupEmailTemplate(string(content), defaultVariables)
 	}
 	if err != nil {
 		return "", "", fmt.Errorf("inspect %s email template: %w", name, err)
@@ -2639,10 +4308,10 @@ func checkHealthDisk(ctx context.Context, directory string) error {
 }
 
 func ensureMetricsTokens(settings *serverSettings) error {
-	if settings == nil || !boolValueAtPath(settings.values, "metrics.enabled", true) {
+	if settings == nil || !boolValueAtPath(settings.values, "metric.enabled", true) {
 		return nil
 	}
-	for _, key := range []string{"metrics.prometheus.token", "metrics.grafana.token", "metrics.loki.token.pull"} {
+	for _, key := range []string{"metric.prometheus.token", "metric.grafana.token", "metric.loki.status_token"} {
 		token := stringValueAtPath(settings.values, key, "")
 		if strings.TrimSpace(token) == "" {
 			generated, err := auth.Generate(auth.KindMetrics)
@@ -2707,6 +4376,12 @@ func parseStartupArgs(args []string) (startupOverrides, error) {
 			overrides.debug = true
 			overrides.debugSet = true
 			continue
+		case "--status":
+			overrides.status = true
+			continue
+		case "--daemon":
+			overrides.daemon = true
+			continue
 		case "--ui", "--color":
 			if index+1 < len(args) {
 				index++
@@ -2741,6 +4416,9 @@ func parseStartupArgs(args []string) (startupOverrides, error) {
 				overrides.debugSet = true
 				continue
 			}
+			if strings.HasPrefix(arg, "--status=") || strings.HasPrefix(arg, "--daemon=") {
+				return startupOverrides{}, fmt.Errorf("%s does not take a value", strings.SplitN(arg, "=", 2)[0])
+			}
 			filtered = append(filtered, arg)
 		}
 	}
@@ -2750,16 +4428,17 @@ func parseStartupArgs(args []string) (startupOverrides, error) {
 	if overrides.modeSet && overrides.mode != "production" && overrides.mode != "development" && overrides.mode != "debug" {
 		return startupOverrides{}, errors.New("--mode requires production, development, or debug")
 	}
-	flags := pflag.NewFlagSet("casai server", pflag.ContinueOnError)
+	flags := flag.NewFlagSet("casai server", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	flags.SetInterspersed(true)
 	flags.StringVar(&overrides.configDir, "config", "", "Configuration directory")
 	flags.StringVar(&overrides.address, "address", "", "Listen scope (private, IP addresses, or CIDR ranges)")
 	flags.StringVar(&overrides.port, "port", "", "Listen port or HTTP,HTTPS port pair")
+	flags.StringVar(&overrides.basePath, "baseurl", "", "Application URL path prefix")
 	flags.StringVar(&overrides.dataDir, "data", "", "Data directory")
 	flags.StringVar(&overrides.cacheDir, "cache", "", "Cache directory")
 	flags.StringVar(&overrides.logDir, "log", "", "Log directory")
 	flags.StringVar(&overrides.backupDir, "backup", "", "Backup directory")
+	flags.StringVar(&overrides.pidFile, "pid", "", "PID file path")
 	if err := flags.Parse(filtered); err != nil {
 		return startupOverrides{}, fmt.Errorf("invalid server arguments: %w", err)
 	}
@@ -2768,10 +4447,12 @@ func parseStartupArgs(args []string) (startupOverrides, error) {
 	}
 	overrides.addressSet = hasFlag(filtered, "address")
 	overrides.portSet = hasFlag(filtered, "port")
+	overrides.basePathSet = hasFlag(filtered, "baseurl")
 	overrides.dataSet = hasFlag(filtered, "data")
 	overrides.cacheSet = hasFlag(filtered, "cache")
 	overrides.logSet = hasFlag(filtered, "log")
 	overrides.backupSet = hasFlag(filtered, "backup")
+	overrides.pidFileSet = hasFlag(filtered, "pid")
 	return overrides, nil
 }
 
@@ -2837,6 +4518,14 @@ func resolveSettingsWithReadOnlyConfig(overrides startupOverrides, listenEnv, po
 		}
 		server["port"] = overrides.port
 	}
+	if overrides.basePathSet {
+		server, ok := flags["server"].(map[string]any)
+		if !ok {
+			server = make(map[string]any)
+			flags["server"] = server
+		}
+		server["base_path"] = overrides.basePath
+	}
 	if overrides.modeSet {
 		server, ok := flags["server"].(map[string]any)
 		if !ok {
@@ -2890,7 +4579,7 @@ func resolveSettingsWithReadOnlyConfig(overrides startupOverrides, listenEnv, po
 	}
 
 	portSource := sources["server.port"]
-	rootHealthAlias := nestedBool(values, "healthz", "root", "enabled")
+	rootHealthAlias := boolValueAtPath(values, "healthz.root_alias", false)
 	var ports []int
 	portSet := portSource.Kind != "default"
 	if portSet {
@@ -2915,6 +4604,9 @@ func resolveSettingsWithReadOnlyConfig(overrides startupOverrides, listenEnv, po
 		directories, err = config.UserDirectories("casapps", "casai")
 		if err == nil {
 			directories.Config = filepath.Join(directories.Config, "server")
+			directories.Data = filepath.Join(directories.Data, "server")
+			directories.Cache = filepath.Join(directories.Cache, "server")
+			directories.Log = filepath.Join(directories.Log, "server")
 		}
 	}
 	if err != nil {
@@ -2925,7 +4617,7 @@ func resolveSettingsWithReadOnlyConfig(overrides startupOverrides, listenEnv, po
 		key      string
 		fallback string
 		target   *string
-	}{{"data.dir", directories.Data, &directories.Data}, {"cache.dir", directories.Cache, &directories.Cache}, {"log.dir", directories.Log, &directories.Log}, {"backup.dir", directories.Backup, &directories.Backup}} {
+	}{{"data.dir", directories.Data, &directories.Data}, {"cache.dir", directories.Cache, &directories.Cache}, {"logging.dir", directories.Log, &directories.Log}, {"backup.dir", directories.Backup, &directories.Backup}} {
 		if sources[item.key].Kind != "default" {
 			if raw, ok := valueAtPath(values, item.key).(string); ok {
 				safe, pathErr := config.SafeDirPath(raw)
@@ -2972,18 +4664,42 @@ func resolveSettingsWithReadOnlyConfig(overrides startupOverrides, listenEnv, po
 	if databaseDriver == "sqlite" && databaseURL == "" {
 		databaseURL = filepath.Join(databaseDir, "server.db")
 	}
-	operatorToken, _ := valueAtPath(values, "server.token").(string)
+	operatorToken, _ := valueAtPath(values, "server.operator_token").(string)
 	operatorTokenCreated := strings.TrimSpace(operatorToken) == ""
 	if strings.TrimSpace(operatorToken) == "" {
 		operatorToken, err = auth.Generate(auth.KindOperator)
 		if err != nil {
 			return serverSettings{}, fmt.Errorf("generating operator token: %w", err)
 		}
-		if err := config.WriteEffectiveConfigValue(overrides.configDir, "server.token", operatorToken, sources["server.token"]); err != nil {
-			return serverSettings{}, fmt.Errorf("persisting generated operator token: %w", err)
+		if !readOnly {
+			if err := config.WriteEffectiveConfigValue(overrides.configDir, "server.operator_token", operatorToken, sources["server.operator_token"]); err != nil {
+				return serverSettings{}, fmt.Errorf("persisting generated operator token: %w", err)
+			}
 		}
 	}
-	return serverSettings{serverScope: overrides.serverScope, debugEnabled: debugEnabled, address: address, ports: ports, persist: persist, rootHealthAlias: rootHealthAlias, directories: directories, databaseDir: databaseDir, databaseDriver: databaseDriver, databaseURL: databaseURL, databaseToken: databaseToken, operatorToken: operatorToken, operatorTokenCreated: operatorTokenCreated, values: values, sources: sources, environmentOverrides: environment, flagOverrides: flags, portSource: portSource}, nil
+	pidEnabled := boolValueAtPath(values, "server.pid_file", true)
+	pidFile := ""
+	if pidEnabled && !appContainer && runtime.GOOS != "windows" {
+		pidFile = overrides.pidFile
+		if !overrides.pidFileSet {
+			pidFile = os.Getenv("PID_FILE")
+		}
+		if strings.TrimSpace(pidFile) == "" {
+			if overrides.serverScope == "system" {
+				pidFile = filepath.Join(string(filepath.Separator), "var", "run", "casapps", "casai", "casai.pid")
+			} else {
+				pidFile = filepath.Join(directories.Data, "casai.pid")
+			}
+		}
+		if safePath, pathErr := config.SafeDirPath(pidFile); pathErr != nil {
+			return serverSettings{}, fmt.Errorf("invalid PID file path: %w", pathErr)
+		} else if absolute, absErr := filepath.Abs(safePath); absErr != nil {
+			return serverSettings{}, fmt.Errorf("resolving PID file path: %w", absErr)
+		} else {
+			pidFile = absolute
+		}
+	}
+	return serverSettings{serverScope: overrides.serverScope, mode: stringValueAtPath(values, "server.mode", "production"), debugEnabled: debugEnabled, address: address, ports: ports, persist: persist, rootHealthAlias: rootHealthAlias, directories: directories, databaseDir: databaseDir, databaseDriver: databaseDriver, databaseURL: databaseURL, databaseToken: databaseToken, operatorToken: operatorToken, operatorTokenCreated: operatorTokenCreated, values: values, sources: sources, environmentOverrides: environment, flagOverrides: flags, portSource: portSource, pidFile: pidFile, pidEnabled: pidEnabled}, nil
 }
 
 func prepareServerDirectories(settings serverSettings) error {
@@ -3024,20 +4740,20 @@ func ensureServerDirectory(directory string, mode os.FileMode) error {
 
 func cacheSettingsFrom(values map[string]any, configDir string) (servercache.Config, error) {
 	settings := servercache.Config{
-		Type: stringValueAtPath(values, "cache.type", "memory"), URL: stringValueAtPath(values, "cache.url", ""),
-		Host: stringValueAtPath(values, "cache.host", "localhost"), Username: stringValueAtPath(values, "cache.username", ""),
-		Password: stringValueAtPath(values, "cache.password", ""), Prefix: stringValueAtPath(values, "cache.prefix", "casai:"),
-		Port: integerValueAtPath(values, "cache.port", 6379), Database: integerValueAtPath(values, "cache.db", 0),
-		PoolSize: integerValueAtPath(values, "cache.pool_size", 10), MinIdle: integerValueAtPath(values, "cache.min_idle", 2),
-		TLS: nestedBool(values, "cache", "tls"), TLSSkipVerify: nestedBool(values, "cache", "tls_skip_verify"),
+		Type: stringValueAtPath(values, "db.cache.type", "memory"), URL: stringValueAtPath(values, "db.cache.url", ""),
+		Host: stringValueAtPath(values, "db.cache.host", "localhost"), Username: stringValueAtPath(values, "db.cache.user", ""),
+		Password: stringValueAtPath(values, "db.cache.password", ""), Prefix: stringValueAtPath(values, "db.cache.key_prefix", "casai:"),
+		Port: integerValueAtPath(values, "db.cache.port", 6379), Database: integerValueAtPath(values, "db.cache.db", 0),
+		PoolSize: integerValueAtPath(values, "db.cache.pool_size", 10),
+		TLSMode:  stringValueAtPath(values, "db.cache.tls.mode", ""),
 	}
-	settings.Timeout = durationValueAtPath(values, "cache.timeout", 5*time.Second)
-	settings.TTL = durationValueAtPath(values, "cache.ttl", time.Hour)
+	settings.Timeout = durationValueAtPath(values, "db.cache.timeout", 5*time.Second)
+	settings.TTL = time.Hour
 	sslDir := filepath.Join(configDir, "ssl")
 	for _, item := range []struct {
 		key    string
 		target *string
-	}{{"cache.tls_ca", &settings.TLSCA}, {"cache.tls_cert", &settings.TLSCert}, {"cache.tls_key", &settings.TLSKey}} {
+	}{{"db.cache.tls.ca", &settings.TLSCA}, {"db.cache.tls.cert", &settings.TLSCert}, {"db.cache.tls.key", &settings.TLSKey}} {
 		raw := stringValueAtPath(values, item.key, "")
 		if raw == "" {
 			continue
@@ -3071,7 +4787,7 @@ func openConfiguredCache(settings servercache.Config) (servercache.Store, bool, 
 }
 
 func configuredExternalCache(values map[string]any) bool {
-	cacheType := stringValueAtPath(values, "cache.type", "memory")
+	cacheType := stringValueAtPath(values, "db.cache.type", "memory")
 	return strings.EqualFold(cacheType, "valkey") || strings.EqualFold(cacheType, "redis")
 }
 
@@ -3106,10 +4822,56 @@ func durationValueAtPath(values map[string]any, dotted string, fallback time.Dur
 	return duration
 }
 
+func decodeEncryptionKey(value string) []byte {
+	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(value))
+	if err != nil || len(key) != 32 {
+		return nil
+	}
+	return key
+}
+
+func databaseConfigForSettings(settings serverSettings, namespace string) database.Config {
+	filename := "server.db"
+	if namespace == "user" {
+		filename = "users.db"
+	}
+	return database.Config{
+		Driver: settings.databaseDriver, URL: settings.databaseURL, Token: settings.databaseToken,
+		Path:                filepath.Join(settings.databaseDir, filename),
+		MirrorPath:          filepath.Join(settings.databaseDir, "cache.db"),
+		MirrorMaxAge:        time.Hour,
+		MirrorSyncInterval:  30 * time.Second,
+		MirrorEncryptionKey: decodeEncryptionKey(stringValueAtPath(settings.values, "security.encryption_key", "")),
+	}
+}
+
+func resolveServerTimeZone(getenv func(string) string, warn func(string)) *time.Location {
+	name := strings.TrimSpace(getenv("TZ"))
+	if name == "" {
+		name = "America/New_York"
+	}
+	location, err := time.LoadLocation(name)
+	if err == nil {
+		return location
+	}
+	if warn != nil {
+		warn("WARN invalid TZ ignored; using America/New_York")
+	}
+	location, err = time.LoadLocation("America/New_York")
+	if err != nil {
+		return time.UTC
+	}
+	return location
+}
+
 func pageOptionsFor(settings serverSettings) web.Options {
 	projectName := strings.TrimSpace(stringValueAtPath(settings.values, "branding.title", "casai"))
 	if projectName == "" || projectName == "{app_name}" {
 		projectName = "casai"
+	}
+	corsPolicy, hasCORSPolicy := valueAtPath(settings.values, "web.cors").(string)
+	if !hasCORSPolicy {
+		corsPolicy = "*"
 	}
 	options := web.Options{
 		DebugEndpointsEnabled: settings.debugEnabled,
@@ -3118,25 +4880,32 @@ func pageOptionsFor(settings serverSettings) web.Options {
 		BuildCommit:           support.CommitID,
 		BuildTime:             support.BuildDate,
 		DefaultLanguage:       stringValueAtPath(settings.values, "i18n.default_language", "en"),
+		TimeZone:              resolveServerTimeZone(os.Getenv, func(message string) { fmt.Fprintln(os.Stderr, message) }),
 		RepositoryURL:         "https://github.com/casapps/casai",
 		PlatformRepositoryURL: "https://github.com/casapps/casai",
 		DocsURL:               "https://github.com/casapps/casai/tree/main/docs",
 		OfficialSite:          support.OfficialSite,
 		ThemeColor:            stringValueAtPath(settings.values, "web.theme.color", ""),
 		Tagline:               stringValueAtPath(settings.values, "branding.tagline", ""),
+		Description:           stringValueAtPath(settings.values, "branding.description", ""),
+		LLMSContactEmail:      strings.TrimSpace(stringValueAtPath(settings.values, "contact.general.email", "")),
+		LLMSSecurityEmail:     strings.TrimSpace(stringValueAtPath(settings.values, "contact.security.email", "")),
+		BuildURL:              BuildAbsoluteURL,
 		PublicURLs:            configuredPublicURLs(settings),
 		MCPOrigins:            explicitMCPOrigins(valueAtPath(settings.values, "web.cors")),
+		CORSPolicy:            corsPolicy,
+		CORSConfigured:        true,
 	}
 	if options.Version == "" {
 		options.Version = "devel"
 	}
 	options.SecurityPolicyFor = func(_ *http.Request, _ string) string {
-		return stringValueAtPath(settings.values, "web.security.policy", "")
+		return stringValueAtPath(settings.values, "web.security_txt.policy", "")
 	}
 	options.SecurityLanguages = configuredLanguages(valueAtPath(settings.values, "i18n.available_languages"))
 	options.SecurityOverviewFor = func(request *http.Request, _ string) web.SecurityOverviewData {
 		data := web.SecurityOverviewData{Contacts: []web.SecurityContact{}, Expires: securityExpiration(settings.values)}
-		if reportURL := stringValueAtPath(settings.values, "web.security.report_url", ""); reportURL != "" {
+		if reportURL := stringValueAtPath(settings.values, "web.security_txt.report_url", ""); reportURL != "" {
 			data.Contacts = append(data.Contacts, web.SecurityContact{Type: "github", Value: reportURL})
 		}
 		if email := strings.TrimSpace(stringValueAtPath(settings.values, "contact.security.email", "")); email != "" {
@@ -3169,6 +4938,105 @@ func pageOptionsFor(settings serverSettings) web.Options {
 	return options
 }
 
+type serverAgentProviderAdapter struct {
+	provider modelprovider.ToolCallingAgent
+}
+
+func adaptServerAgentProvider(provider modelprovider.ToolCallingAgent) web.AgentToolCallingProvider {
+	if provider == nil {
+		return nil
+	}
+	return serverAgentProviderAdapter{provider: provider}
+}
+
+func (adapter serverAgentProviderAdapter) RespondWithTools(ctx context.Context, messages []web.AgentMessage, definitions []web.AgentToolDefinition) (web.AgentResponse, error) {
+	providerMessages := make([]modelprovider.Message, len(messages))
+	for index, message := range messages {
+		providerMessages[index] = modelprovider.Message{Role: message.Role, Content: message.Content, ToolCallID: message.ToolCallID}
+		for _, call := range message.ToolCalls {
+			providerMessages[index].ToolCalls = append(providerMessages[index].ToolCalls, modelprovider.ToolCall{ID: call.ID, Name: call.Name, Arguments: append(json.RawMessage(nil), call.Arguments...)})
+		}
+	}
+	providerDefinitions := make([]modelprovider.ToolDefinition, len(definitions))
+	for index, definition := range definitions {
+		providerDefinitions[index] = modelprovider.ToolDefinition{Name: definition.Name, Description: definition.Description, Parameters: definition.Parameters}
+	}
+	response, err := adapter.provider.RespondWithTools(ctx, providerMessages, providerDefinitions)
+	if err != nil {
+		return web.AgentResponse{}, err
+	}
+	result := web.AgentResponse{Content: response.Content}
+	for _, call := range response.ToolCalls {
+		result.ToolCalls = append(result.ToolCalls, web.AgentToolCall{ID: call.ID, Name: call.Name, Arguments: append(json.RawMessage(nil), call.Arguments...)})
+	}
+	return result, nil
+}
+
+func serverAgentProvider(values map[string]any) modelprovider.ToolCallingAgent {
+	model := strings.TrimSpace(stringValueAtPath(values, "provider.model", ""))
+	if model == "" {
+		return nil
+	}
+	apiKey := stringValueAtPath(values, "provider.api_key", "")
+	provider, err := modelprovider.NewProviderAgent(modelprovider.ProviderConfig{
+		Type:    stringValueAtPath(values, "provider.type", "openai-compatible"),
+		BaseURL: stringValueAtPath(values, "provider.base_url", ""),
+		Model:   model,
+		APIKey:  apiKey,
+		Timeout: durationValueAtPath(values, "provider.timeout", 2*time.Minute),
+	})
+	if err != nil {
+		slog.Warn("agent.provider_unavailable", "reason", "configuration_invalid")
+		return nil
+	}
+	return provider
+}
+
+func bodyLogSize(value string) int {
+	value = strings.ToUpper(strings.TrimSpace(value))
+	units := []struct {
+		suffix string
+		factor int64
+	}{{"KB", 1 << 10}, {"MB", 1 << 20}, {"GB", 1 << 30}}
+	for _, unit := range units {
+		if strings.HasSuffix(value, unit.suffix) {
+			amount, err := strconv.ParseInt(strings.TrimSpace(strings.TrimSuffix(value, unit.suffix)), 10, 64)
+			if err != nil || amount < 1 || amount > int64(^uint(0)>>1)/unit.factor {
+				return 10 << 10
+			}
+			return int(amount * unit.factor)
+		}
+	}
+	return 10 << 10
+}
+
+func csrfCookieSecureFromSettings(request *http.Request, configured any) bool {
+	switch value := configured.(type) {
+	case bool:
+		return value
+	case string:
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "true":
+			return true
+		case "false":
+			return false
+		}
+	}
+	if request != nil && request.TLS != nil {
+		return true
+	}
+	scheme, _, _ := GetURLVars(request)
+	return strings.EqualFold(scheme, "https")
+}
+
+func remoteClientIP(request *http.Request) string {
+	address, _, err := net.SplitHostPort(request.RemoteAddr)
+	if err == nil {
+		return address
+	}
+	return request.RemoteAddr
+}
+
 func privacyPageDataFromValues(values map[string]any) web.PrivacyPageData {
 	data := web.PrivacyPageData{
 		Sold:                       boolValueAtPath(values, "privacy.data.sold", false),
@@ -3178,12 +5046,12 @@ func privacyPageDataFromValues(values map[string]any) web.PrivacyPageData {
 		Retention:                  stringValueAtPath(values, "privacy.retention.period", ""),
 		RetentionExportAvailable:   boolValueAtPath(values, "privacy.retention.export_available", false),
 		RetentionDeletionAvailable: boolValueAtPath(values, "privacy.retention.deletion_available", false),
-		TrackingType:               stringValueAtPath(values, "tracking.type", ""),
-		TrackingTypeName:           stringValueAtPath(values, "tracking.type", ""),
+		TrackingType:               stringValueAtPath(values, "analytics.provider", ""),
+		TrackingTypeName:           stringValueAtPath(values, "analytics.provider", ""),
 		DPOName:                    stringValueAtPath(values, "contact.dpo.name", ""),
 		DPOEmail:                   stringValueAtPath(values, "contact.dpo.email", ""),
 		ConsentMessage:             stringValueAtPath(values, "privacy.consent.message", ""),
-		ConsentMessageIfSold:       stringValueAtPath(values, "privacy.consent.message_if_sold", ""),
+		ConsentMessageIfSold:       stringValueAtPath(values, "privacy.consent.message_sold", ""),
 		OptOutURL:                  "/server/privacy#ccpa-opt-out",
 	}
 	data.AnalyticsEnabled = data.TrackingType != "" && data.TrackingType != "none"
@@ -3255,7 +5123,7 @@ func configureOriginLearner(store *database.Store, settings serverSettings) {
 		setOriginLearner(nil)
 		return
 	}
-	learner, err := NewOriginLearner(store, splitHostList(os.Getenv("DOMAIN")), integerValueAtPath(settings.values, "url_detection.min_samples", 3), durationValueAtPath(settings.values, "url_detection.sample_window", 5*time.Minute))
+	learner, err := NewOriginLearner(store, currentDomainHosts(), integerValueAtPath(settings.values, "url_detection.min_samples", 3), durationValueAtPath(settings.values, "url_detection.sample_window", 5*time.Minute))
 	if err != nil {
 		setOriginLearner(nil)
 		fmt.Fprintln(os.Stderr, "WARN url_learning.unavailable")
@@ -3296,14 +5164,38 @@ func configuredLanguages(value any) []string {
 	return result
 }
 
-func securityExpiration(values map[string]any) string {
-	configured := strings.TrimSpace(stringValueAtPath(values, "web.security.expires", "{1year}"))
-	if configured == "{1year}" || configured == "" {
-		return time.Now().UTC().AddDate(1, 0, 0).Format(time.RFC3339)
+func configuredStringList(value any, fallback []string) []string {
+	result := make([]string, 0)
+	valid := true
+	switch entries := value.(type) {
+	case []any:
+		for _, entry := range entries {
+			if item, ok := entry.(string); ok && strings.TrimSpace(item) != "" {
+				result = append(result, strings.TrimSpace(item))
+			}
+		}
+	case []string:
+		for _, entry := range entries {
+			if strings.TrimSpace(entry) != "" {
+				result = append(result, strings.TrimSpace(entry))
+			}
+		}
+	case string:
+		for _, entry := range strings.Split(entries, ",") {
+			if strings.TrimSpace(entry) != "" {
+				result = append(result, strings.TrimSpace(entry))
+			}
+		}
+	default:
+		valid = false
 	}
-	if expiration, err := time.Parse(time.RFC3339, configured); err == nil {
-		return expiration.UTC().Format(time.RFC3339)
+	if !valid {
+		return append([]string(nil), fallback...)
 	}
+	return result
+}
+
+func securityExpiration(_ map[string]any) string {
 	return time.Now().UTC().AddDate(1, 0, 0).Format(time.RFC3339)
 }
 
@@ -3328,16 +5220,20 @@ func explicitMCPOrigins(value any) []string {
 }
 
 func configuredPublicURLs(settings serverSettings) func(*http.Request) []string {
-	domain := strings.TrimSpace(os.Getenv("DOMAIN"))
-	var configuredHosts []string
-	if domain != "" {
-		configuredHosts = strings.Split(domain, ",")
-	}
-	if domain == "" {
+	mode := strings.ToLower(strings.TrimSpace(stringValueAtPath(settings.values, "server.mode", "production")))
+	configuredHosts, _ := domainHostsForMode(os.Getenv("DOMAIN"), mode)
+	if len(configuredHosts) == 0 {
 		if hostname, err := os.Hostname(); err == nil {
-			configuredHosts = append(configuredHosts, hostname)
-		} else if hostname := strings.TrimSpace(os.Getenv("HOSTNAME")); hostname != "" {
-			configuredHosts = append(configuredHosts, hostname)
+			if normalized, valid := validatedSystemHostname(hostname, mode); valid && !isLoopbackHostname(normalized) {
+				configuredHosts = append(configuredHosts, normalized)
+			}
+		}
+		if len(configuredHosts) == 0 {
+			if hostname := strings.TrimSpace(os.Getenv("HOSTNAME")); hostname != "" {
+				if normalized, valid := validatedSystemHostname(hostname, mode); valid && !isLoopbackHostname(normalized) {
+					configuredHosts = append(configuredHosts, normalized)
+				}
+			}
 		}
 		if addresses, err := net.InterfaceAddrs(); err == nil {
 			for _, address := range addresses {
@@ -3353,6 +5249,9 @@ func configuredPublicURLs(settings serverSettings) func(*http.Request) []string 
 	for _, entry := range configuredHosts {
 		host := strings.TrimSpace(entry)
 		if host == "" || strings.ContainsAny(host, "/?#@\r\n") {
+			continue
+		}
+		if isLoopbackHostname(host) {
 			continue
 		}
 		if _, exists := seen[strings.ToLower(host)]; exists {
@@ -3409,6 +5308,9 @@ func configuredPublicURLs(settings serverSettings) func(*http.Request) []string 
 			learned, err := learner.Origins(requestContext)
 			if err == nil {
 				for _, origin := range learned {
+					if !validInputHostname(hostnameWithoutPort(origin.Host), mode) {
+						continue
+					}
 					schemes := []string{origin.Scheme}
 					if origin.Scheme == "" {
 						schemes = []string{"http"}
@@ -3455,6 +5357,54 @@ func stringValueAtPath(values map[string]any, key, fallback string) string {
 		return fallback
 	}
 	return value
+}
+
+func configuredLogFile(logDir string, values map[string]any, key, fallback string) string {
+	raw := stringValueAtPath(values, key, fallback)
+	if filepath.IsAbs(raw) {
+		safe, err := config.SafeDirPath(raw)
+		if err == nil {
+			return safe
+		}
+		return filepath.Join(logDir, fallback)
+	}
+	safe, err := config.SafeFilePath(logDir, raw)
+	if err != nil {
+		return filepath.Join(logDir, fallback)
+	}
+	return safe
+}
+
+func serverLogLevel(value string) slog.Level {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
+
+func retentionValueAtPath(values map[string]any, key, fallback string) string {
+	value := valueAtPath(values, key)
+	switch actual := value.(type) {
+	case int:
+		if actual >= 0 {
+			return strconv.Itoa(actual)
+		}
+	case int64:
+		if actual >= 0 {
+			return strconv.FormatInt(actual, 10)
+		}
+	case string:
+		if strings.TrimSpace(actual) != "" {
+			return actual
+		}
+	}
+	return fallback
 }
 
 func boolValueAtPath(values map[string]any, key string, fallback bool) bool {
@@ -3521,24 +5471,17 @@ func configuredRateLimits(values map[string]any) security.Limits {
 		}
 		return value
 	}
-	window := func(key string, fallback time.Duration) time.Duration {
-		seconds := integerValueAtPath(values, key, int(fallback/time.Second))
-		if seconds < 1 || seconds > 86_400 {
-			return fallback
-		}
-		return time.Duration(seconds) * time.Second
-	}
 	return security.Limits{
-		ReadRequests: count("limit.read.requests", defaults.ReadRequests), ReadWindow: window("limit.read.window", defaults.ReadWindow),
-		WriteRequests: count("limit.write.requests", defaults.WriteRequests), WriteWindow: window("limit.write.window", defaults.WriteWindow),
-		HealthRequests: count("limit.health.requests", defaults.HealthRequests), HealthWindow: window("limit.health.window", defaults.HealthWindow),
-		StrictRequests: count("limit.strict.requests", defaults.StrictRequests), StrictWindow: window("limit.strict.window", defaults.StrictWindow),
-		FileUploadRequests: count("limit.file_upload.requests", defaults.FileUploadRequests), FileUploadWindow: window("limit.file_upload.window", defaults.FileUploadWindow),
-		GlobalBurst:        count("limit.global_burst", defaults.GlobalBurst),
-		AuthFailureLimit:   count("limit.auth_failures.requests", defaults.AuthFailureLimit),
-		AuthFailureWindow:  window("limit.auth_failures.window", defaults.AuthFailureWindow),
-		AuthPrefixLimit:    count("limit.auth_failures.prefix_requests", defaults.AuthPrefixLimit),
-		AuthGlobalLimit:    count("limit.auth_failures.global_requests", defaults.AuthGlobalLimit),
+		ReadRequests: count("limit.rate.read.requests", defaults.ReadRequests), ReadWindow: defaults.ReadWindow,
+		WriteRequests: count("limit.rate.write.requests", defaults.WriteRequests), WriteWindow: defaults.WriteWindow,
+		HealthRequests: count("limit.rate.health.requests", defaults.HealthRequests), HealthWindow: defaults.HealthWindow,
+		StrictRequests: count("limit.rate.token_ops.requests", defaults.StrictRequests), StrictWindow: defaults.StrictWindow,
+		FileUploadRequests: count("limit.rate.upload.requests", defaults.FileUploadRequests), FileUploadWindow: defaults.FileUploadWindow,
+		GlobalBurst:        count("limit.rate.per_client_max", defaults.GlobalBurst),
+		AuthFailureLimit:   count("limit.rate.auth_failures.per_ip", defaults.AuthFailureLimit),
+		AuthFailureWindow:  defaults.AuthFailureWindow,
+		AuthPrefixLimit:    defaults.AuthPrefixLimit,
+		AuthGlobalLimit:    defaults.AuthGlobalLimit,
 		IPBlockDuration:    durationValueAtPath(values, "security.ip_block.first_duration", defaults.IPBlockDuration),
 		IPBlockEnabled:     boolValueAtPath(values, "security.ip_block.enabled", true),
 		IPBlockEscalation:  boolValueAtPath(values, "security.ip_block.escalation", true),
@@ -3585,9 +5528,9 @@ func configuredSecretValues(values map[string]any) []string {
 }
 
 func configuredSyslogTLS(configDirectory string, values map[string]any) (*tls.Config, error) {
-	verifyPeer := boolValueAtPath(values, "log.syslog.tls_verify_peer", true)
+	verifyPeer := boolValueAtPath(values, "logging.syslog.tls.verify", true)
 	configuration := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: !verifyPeer}
-	caName := stringValueAtPath(values, "log.syslog.tls_ca_file", "")
+	caName := stringValueAtPath(values, "logging.syslog.tls.ca", "")
 	if caName != "" {
 		path, err := syslogTLSFilePath(configDirectory, caName)
 		if err != nil {
@@ -3606,8 +5549,8 @@ func configuredSyslogTLS(configDirectory string, values map[string]any) (*tls.Co
 		}
 		configuration.RootCAs = pool
 	}
-	certificateName := stringValueAtPath(values, "log.syslog.tls_client_cert_file", "")
-	keyName := stringValueAtPath(values, "log.syslog.tls_client_key_file", "")
+	certificateName := stringValueAtPath(values, "logging.syslog.tls.cert", "")
+	keyName := stringValueAtPath(values, "logging.syslog.tls.key", "")
 	if (certificateName == "") != (keyName == "") {
 		return nil, errors.New("syslog mutual TLS requires both client certificate and key files")
 	}
@@ -3856,12 +5799,12 @@ func closeListeners(listeners []net.Listener) {
 	}
 }
 
-func serveListenersUntilSignal(ctx context.Context, listeners []net.Listener, ports []int, tlsConfig *tls.Config, tlsSettings tlsSettings, rootHealthAlias bool, stats *healthStatsCollector, handler http.Handler, updateReady ...func() error) error {
+func serveListenersUntilSignal(ctx context.Context, listeners []net.Listener, ports []int, tlsConfig *tls.Config, tlsSettings tlsSettings, rootHealthAlias bool, stats *healthStatsCollector, handler http.Handler, readTimeout, writeTimeout time.Duration, updateReady func() error, onReady func(), onShutdown func(string)) error {
 	errCh := make(chan error, len(listeners))
 	servers := make([]*http.Server, 0, len(listeners))
 	for index, listener := range listeners {
 		listenerHandler := handler
-		if tlsSettings.acme != nil && len(listeners) == 2 && index == 0 && tlsSettings.letsEncrypt.challenge == "http-01" {
+		if tlsSettings.acme != nil && len(listeners) == 2 && index == 0 {
 			listenerHandler = tlsSettings.acme.HTTPHandler(listenerHandler)
 		}
 		useTLS := tlsConfig != nil && (len(listeners) == 1 || index == len(listeners)-1)
@@ -3872,7 +5815,7 @@ func serveListenersUntilSignal(ctx context.Context, listeners []net.Listener, po
 			listenerHandler = hstsHandler(listenerHandler, tlsSettings)
 		}
 		listenerHandler = stats.trackRequests(listenerHandler)
-		server := &http.Server{Handler: listenerHandler, ReadHeaderTimeout: 10 * time.Second, ConnState: stats.connectionState}
+		server := &http.Server{Handler: listenerHandler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: readTimeout, WriteTimeout: writeTimeout, ConnState: stats.connectionState}
 		servers = append(servers, server)
 		if useTLS {
 			server.TLSConfig = tlsConfig
@@ -3893,14 +5836,14 @@ func serveListenersUntilSignal(ctx context.Context, listeners []net.Listener, po
 			return fmt.Errorf("initial ACME certificate request failed: %w", err)
 		}
 	}
-	if len(updateReady) > 0 && updateReady[0] != nil {
+	if updateReady != nil {
 		deadline := time.Now().Add(60 * time.Second)
 		for {
 			probeContext, cancel := context.WithTimeout(ctx, 2*time.Second)
 			err := schedulerSelfHealthCheck(probeContext, listeners, tlsConfig, true)
 			cancel()
 			if err == nil {
-				if err := updateReady[0](); err != nil {
+				if err := updateReady(); err != nil {
 					return err
 				}
 				break
@@ -3917,20 +5860,60 @@ func serveListenersUntilSignal(ctx context.Context, listeners []net.Listener, po
 			}
 		}
 	}
+	if onReady != nil {
+		onReady()
+	}
 	select {
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		var shutdownErr error
-		for _, server := range servers {
-			if err := server.Shutdown(shutdownCtx); err != nil && shutdownErr == nil {
-				shutdownErr = err
-			}
+		shutdownErr := shutdownHTTPServers(servers, 10*time.Second)
+		if shutdownErr == nil && onShutdown != nil {
+			onShutdown("signal")
 		}
 		return shutdownErr
 	case err := <-errCh:
 		return err
 	}
+}
+
+func shutdownHTTPServers(servers []*http.Server, timeout time.Duration) error {
+	if len(servers) == 0 {
+		return nil
+	}
+	shutdownContext, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	results := make(chan error, len(servers))
+	for _, server := range servers {
+		go func(server *http.Server) { results <- server.Shutdown(shutdownContext) }(server)
+	}
+	for range servers {
+		select {
+		case err := <-results:
+			if err == nil || errors.Is(err, http.ErrServerClosed) {
+				continue
+			}
+			closeErr := forceCloseHTTPServers(servers)
+			if errors.Is(err, context.DeadlineExceeded) {
+				return errors.Join(context.DeadlineExceeded, closeErr)
+			}
+			return errors.Join(errors.New("graceful server shutdown failed"), closeErr)
+		case <-shutdownContext.Done():
+			return errors.Join(shutdownContext.Err(), forceCloseHTTPServers(servers))
+		}
+	}
+	return nil
+}
+
+func forceCloseHTTPServers(servers []*http.Server) error {
+	failed := false
+	for _, server := range servers {
+		if err := server.Close(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			failed = true
+		}
+	}
+	if failed {
+		return errors.New("force-closing server listeners failed")
+	}
+	return nil
 }
 
 func isAppContainer() bool {

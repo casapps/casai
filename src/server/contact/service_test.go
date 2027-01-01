@@ -7,6 +7,7 @@ import (
 	"crypto/cipher"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +81,20 @@ func TestSecurityReportFieldsAndReviewDigestCoverReportData(t *testing.T) {
 	}
 }
 
+func TestValidSecurityIDAcceptsPreviousInstallationSecretDuringGrace(t *testing.T) {
+	previous := []byte(strings.Repeat("p", 32))
+	current := []byte(strings.Repeat("c", 32))
+	securityID := security.GenerateSecurityID(previous, time.Now())
+	service := &Service{options: Options{InstallationSecret: current, PreviousInstallationSecret: previous, PreviousInstallationSecretUntil: time.Now().Add(7 * 24 * time.Hour)}}
+	if !service.validSecurityID(securityID) {
+		t.Fatal("previous installation secret was rejected during grace")
+	}
+	service.options.PreviousInstallationSecretUntil = time.Now().Add(-time.Second)
+	if service.validSecurityID(securityID) {
+		t.Fatal("previous installation secret was accepted after grace")
+	}
+}
+
 func TestIncompleteCaptchaProviderWarnsWithOnlyMissingKeysAndFallsBack(t *testing.T) {
 	var warnings []string
 	service := &Service{options: Options{
@@ -91,7 +107,7 @@ func TestIncompleteCaptchaProviderWarnsWithOnlyMissingKeysAndFallsBack(t *testin
 	if provider != "simple" {
 		t.Fatalf("provider = %q, want simple", provider)
 	}
-	if strings.Join(warnings, ",") != "page.contact.captcha_site_key,page.contact.captcha_secret_key" {
+	if strings.Join(warnings, ",") != "page.contact.captcha.site_key,page.contact.captcha.secret_key" {
 		t.Fatalf("warnings = %q", strings.Join(warnings, ","))
 	}
 }
@@ -500,25 +516,118 @@ func TestSMTPTextAndAttachmentDelivery(t *testing.T) {
 	}()
 	port := listener.Addr().(*net.TCPAddr).Port
 	settings := map[string]any{"notify": map[string]any{"email": map[string]any{
-		"smtp_host": "127.0.0.1", "smtp_port": port, "smtp_tls": "none",
-		"from_email": "noreply@example.test", "from_name": "CasAI Reports",
+		"smtp": map[string]any{"host": "", "port": port, "tls": map[string]any{"mode": "none"}},
+		"from": map[string]any{"address": "noreply@example.test", "name": "CasAI Reports"},
 	}}}
+	runtime := NewSMTPRuntime()
+	runtime.set("127.0.0.1", strconv.Itoa(port), "none")
 	ctx := context.Background()
-	if err := sendSMTPText(settings, ctx, "moderator@example.test", "reporter@example.test", "Report\nInjected: no", "Report body"); err != nil {
+	if err := sendSMTPTextWithRuntime(settings, ctx, "moderator@example.test", "reporter@example.test", "Report Injected: no", "Report body", runtime); err != nil {
 		t.Fatalf("sendSMTPText() error = %v", err)
 	}
-	if err := sendSMTPAttachment(settings, ctx, "moderator@example.test", "Encrypted report", "Encrypted notice", "security-report.asc", []byte("ciphertext")); err != nil {
+	if err := sendSMTPAttachmentWithRuntime(settings, ctx, "moderator@example.test", "Encrypted report", "Encrypted notice", "security-report.asc", []byte("ciphertext"), runtime); err != nil {
 		t.Fatalf("sendSMTPAttachment() error = %v", err)
 	}
+	if err := sendSMTPTextWithRuntime(settings, ctx, "moderator@example.test", "reporter@example.test", "Report\nBcc: attacker@example.test", "Report body", runtime); err == nil {
+		t.Fatal("SMTP message with a line break in its subject was accepted")
+	}
 	textMessage, attachmentMessage := <-received, <-received
-	if !strings.Contains(textMessage, "Subject: Report Injected: no") || !strings.Contains(textMessage, "Report body") || !strings.Contains(textMessage, "Reply-To: reporter@example.test") {
+	if !strings.Contains(textMessage, "Subject: Report Injected: no") || !strings.Contains(textMessage, "Date: ") || !strings.Contains(textMessage, "Message-ID: <") || !strings.Contains(textMessage, "Auto-Submitted: auto-generated") || !strings.Contains(textMessage, "multipart/alternative") || !strings.Contains(textMessage, "Reply-To: <reporter@example.test>") {
 		t.Fatalf("text mail was not formatted safely: %s", textMessage)
 	}
-	if !strings.Contains(attachmentMessage, "multipart/mixed") || !strings.Contains(attachmentMessage, "security-report.asc") || !strings.Contains(attachmentMessage, "Y2lwaGVydGV4dA==") {
+	if !strings.Contains(attachmentMessage, "multipart/mixed") || !strings.Contains(attachmentMessage, "multipart/alternative") || !strings.Contains(attachmentMessage, "security-report.asc") || !strings.Contains(attachmentMessage, "Y2lwaGVydGV4dA==") || !strings.Contains(attachmentMessage, "Auto-Submitted: auto-generated") {
 		t.Fatalf("attachment mail is incomplete: %s", attachmentMessage)
 	}
 	if err := sendSMTPText(map[string]any{}, ctx, "bad recipient", "", "subject", "body"); err == nil {
 		t.Fatal("unconfigured SMTP sender was accepted")
+	}
+	if err := sendSMTPTextWithRuntime(settings, ctx, "moderator@example.test", "", "subject", "body", NewSMTPRuntime()); err == nil {
+		t.Fatal("unavailable runtime SMTP endpoint was accepted")
+	}
+}
+
+func TestImplicitTLSSMTPDialHonorsCallerCancellation(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	accepted := make(chan struct{})
+	go func() {
+		connection, acceptErr := listener.Accept()
+		if acceptErr == nil {
+			close(accepted)
+			defer func() { _ = connection.Close() }()
+			buffer := make([]byte, 1)
+			_, _ = connection.Read(buffer)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	settings := map[string]any{"notify": map[string]any{"email": map[string]any{"smtp": map[string]any{"host": "127.0.0.1", "port": fmt.Sprint(listener.Addr().(*net.TCPAddr).Port), "tls": map[string]any{"mode": "tls"}}}}}
+	err = sendSMTPMessage(settings, ctx, "to@example.test", "from@example.test", "127.0.0.1", fmt.Sprint(listener.Addr().(*net.TCPAddr).Port), "", "", []byte("Subject: test\r\n\r\nbody\r\n"))
+	if err == nil {
+		t.Fatal("sendSMTPMessage() succeeded without a TLS server")
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("implicit TLS send took %s after caller cancellation", elapsed)
+	}
+	select {
+	case <-accepted:
+	case <-time.After(time.Second):
+		t.Fatal("SMTP connection was not accepted")
+	}
+}
+
+func TestSMTPAutoModeNeverSendsCredentialsWithoutTLS(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	commands := make(chan string, 4)
+	go func() {
+		connection, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer func() { _ = connection.Close() }()
+		reader := bufio.NewScanner(connection)
+		writer := bufio.NewWriter(connection)
+		_, _ = writer.WriteString("220 local relay\r\n")
+		_ = writer.Flush()
+		for reader.Scan() {
+			line := reader.Text()
+			commands <- line
+			if strings.HasPrefix(line, "EHLO ") {
+				_, _ = writer.WriteString("250-localhost\r\n250 OK\r\n")
+			} else {
+				_, _ = writer.WriteString("221 bye\r\n")
+			}
+			_ = writer.Flush()
+			if line == "QUIT" {
+				return
+			}
+		}
+	}()
+	settings := map[string]any{"notify": map[string]any{"email": map[string]any{
+		"smtp": map[string]any{"host": "127.0.0.1", "port": listener.Addr().(*net.TCPAddr).Port, "tls": map[string]any{"mode": "auto"}, "user": "mailer", "password": "secret"},
+		"from": map[string]any{"address": "noreply@example.test"},
+	}}}
+	err = sendSMTPText(settings, context.Background(), "recipient@example.test", "", "Subject", "Body")
+	if err == nil || !strings.Contains(err.Error(), "requires TLS") {
+		t.Fatalf("sendSMTPText() error = %v, want TLS-required failure", err)
+	}
+	for {
+		select {
+		case command := <-commands:
+			if strings.HasPrefix(command, "AUTH ") {
+				t.Fatal("SMTP credentials were sent without TLS")
+			}
+		default:
+			return
+		}
 	}
 }
 

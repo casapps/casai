@@ -238,8 +238,8 @@ func SnapshotSources(ctx context.Context, options SnapshotOptions) ([]FileSource
 		}
 	}
 	for _, setting := range []struct{ key, name string }{
-		{"cache.tls_ca", "tls/cache-ca"}, {"cache.tls_cert", "tls/cache-cert"}, {"cache.tls_key", "tls/cache-key"},
-		{"log.syslog.tls_ca_file", "tls/syslog-ca"}, {"log.syslog.tls_client_cert_file", "tls/syslog-client-cert"}, {"log.syslog.tls_client_key_file", "tls/syslog-client-key"},
+		{"db.cache.tls.ca", "tls/cache-ca"}, {"db.cache.tls.cert", "tls/cache-cert"}, {"db.cache.tls.key", "tls/cache-key"},
+		{"logging.syslog.tls.ca", "tls/syslog-ca"}, {"logging.syslog.tls.cert", "tls/syslog-client-cert"}, {"logging.syslog.tls.key", "tls/syslog-client-key"},
 	} {
 		if path := stringAt(options.Values, setting.key); path != "" {
 			if err := addFile(resolveSnapshotPath(options.ConfigDir, path), setting.name); err != nil {

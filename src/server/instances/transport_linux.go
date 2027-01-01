@@ -140,7 +140,7 @@ func (server *UserBroker) accept() {
 			_ = connection.Close()
 			continue
 		}
-		go server.broker.ServeConn(connection, userRecord.Username)
+		go server.broker.serveConnWithUID(connection, userRecord.Username, userRecord.Uid)
 	}
 }
 

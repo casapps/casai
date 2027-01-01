@@ -35,11 +35,16 @@ type CounterStore interface {
 	Increment(context.Context, string, time.Duration) (int64, error)
 }
 
+type Resettable interface {
+	Reset(context.Context) error
+}
+
 type Config struct {
 	Type, URL, Host, Username, Password, Prefix string
 	Port, Database, PoolSize, MinIdle           int
 	Timeout, TTL                                time.Duration
 	TLS, TLSSkipVerify                          bool
+	TLSMode                                     string
 	TLSCA, TLSCert, TLSKey                      string
 	MaxMemoryEntries                            int
 }
@@ -168,6 +173,17 @@ func (store *Memory) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
+func (store *Memory) Reset(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.entries = make(map[string]*list.Element)
+	store.lru.Init()
+	return nil
+}
+
 func (store *Memory) Increment(ctx context.Context, key string, ttl time.Duration) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -235,6 +251,7 @@ func (noStore) Get(ctx context.Context, _ string) ([]byte, error) {
 }
 func (noStore) Set(ctx context.Context, _ string, _ []byte, _ time.Duration) error { return ctx.Err() }
 func (noStore) Delete(ctx context.Context, _ string) error                         { return ctx.Err() }
+func (noStore) Reset(ctx context.Context) error                                    { return ctx.Err() }
 func (noStore) Ping(ctx context.Context) error                                     { return ctx.Err() }
 func (noStore) Close() error                                                       { return nil }
 
@@ -286,6 +303,22 @@ func (store *Failover) Delete(ctx context.Context, key string) error {
 		store.activateFallback()
 		return store.fallback.Delete(ctx, key)
 	}
+}
+
+func (store *Failover) Reset(ctx context.Context) error {
+	primary, primaryOK := store.primary.(Resettable)
+	fallback, fallbackOK := store.fallback.(Resettable)
+	if !primaryOK || !fallbackOK {
+		return errors.New("cache store does not support application reset")
+	}
+	primaryErr := primary.Reset(ctx)
+	fallbackErr := fallback.Reset(ctx)
+	if primaryErr != nil {
+		store.activateFallback()
+	} else {
+		store.active.Store(false)
+	}
+	return errors.Join(primaryErr, fallbackErr)
 }
 
 func (store *Failover) Increment(ctx context.Context, key string, ttl time.Duration) (int64, error) {
@@ -350,6 +383,27 @@ func (store *redisStore) Set(ctx context.Context, key string, value []byte, ttl 
 func (store *redisStore) Delete(ctx context.Context, key string) error {
 	return store.client.Del(ctx, store.prefix+key).Err()
 }
+func (store *redisStore) Reset(ctx context.Context) error {
+	if store.prefix == "" {
+		return errors.New("cache reset requires a non-empty application key prefix")
+	}
+	var cursor uint64
+	for {
+		keys, next, err := store.client.Scan(ctx, cursor, store.prefix+"*", 250).Result()
+		if err != nil {
+			return err
+		}
+		if len(keys) > 0 {
+			if err := store.client.Del(ctx, keys...).Err(); err != nil {
+				return err
+			}
+		}
+		cursor = next
+		if cursor == 0 {
+			return nil
+		}
+	}
+}
 func (store *redisStore) Increment(ctx context.Context, key string, ttl time.Duration) (int64, error) {
 	value, err := store.client.Incr(ctx, store.prefix+key).Result()
 	if err != nil {
@@ -366,6 +420,10 @@ func (store *redisStore) Ping(ctx context.Context) error { return store.client.P
 func (store *redisStore) Close() error                   { return store.client.Close() }
 
 func newRedisClient(cfg Config) (*redis.Client, error) {
+	tlsMode := strings.ToLower(strings.TrimSpace(cfg.TLSMode))
+	if tlsMode != "" && tlsMode != "off" && tlsMode != "require" && tlsMode != "verify-ca" && tlsMode != "verify-full" {
+		return nil, errors.New("invalid cache TLS mode")
+	}
 	options := &redis.Options{Network: "tcp", Addr: net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)), Username: cfg.Username, Password: cfg.Password, DB: cfg.Database, PoolSize: cfg.PoolSize, MinIdleConns: cfg.MinIdle, DialTimeout: cfg.Timeout, ReadTimeout: cfg.Timeout, WriteTimeout: cfg.Timeout}
 	if cfg.Port <= 0 {
 		options.Addr = net.JoinHostPort(cfg.Host, "6379")
@@ -406,11 +464,23 @@ func newRedisClient(cfg Config) (*redis.Client, error) {
 	if cfg.MinIdle > 0 {
 		options.MinIdleConns = cfg.MinIdle
 	}
-	if cfg.TLS || options.TLSConfig != nil {
-		tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: cfg.TLSSkipVerify}
+	if tlsMode == "off" {
+		options.TLSConfig = nil
+	}
+	if tlsMode == "" && options.TLSConfig != nil {
+		tlsMode = "require"
+	}
+	if cfg.TLS && tlsMode == "" {
+		tlsMode = "require"
+	}
+	if tlsMode != "off" && (tlsMode != "" || options.TLSConfig != nil) {
+		verifyFull := tlsMode == "verify-full" || tlsMode == ""
+		verifyCA := tlsMode == "verify-ca"
+		verifyPeer := tlsMode == "verify-ca" || tlsMode == "verify-full" || tlsMode == ""
+		tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: !verifyFull || cfg.TLSSkipVerify}
 		if options.TLSConfig != nil {
 			tlsConfig = options.TLSConfig.Clone()
-			tlsConfig.InsecureSkipVerify = cfg.TLSSkipVerify
+			tlsConfig.InsecureSkipVerify = !verifyFull || cfg.TLSSkipVerify
 		}
 		if cfg.TLSCA != "" {
 			contents, err := os.ReadFile(cfg.TLSCA)
@@ -428,6 +498,19 @@ func newRedisClient(cfg Config) (*redis.Client, error) {
 				return nil, errors.New("cache TLS CA file contains no valid certificates")
 			}
 			tlsConfig.RootCAs = roots
+		}
+		if verifyCA && verifyPeer {
+			tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
+				if len(state.PeerCertificates) == 0 {
+					return errors.New("cache TLS peer sent no certificate")
+				}
+				intermediates := x509.NewCertPool()
+				for _, certificate := range state.PeerCertificates[1:] {
+					intermediates.AddCert(certificate)
+				}
+				_, err := state.PeerCertificates[0].Verify(x509.VerifyOptions{Roots: tlsConfig.RootCAs, Intermediates: intermediates, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
+				return err
+			}
 		}
 		if cfg.TLSCert != "" || cfg.TLSKey != "" {
 			if cfg.TLSCert == "" || cfg.TLSKey == "" {

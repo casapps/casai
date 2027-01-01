@@ -4,6 +4,15 @@ Locale catalogs are JSON files under `src/common/i18n/locales/`. English in
 `en.json` is the source catalog. The current catalogs are Arabic, German,
 English, Spanish, French, and Italian.
 
+| Code | Language | Direction | Plural categories |
+|---|---|---|---|
+| `en` | English | `ltr` | `one`, `other` |
+| `es` | Spanish | `ltr` | `one`, `other` |
+| `fr` | French | `ltr` | `one`, `other` |
+| `ar` | Arabic | `rtl` | `zero`, `one`, `two`, `few`, `many`, `other` |
+| `de` | German | `ltr` | `one`, `other` |
+| `it` | Italian | `ltr` | `one`, `many`, `other` |
+
 ## Updating a translation
 
 1. Copy the English key and message structure into the target locale.

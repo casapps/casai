@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	graphqlserver "github.com/casapps/casai/src/graphql"
 	"github.com/casapps/casai/src/server/api"
 	"github.com/casapps/casai/src/server/auth"
 	"github.com/casapps/casai/src/server/database"
@@ -77,6 +76,32 @@ func NewHandlerWithAuthenticator(enabled bool, authenticator api.Authenticator) 
 
 // NewHandlerWithOptions builds the public handler with runtime page configuration.
 func NewHandlerWithOptions(enabled bool, authenticator api.Authenticator, pageOptions web.Options) http.Handler {
+	handler, _ := newHandlerWithRouteInventory(enabled, authenticator, pageOptions)
+	return handler
+}
+
+func suppressHeadBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodHead {
+			next.ServeHTTP(writer, request)
+			return
+		}
+		next.ServeHTTP(headResponseWriter{ResponseWriter: writer}, request)
+	})
+}
+
+type headResponseWriter struct {
+	http.ResponseWriter
+}
+
+func (writer headResponseWriter) Write([]byte) (int, error) {
+	return 0, nil
+}
+
+func newHandlerWithRouteInventory(enabled bool, authenticator api.Authenticator, pageOptions web.Options) (http.Handler, []api.Route) {
+	if !pageOptions.CORSConfigured && pageOptions.CORSPolicy == "" {
+		pageOptions.CORSPolicy = "*"
+	}
 	version := pageOptions.Version
 	if version == "" {
 		version = "devel"
@@ -87,7 +112,7 @@ func NewHandlerWithOptions(enabled bool, authenticator api.Authenticator, pageOp
 			return err == nil && actor.Kind == auth.KindOperator && actor.Scope == auth.ScopeGlobal
 		}
 	}
-	registry := api.NewRegistry(api.Options{ProjectName: "casai", Version: version, APIVersion: "v1", Authenticator: authenticator, PublicURLs: pageOptions.PublicURLs, MCPOrigins: append([]string(nil), pageOptions.MCPOrigins...), AuthenticationAttempt: pageOptions.AuthenticationAttempt, AuthenticationResult: pageOptions.AuthenticationResult})
+	registry := api.NewRegistry(api.Options{ProjectName: "casai", Version: version, APIVersion: "v1", Authenticator: authenticator, PublicURLs: pageOptions.PublicURLs, MCPOrigins: append([]string(nil), pageOptions.MCPOrigins...), AuthenticationAttempt: pageOptions.AuthenticationAttempt, AuthenticationResult: pageOptions.AuthenticationResult, AuthenticationFailure: pageOptions.AuthenticationFailure})
 	if err := registry.RegisterTemplateRoutes(); err != nil {
 		panic(err)
 	}
@@ -159,58 +184,40 @@ func NewHandlerWithOptions(enabled bool, authenticator api.Authenticator, pageOp
 			}
 		}
 		if slug == "contact" {
-			requestSchema := &api.DataSchema{Type: "object", Required: []string{"type", "name", "email", "subject", "message", "form_token"}, AdditionalProperties: &api.DataSchema{Type: "string"}}
+			requestSchema := &api.DataSchema{Type: "object", Required: []string{"type", "name", "email", "form_token"}, Properties: map[string]api.DataSchema{
+				"type": {Type: "string"}, "name": {Type: "string"}, "email": {Type: "string"}, "subject": {Type: "string"}, "message": {Type: "string"},
+				"form_token": {Type: "string"}, "review_token": {Type: "string"}, "confirmed": {Type: "boolean"},
+				"captcha_response": {Type: "string"}, "captcha_id": {Type: "string"}, "captcha_answer": {Type: "string"},
+			}, AdditionalProperties: &api.DataSchema{Type: "string"}}
 			responseSchema := api.DataSchema{Type: "object", Required: []string{"ok", "data"}, Properties: map[string]api.DataSchema{"ok": {Type: "boolean"}, "data": {Type: "object", Properties: map[string]api.DataSchema{"review": {Type: "object"}, "review_token": {Type: "string"}, "confirm_after_seconds": {Type: "integer"}, "message": {Type: "string"}}}}}
 			if err := registry.Register(api.Route{Path: "/api/v1/server/contact", Method: http.MethodPost, Handler: publicRoute, Description: "submit a contact report", Contract: api.APIContract{OperationID: "submitContactReport", Summary: "Submit a report for review and confirmation", Tags: []string{"public", "contact"}, RequestBody: requestSchema, RequestContentTypes: []string{"application/json"}, Responses: map[string]api.ResponseContract{"200": {Description: "Review or submission result", ContentType: "application/json", Schema: responseSchema}, "422": {Description: "The report failed validation", ContentType: "application/json"}, "429": {Description: "Contact rate limit exceeded", ContentType: "application/json"}, "503": {Description: "Contact delivery unavailable", ContentType: "application/json"}}}}); err != nil {
 				panic(err)
 			}
 		}
 	}
-	openAPISpecification := func() ([]byte, error) {
-		specification, err := api.BuildOpenAPI(registry.Routes(), api.OpenAPIOptions{Title: "casai API", Version: version, APIVersion: "v1"})
-		if err != nil {
-			return nil, err
-		}
-		return api.FilterServedOpenAPI(specification, nil)
-	}
-	pageOptions.OpenAPISpecFor = func(*http.Request) []byte {
-		specification, err := openAPISpecification()
-		if err != nil {
-			return nil
-		}
-		return specification
-	}
-	openAPI := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		specification, err := openAPISpecification()
-		if err != nil {
-			_ = api.WriteError(writer, http.StatusInternalServerError, "INTERNAL_ERROR", "API specification is unavailable", nil)
-			return
-		}
-		writer.Header().Set("Content-Type", "application/json; charset=utf-8")
-		writer.Header().Set("Cache-Control", "no-store")
-		writer.WriteHeader(http.StatusOK)
-		if request.Method != http.MethodHead {
-			_, _ = writer.Write(specification)
-		}
-	})
-	openAPISchema := api.DataSchema{Type: "object", Properties: map[string]api.DataSchema{
-		"openapi": {Type: "string"},
-		"info":    {Type: "object", Properties: map[string]api.DataSchema{"title": {Type: "string"}, "version": {Type: "string"}}},
-		"servers": {Type: "array", Items: &api.DataSchema{Type: "object", Properties: map[string]api.DataSchema{"url": {Type: "string", Format: "uri"}}}},
-		"paths":   {Type: "object", AdditionalProperties: &api.DataSchema{Type: "object"}},
+	preferenceData := api.DataSchema{Type: "object", Required: []string{"theme", "lang", "prefs"}, Properties: map[string]api.DataSchema{
+		"theme":            {Type: "string", Enum: []string{"dark", "light", "auto"}},
+		"lang":             {Type: "string"},
+		"prefs":            {Type: "object", AdditionalProperties: &api.DataSchema{Type: "string"}},
+		"url":              {Type: "string"},
+		"code":             {Type: "string"},
+		"applied":          {Type: "array", Items: &api.DataSchema{Type: "string"}},
+		"ignored":          {Type: "array", Items: &api.DataSchema{Type: "string"}},
+		"consent_required": {Type: "boolean"},
 	}}
-	if err := registry.Register(api.Route{Path: "/api/v1/server/swagger", Method: http.MethodGet, Handler: openAPI, HeadHandler: openAPI, Description: "generated OpenAPI 3.1 document", Contract: api.APIContract{OperationID: "getOpenAPI", Summary: "OpenAPI specification", Tags: []string{"documentation"}, GraphQLSkip: "Document", Responses: map[string]api.ResponseContract{"200": {Description: "Current REST API specification", ContentType: "application/json", Schema: openAPISchema}}}}); err != nil {
-		panic(err)
-	}
-	if err := registry.Register(api.Route{Path: "/api/swagger", Method: http.MethodGet, Handler: openAPI, HeadHandler: openAPI, AliasOf: "/api/v1/server/swagger", Description: "unversioned OpenAPI alias", Contract: api.APIContract{OperationID: "getOpenAPIAlias", Summary: "OpenAPI specification alias", Tags: []string{"documentation"}, Unlisted: true, Responses: map[string]api.ResponseContract{"200": {Description: "Current REST API specification", ContentType: "application/json", Schema: openAPISchema}}}}); err != nil {
-		panic(err)
-	}
-	graphqlExecutor, err := graphqlserver.NewExecutor(registry)
-	if err != nil {
-		panic(err)
-	}
-	if err := registry.RegisterGraphQLRoutes(graphqlExecutor); err != nil {
-		panic(err)
+	preferenceResponse := api.DataSchema{Type: "object", Required: []string{"ok", "data"}, Properties: map[string]api.DataSchema{
+		"ok": {Type: "boolean"}, "data": preferenceData,
+	}}
+	preferenceRequest := &api.DataSchema{Type: "object", AdditionalProperties: &api.DataSchema{Type: "string"}}
+	for _, route := range []api.Route{
+		{Path: "/api/v1/server/preferences", Method: http.MethodGet, Handler: publicRoute, HeadHandler: publicRoute, Description: "current guest preferences", Contract: api.APIContract{OperationID: "getPreferences", Summary: "Read guest preferences", Tags: []string{"server", "preferences"}, Responses: map[string]api.ResponseContract{"200": {Description: "Effective preference values", Schema: preferenceResponse}}}},
+		{Path: "/api/v1/server/preferences", Method: http.MethodPost, Handler: publicRoute, Description: "update guest preferences", Contract: api.APIContract{OperationID: "updatePreferences", Summary: "Update guest preferences", Tags: []string{"server", "preferences"}, RequestBody: preferenceRequest, RequestContentTypes: []string{"application/json", "application/x-www-form-urlencoded"}, Responses: map[string]api.ResponseContract{"200": {Description: "Preference update result", Schema: preferenceResponse}, "400": {Description: "Invalid request", Schema: api.DataSchema{Type: "object"}}, "422": {Description: "No valid preferences were supplied", Schema: api.DataSchema{Type: "object"}}}}},
+		{Path: "/api/v1/server/preferences/sync", Method: http.MethodGet, Handler: publicRoute, HeadHandler: publicRoute, Description: "export guest preferences", Contract: api.APIContract{OperationID: "getPreferencesSync", Summary: "Export guest preferences", Tags: []string{"server", "preferences"}, Responses: map[string]api.ResponseContract{"200": {Description: "Preferences and portable export values", Schema: preferenceResponse}}}},
+		{Path: "/api/v1/server/preferences/sync/import", Method: http.MethodGet, Handler: publicRoute, HeadHandler: publicRoute, StateChangingGet: true, Description: "import guest preferences", Contract: api.APIContract{OperationID: "importPreferences", Summary: "Import guest preferences", Tags: []string{"server", "preferences"}, Responses: map[string]api.ResponseContract{"200": {Description: "Applied and ignored preference values", Schema: preferenceResponse}}}},
+	} {
+		if err := registry.Register(route); err != nil {
+			panic(err)
+		}
 	}
 	if pageOptions.MCPURL == "" {
 		pageOptions.MCPURL = "/api/v1/server/mcp"
@@ -263,8 +270,10 @@ func NewHandlerWithOptions(enabled bool, authenticator api.Authenticator, pageOp
 			return reportingHeadersFor(request, pageOptions.PublicURLs, nil)
 		}
 	}
+	pageOptions.LLMSRoutes = registry.Routes()
 	public = web.NewHandler(pageOptions)
 	apiHandler := registry.Handler()
+	registeredRoutes := registry.Routes()
 	mux := http.NewServeMux()
 	mux.Handle("/api/", apiHandler)
 	mux.Handle("/mcp", apiHandler)
@@ -278,27 +287,81 @@ func NewHandlerWithOptions(enabled bool, authenticator api.Authenticator, pageOp
 		})
 	}
 	var handler http.Handler = mux
+	if pageOptions.DatabaseSyncing != nil {
+		next := handler
+		handler = http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			if request.Method != http.MethodGet && request.Method != http.MethodHead && request.Method != http.MethodOptions && pageOptions.DatabaseSyncing() {
+				writer.Header().Set("Retry-After", "5")
+				if strings.HasPrefix(request.URL.Path, "/api/") {
+					_ = api.WriteError(writer, http.StatusServiceUnavailable, "MAINTENANCE", "Service unavailable", map[string]any{"reason": "database_sync"})
+					return
+				}
+				writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				writer.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = writer.Write([]byte("The service is temporarily unavailable.\n"))
+				return
+			}
+			next.ServeHTTP(writer, request)
+		})
+	}
 	if pageOptions.GeoIPMiddleware != nil {
 		handler = pageOptions.GeoIPMiddleware(handler)
 	}
-	handler = PathSecurityMiddleware(handler)
-	handler = api.RequestIDMiddleware(nil)(handler)
+	if pageOptions.RateLimitMiddleware != nil {
+		handler = pageOptions.RateLimitMiddleware(handler)
+	}
+	if pageOptions.BlocklistMiddleware != nil {
+		handler = pageOptions.BlocklistMiddleware(handler)
+	}
+	if pageOptions.AllowlistMiddleware != nil {
+		handler = pageOptions.AllowlistMiddleware(handler)
+	}
+	handler = corsMiddleware(pageOptions.CORSPolicyFor, pageOptions.CORSPolicy, registeredRoutes, pageOptions, enabled)(handler)
+	handler = responseHeadersMiddleware(pageOptions.SecurityHeadersFor, pageOptions.ReportingHeadersFor)(handler)
+	headersFor := []func(*http.Request) http.Header{pageOptions.SecurityHeadersFor, pageOptions.ReportingHeadersFor}
+	handler = PathSecurityMiddleware(handler, headersFor...)
+	handler = URLNormalizeMiddleware(handler, headersFor...)
 	if pageOptions.MetricsMiddleware != nil {
 		handler = pageOptions.MetricsMiddleware(handler)
 	}
+	handler = auditUserAgentMiddleware(handler)
+	handler = api.RequestIDMiddleware(nil)(handler)
+	return suppressHeadBody(handler), registeredRoutes
+}
+
+func auditUserAgentMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		for _, configured := range []func(*http.Request) http.Header{pageOptions.SecurityHeadersFor, pageOptions.ReportingHeadersFor} {
-			if configured == nil {
-				continue
-			}
-			for name, values := range configured(request) {
-				for _, value := range values {
-					writer.Header().Set(name, value)
-				}
+		source := "web"
+		if request.URL.Path == "/mcp" {
+			source = "mcp"
+		} else if strings.HasPrefix(request.URL.Path, "/api/") {
+			source = "api"
+		}
+		ctx := database.WithAuditRequest(request.Context(), source, request.UserAgent())
+		next.ServeHTTP(writer, request.WithContext(ctx))
+	})
+}
+
+func responseHeadersMiddleware(configured ...func(*http.Request) http.Header) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			applyConfiguredResponseHeaders(writer, request, configured)
+			next.ServeHTTP(writer, request)
+		})
+	}
+}
+
+func applyConfiguredResponseHeaders(writer http.ResponseWriter, request *http.Request, configured []func(*http.Request) http.Header) {
+	for _, headersFor := range configured {
+		if headersFor == nil {
+			continue
+		}
+		for name, values := range headersFor(request) {
+			for _, value := range values {
+				writer.Header().Set(name, value)
 			}
 		}
-		handler.ServeHTTP(writer, request)
-	})
+	}
 }
 
 func registerMetricsRoutes(registry *api.Registry, options web.Options, authenticator api.Authenticator) error {
@@ -324,7 +387,7 @@ func registerMetricsRoutes(registry *api.Registry, options web.Options, authenti
 			mode = api.AuthPublic
 			authorize = nil
 		}
-		contract := api.APIContract{OperationID: "getMetrics" + strings.ToUpper(service.name[:1]) + service.name[1:], Summary: "Internal " + service.name + " metrics service", Tags: []string{"monitoring"}, Unlisted: true, GraphQLSkip: "Internal monitoring service"}
+		contract := api.APIContract{OperationID: "getMetrics" + strings.ToUpper(service.name[:1]) + service.name[1:], Summary: "Internal " + service.name + " metrics service", Tags: []string{"monitoring"}}
 		canonical := api.Route{Path: service.path, Method: http.MethodGet, Handler: service.handler, HeadHandler: service.handler, Auth: mode, Internal: true, Authorize: authorize, Description: contract.Summary, Contract: contract}
 		if err := registry.Register(canonical); err != nil {
 			return err
@@ -338,7 +401,6 @@ func registerMetricsRoutes(registry *api.Registry, options web.Options, authenti
 		for _, path := range aliases {
 			aliasContract := contract
 			aliasContract.OperationID += "Alias" + strconv.Itoa(len(path))
-			aliasContract.Unlisted = true
 			if err := registry.Register(api.Route{Path: path, Method: http.MethodGet, Handler: service.handler, HeadHandler: service.handler, AliasOf: service.path, Internal: true, Description: contract.Summary, Contract: aliasContract}); err != nil {
 				return err
 			}

@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -17,6 +19,17 @@ import (
 
 	"github.com/casapps/casai/src/common/i18n"
 )
+
+func TestSafeReturnToRejectsExternalAndAmbiguousTargets(t *testing.T) {
+	for _, target := range []string{"", "relative", "//evil.example", "/\\evil.example", "/server/about\\evil", "/server/about\r\nLocation: https://evil.example"} {
+		if got := safeReturnTo(target); got != "/server/preferences" {
+			t.Errorf("safeReturnTo(%q) = %q, want the local fallback", target, got)
+		}
+	}
+	if got := safeReturnTo("/server/about?tab=privacy#retention"); got != "/server/about?tab=privacy#retention" {
+		t.Fatalf("safeReturnTo() = %q, want the same-origin path and query", got)
+	}
+}
 
 func TestPublicPagesUseSharedShellAndLocale(t *testing.T) {
 	t.Parallel()
@@ -46,6 +59,204 @@ func TestPublicPagesUseSharedShellAndLocale(t *testing.T) {
 		if !strings.Contains(body, `dir="`+test.wantDir+`"`) || !strings.Contains(body, "/static/common.css") {
 			t.Errorf("GET %s omitted direction or shared stylesheets", test.path)
 		}
+	}
+}
+
+func TestHEADPagesDoNotIssueCSRFOrPreferenceCookiesOrContactChallenges(t *testing.T) {
+	contactCalls := 0
+	handler := NewHandler(Options{
+		ContactEnabled:    true,
+		ContactEnabledFor: func() bool { return true },
+		ContactPageFor: func(*http.Request, string, string) ContactPageData {
+			contactCalls++
+			return ContactPageData{Enabled: true, Type: "abuse"}
+		},
+	})
+	consent := url.QueryEscape(`{"essential":true,"preferences":true}`)
+	for _, path := range []string{"/server/contact?type=abuse", "/offline", "/server/not-a-page", "/?lang=es"} {
+		request := httptest.NewRequest(http.MethodHead, path, nil)
+		if strings.Contains(path, "lang=") {
+			request.Header.Set("Cookie", "cookie_consent="+consent)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Body.Len() != 0 || response.Header().Get("Set-Cookie") != "" {
+			t.Errorf("HEAD %s body=%q Set-Cookie=%q", path, response.Body.String(), response.Header().Get("Set-Cookie"))
+		}
+	}
+	if contactCalls != 0 {
+		t.Fatalf("HEAD contact page invoked challenge-producing callback %d times", contactCalls)
+	}
+	get := httptest.NewRecorder()
+	handler.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/server/contact?type=abuse", nil))
+	if get.Code != http.StatusOK || contactCalls != 1 {
+		t.Fatalf("GET contact page = %d and callback count %d", get.Code, contactCalls)
+	}
+}
+
+func TestPublicPageRouteInventoryHasReadOnlyHEADParity(t *testing.T) {
+	handler := NewHandler(Options{
+		ContactEnabled:    true,
+		ContactEnabledFor: func() bool { return true },
+		ContactPageFor: func(*http.Request, string, string) ContactPageData {
+			return ContactPageData{Enabled: true, Type: "abuse"}
+		},
+	})
+	paths := []string{"/", "/server/healthz", "/server/preferences", "/server/preferences/sync", "/server/contact", "/server/auth/login", "/server/agent", "/server/about", "/server/help", "/server/help/mcp", "/server/privacy", "/server/terms", "/server/dpo", "/server/security", "/server/security/policy", "/server/security/thanks"}
+	for _, slug := range PublicPageAPISlugs() {
+		paths = append(paths, "/server/"+slug)
+	}
+	for _, path := range paths {
+		get := httptest.NewRecorder()
+		handler.ServeHTTP(get, httptest.NewRequest(http.MethodGet, path, nil))
+		head := httptest.NewRecorder()
+		handler.ServeHTTP(head, httptest.NewRequest(http.MethodHead, path, nil))
+		if head.Code != get.Code || head.Body.Len() != 0 || head.Header().Get("Content-Type") != get.Header().Get("Content-Type") || head.Header().Get("Content-Language") != get.Header().Get("Content-Language") || head.Header().Get("Location") != get.Header().Get("Location") {
+			t.Errorf("GET/HEAD %s mismatch: GET=%d %#v; HEAD=%d %#v body=%q", path, get.Code, get.Header(), head.Code, head.Header(), head.Body.String())
+		}
+		if head.Header().Get("Set-Cookie") != "" || head.Header().Get("Clear-Site-Data") != "" {
+			t.Errorf("HEAD %s changed browser state: Set-Cookie=%q Clear-Site-Data=%q", path, head.Header().Get("Set-Cookie"), head.Header().Get("Clear-Site-Data"))
+		}
+	}
+}
+
+func TestLegacyLoginPageIsNotMounted(t *testing.T) {
+	handler := NewHandler(Options{AuthFor: func(*http.Request, string) AuthPageData {
+		return AuthPageData{LoginEnabled: true}
+	}})
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(method, "/server/login", nil))
+		if response.Code != http.StatusNotFound {
+			t.Errorf("%s /server/login returned %d, want 404", method, response.Code)
+		}
+		if method == http.MethodHead && response.Body.Len() != 0 {
+			t.Errorf("HEAD /server/login returned body %q", response.Body.String())
+		}
+	}
+}
+
+func TestPreferenceImportHeadDoesNotApplyCookieOrAPIChanges(t *testing.T) {
+	handler := NewHandler(Options{ProjectName: "casai", DefaultLanguage: "en"})
+	consent := url.QueryEscape(`{"essential":true,"preferences":true}`)
+	for _, path := range []string{
+		"/server/preferences/sync/import?theme=dark&lang=es",
+		"/api/v1/server/preferences/sync/import?theme=dark&lang=es",
+	} {
+		cookie := "cookie_consent=" + consent
+		headRequest := httptest.NewRequest(http.MethodHead, path, nil)
+		headRequest.Header.Set("Cookie", cookie)
+		head := httptest.NewRecorder()
+		handler.ServeHTTP(head, headRequest)
+		if head.Body.Len() != 0 || head.Header().Get("Set-Cookie") != "" {
+			t.Errorf("HEAD %s emitted body %q or Set-Cookie %q", path, head.Body.String(), head.Header().Get("Set-Cookie"))
+		}
+		getRequest := httptest.NewRequest(http.MethodGet, path, nil)
+		getRequest.Header.Set("Cookie", cookie)
+		get := httptest.NewRecorder()
+		handler.ServeHTTP(get, getRequest)
+		if head.Code != get.Code {
+			t.Errorf("HEAD %s status %d differs from GET status %d", path, head.Code, get.Code)
+		}
+		if path == "/api/v1/server/preferences/sync/import?theme=dark&lang=es" && get.Header().Get("Set-Cookie") == "" {
+			t.Errorf("GET %s did not apply preference cookies", path)
+		}
+		if path == "/server/preferences/sync/import?theme=dark&lang=es" && get.Header().Get("Location") == "" {
+			t.Errorf("GET %s did not return its import redirect", path)
+		}
+	}
+}
+
+func TestPublicFooterMatchesDefaultLinksAndLanguageAnchor(t *testing.T) {
+	t.Parallel()
+	handler := NewHandler(Options{
+		Version:               "1.2.3",
+		BuildTime:             "2026-12-27T12:00:00Z",
+		ContactEnabled:        true,
+		DocsURL:               "https://docs.example.test/casai",
+		PlatformRepositoryURL: "https://github.com/casapps/casai",
+	})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/server/preferences", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /server/preferences returned %d", response.Code)
+	}
+	body := response.Body.String()
+	for _, want := range []string{
+		`href="/server/about"`, `href="/server/privacy"`,
+		`href="/server/terms"`, `href="/server/help"`,
+		`href="https://docs.example.test/casai"`, `href="/server/preferences"`,
+		`href="/server/preferences#language" lang="en">English</a>`,
+		`target="_blank"`, `rel="noopener noreferrer"`, `Made with`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("public footer omitted %q", want)
+		}
+	}
+	if !strings.Contains(body, `id="language" name="lang"`) {
+		t.Fatal("language footer anchor does not target the language preference control")
+	}
+}
+
+func TestPublicFooterHidesDisabledContactLink(t *testing.T) {
+	t.Parallel()
+	handler := NewHandler(Options{})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET / returned %d", response.Code)
+	}
+	if strings.Contains(response.Body.String(), `href="/server/contact"`) {
+		t.Fatal("public footer linked to contact while the contact page is disabled")
+	}
+}
+
+func TestInstanceActionErrorsUseFrontendNegotiation(t *testing.T) {
+	t.Parallel()
+	handler := NewHandler(Options{
+		IsAuthenticated: func(*http.Request) bool { return true },
+		AuthFor: func(*http.Request, string) AuthPageData {
+			return AuthPageData{Authenticated: true, Instances: []InstanceData{{ID: "Build", Title: "Build", Surface: "TUI", StartedAt: time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)}}}
+		},
+		InstanceAction: http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+			http.Error(writer, "private broker detail", http.StatusServiceUnavailable)
+		}),
+	})
+	for _, test := range []struct {
+		name        string
+		path        string
+		accept      string
+		contentType string
+		want        string
+		unwanted    string
+	}{
+		{name: "html page", path: "/server/instances", accept: "text/html", contentType: "text/html", want: "Running instances", unwanted: "private broker detail"},
+		{name: "json rejected without paired API", path: "/server/instances", accept: "application/json", contentType: "application/json", want: `"error": "NOT_ACCEPTABLE"`, unwanted: "private broker detail"},
+		{name: "text representation", path: "/server/instances", accept: "text/plain", contentType: "text/plain", want: "Running instances", unwanted: "private broker detail"},
+		{name: "stream failure", path: "/server/instances/stream?instance=Build", accept: "text/html", contentType: "text/html", want: "<main", unwanted: "private broker detail"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, test.path, nil)
+			request.Header.Set("Accept", test.accept)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			wantStatus := http.StatusOK
+			switch test.name {
+			case "json rejected without paired API":
+				wantStatus = http.StatusNotAcceptable
+			case "stream failure":
+				wantStatus = http.StatusServiceUnavailable
+			}
+			if response.Code != wantStatus {
+				t.Fatalf("GET %s returned %d, want %d", test.path, response.Code, wantStatus)
+			}
+			if !strings.Contains(response.Header().Get("Content-Type"), test.contentType) {
+				t.Errorf("content type = %q, want %q", response.Header().Get("Content-Type"), test.contentType)
+			}
+			if !strings.Contains(response.Body.String(), test.want) || strings.Contains(response.Body.String(), test.unwanted) {
+				t.Errorf("unexpected negotiated error body: %q", response.Body.String())
+			}
+		})
 	}
 }
 
@@ -113,54 +324,196 @@ func TestAboutPageNegotiatedRepresentationsIncludeEmbeddedLicenses(t *testing.T)
 }
 
 func TestAccessibility(t *testing.T) {
+	identity := func(*http.Request) (AgentIdentity, bool) {
+		return AgentIdentity{Username: "alice", UID: "1001", TokenGeneration: 1, RelayID: "relay-one"}, true
+	}
 	options := Options{
 		ContactEnabled: true, Version: "1.2.3", BuildTime: "2026-12-27T12:00:00Z",
-		ContactPageFor: func(*http.Request, string, string) ContactPageData { return ContactPageData{Enabled: true} },
+		ContactPageFor:   func(*http.Request, string, string) ContactPageData { return ContactPageData{Enabled: true} },
+		IsAuthenticated:  func(*http.Request) bool { return true },
+		AuthFor:          func(*http.Request, string) AuthPageData { return AuthPageData{LoginEnabled: true} },
+		AgentIdentityFor: identity,
+		AgentService: NewAgentService(nil, identity, func(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
+			return json.RawMessage(`{"sockets":[]}`), nil
+		}),
+		SecurityReportStatusFor: func(*http.Request, bool) (SecurityReportStatusData, bool) {
+			return SecurityReportStatusData{TrackingID: "sec_0123456789abcdef", Status: "triaged", Severity: "high"}, true
+		},
 	}
 	handler := NewHandler(options)
-	routes := []string{"/", "/server/healthz", "/server/contact"}
+	routes := []string{
+		"/", "/offline", "/server/healthz", "/server/contact", "/server/preferences",
+		"/server/preferences/sync", "/server/auth/login", "/server/agent",
+		"/server/security/report/sec_0123456789abcdef",
+	}
 	for _, slug := range PublicPageAPISlugs() {
 		routes = append(routes, "/server/"+slug)
 	}
 	for _, route := range routes {
-		t.Run(strings.Trim(route, "/"), func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodGet, route, nil)
-			request.Header.Set("Accept", "text/html")
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			if response.Code != http.StatusOK {
-				t.Fatalf("GET %s returned %d", route, response.Code)
+		for _, language := range i18n.Languages() {
+			for _, theme := range []string{"dark", "light", "auto"} {
+				name := strings.Trim(route, "/") + "/" + language.Code + "/" + theme
+				t.Run(name, func(t *testing.T) {
+					request := httptest.NewRequest(http.MethodGet, route+"?lang="+language.Code, nil)
+					request.Header.Set("Accept", "text/html")
+					request.AddCookie(&http.Cookie{Name: "theme", Value: theme})
+					if route == "/server/agent" {
+						request.AddCookie(&http.Cookie{Name: agentSessionCookieName, Value: "accessibility-session"})
+					}
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					if response.Code != http.StatusOK {
+						t.Fatalf("GET %s returned %d", route, response.Code)
+					}
+					document, err := html.Parse(strings.NewReader(response.Body.String()))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := checkAccessibleHTML(document); err != nil {
+						t.Fatal(err)
+					}
+					root := findHTMLNode(document, func(node *html.Node) bool { return node.Type == html.ElementNode && node.Data == "html" })
+					if root == nil || htmlAttribute(root, "lang") != language.Code || htmlAttribute(root, "dir") != language.Direction || !strings.Contains(" "+htmlAttribute(root, "class")+" ", " theme-"+theme+" ") {
+						t.Fatalf("GET %s did not render language/direction/theme %s/%s/%s", route, language.Code, language.Direction, theme)
+					}
+				})
 			}
-			document, err := html.Parse(strings.NewReader(response.Body.String()))
-			if err != nil {
-				t.Fatal(err)
+		}
+	}
+}
+
+func TestResponsiveCSSUsesNamedMobileFirstBreakpoints(t *testing.T) {
+	files := []string{"../static/common.css", "../static/components.css", "../static/public.css"}
+	allowed := map[string]bool{
+		"(min-width: 640px)": true, "(min-width: 768px)": true,
+		"(min-width: 1024px)": true, "(min-width: 1280px)": true,
+		"(prefers-color-scheme: light)": true, "(prefers-reduced-motion: reduce)": true,
+		"(display-mode: standalone)": true,
+	}
+	for _, name := range files {
+		content, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		for _, query := range regexp.MustCompile(`@media\s*(\([^)]*\))`).FindAllStringSubmatch(string(content), -1) {
+			if !allowed[query[1]] {
+				t.Errorf("%s uses unnamed or desktop-first media query %s", name, query[1])
 			}
-			if err := checkAccessibleHTML(document); err != nil {
-				t.Fatal(err)
-			}
-		})
+		}
+	}
+	publicCSS, err := os.ReadFile("../static/public.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(publicCSS), ".preference-copy-row > * { width: 100%; }") {
+		t.Fatal("preference copy controls do not use full-width mobile base styles")
+	}
+	commonCSS, err := os.ReadFile("../static/common.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	componentsCSS, err := os.ReadFile("../static/components.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []struct {
+		name    string
+		content string
+		pattern string
+	}{
+		{"common.css", string(commonCSS), ":focus-visible {"},
+		{"common.css", string(commonCSS), "--size-md: 2.75rem;"},
+		{"components.css", string(componentsCSS), ".btn {"},
+		{"components.css", string(componentsCSS), ".btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); min-height: var(--size-md);"},
+		{"components.css", string(componentsCSS), ".input { width: 100%; min-height: var(--size-md);"},
+	} {
+		if !strings.Contains(required.content, required.pattern) {
+			t.Errorf("%s is missing keyboard focus or minimum touch-target rule %q", required.name, required.pattern)
+		}
+	}
+}
+
+func TestTextBrowserPagesRemainAccessibleAndContainNoScripts(t *testing.T) {
+	identity := func(*http.Request) (AgentIdentity, bool) {
+		return AgentIdentity{Username: "alice", UID: "1001", TokenGeneration: 1, RelayID: "relay-one"}, true
+	}
+	handler := NewHandler(Options{ContactEnabled: true, ContactPageFor: func(*http.Request, string, string) ContactPageData {
+		return ContactPageData{Enabled: true, Type: "abuse"}
+	}, SecurityReportStatusFor: func(*http.Request, bool) (SecurityReportStatusData, bool) {
+		return SecurityReportStatusData{TrackingID: "sec_0123456789abcdef", Status: "triaged", Severity: "high"}, true
+	}, IsAuthenticated: func(*http.Request) bool { return true }, AuthFor: func(*http.Request, string) AuthPageData { return AuthPageData{LoginEnabled: true} }, AgentIdentityFor: identity, AgentService: NewAgentService(nil, identity, func(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
+		return json.RawMessage(`{"sockets":[]}`), nil
+	})})
+	routes := []string{"/", "/offline", "/server/healthz", "/server/about", "/server/help", "/server/help/mcp", "/server/privacy", "/server/terms", "/server/dpo", "/server/security", "/server/security/policy", "/server/security/thanks", "/server/security/report/sec_0123456789abcdef", "/server/contact?type=abuse", "/server/preferences", "/server/preferences/sync", "/server/auth/login", "/server/agent"}
+	for _, route := range routes {
+		request := httptest.NewRequest(http.MethodGet, route, nil)
+		request.Header.Set("User-Agent", "Lynx/2.9.0")
+		if route == "/server/agent" {
+			request.AddCookie(&http.Cookie{Name: agentSessionCookieName, Value: "text-browser-session"})
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("text-browser GET %s returned %d: %s", route, response.Code, response.Body.String())
+		}
+		if strings.Contains(response.Body.String(), "<script") {
+			t.Errorf("text-browser GET %s included JavaScript", route)
+		}
+		document, err := html.Parse(strings.NewReader(response.Body.String()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkAccessibleHTML(document); err != nil {
+			t.Errorf("text-browser GET %s: %v", route, err)
+		}
+	}
+	for _, test := range []struct {
+		path string
+		want string
+	}{{"/server/preferences", `action="/server/preferences" method="post"`}, {"/server/contact?type=abuse", `action="/server/contact" method="post"`}} {
+		request := httptest.NewRequest(http.MethodGet, test.path, nil)
+		request.Header.Set("User-Agent", "Lynx/2.9.0")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if !strings.Contains(response.Body.String(), test.want) {
+			t.Errorf("text-browser GET %s omitted server-rendered interaction %q", test.path, test.want)
+		}
 	}
 }
 
 func checkAccessibleHTML(document *html.Node) error {
 	landmarks := map[string]bool{"header": false, "nav": false, "main": false, "footer": false}
 	mainContent := findHTMLNode(document, func(node *html.Node) bool { return node.Type == html.ElementNode && node.Data == "main" })
+	mainCount := 0
 	skipLink := false
+	skipNavigation := false
 	labels := make(map[string]bool)
 	ids := make(map[string]bool)
+	var ariaReferences []string
 	var controls []*html.Node
 	var images []*html.Node
 	var visit func(*html.Node, bool)
 	visit = func(node *html.Node, insideLabel bool) {
 		if node.Type == html.ElementNode {
+			if node.Data == "main" {
+				mainCount++
+			}
 			if _, ok := landmarks[node.Data]; ok {
 				landmarks[node.Data] = true
 			}
 			if node.Data == "a" && htmlAttribute(node, "href") == "#main-content" {
 				skipLink = true
 			}
+			if node.Data == "a" && htmlAttribute(node, "href") == "#navigation" {
+				skipNavigation = true
+			}
 			if id := htmlAttribute(node, "id"); id != "" {
 				ids[id] = true
+			}
+			for _, attribute := range []string{"aria-labelledby", "aria-describedby"} {
+				if reference := htmlAttribute(node, attribute); reference != "" {
+					ariaReferences = append(ariaReferences, reference)
+				}
 			}
 			if node.Data == "label" {
 				if target := htmlAttribute(node, "for"); target != "" {
@@ -188,6 +541,23 @@ func checkAccessibleHTML(document *html.Node) error {
 	if !skipLink {
 		return errors.New("skip link to #main-content is missing")
 	}
+	if !skipNavigation {
+		return errors.New("skip link to #navigation is missing")
+	}
+	body := findHTMLNode(document, func(node *html.Node) bool { return node.Type == html.ElementNode && node.Data == "body" })
+	if body == nil {
+		return errors.New("document body is missing")
+	}
+	var firstElement *html.Node
+	for child := body.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.ElementNode {
+			firstElement = child
+			break
+		}
+	}
+	if firstElement == nil || firstElement.Data != "a" || htmlAttribute(firstElement, "href") != "#main-content" {
+		return errors.New("skip to main content is not the first body control")
+	}
 	for landmark, exists := range landmarks {
 		if !exists {
 			return fmt.Errorf("%s landmark is missing", landmark)
@@ -205,8 +575,15 @@ func checkAccessibleHTML(document *html.Node) error {
 		}
 		return fmt.Errorf("%s control %q has no associated label", control.Data, htmlAttribute(control, "name"))
 	}
-	if mainContent == nil {
-		return errors.New("main landmark is missing")
+	for _, references := range ariaReferences {
+		for _, reference := range strings.Fields(references) {
+			if !ids[reference] {
+				return fmt.Errorf("ARIA reference %q has no matching element ID", reference)
+			}
+		}
+	}
+	if mainContent == nil || mainCount != 1 {
+		return fmt.Errorf("document has %d main landmarks; want exactly one", mainCount)
 	}
 	var headings []int
 	var collectHeadings func(*html.Node)
@@ -274,6 +651,19 @@ func TestAttachedInstancePageDoesNotUseTimedMetaRefresh(t *testing.T) {
 	if !strings.Contains(body, `data-js-instance-terminal`) || !strings.Contains(body, `href="/?instance=instance_01"`) {
 		t.Fatal("attached instance page omitted its terminal or manual refresh link")
 	}
+	if !strings.Contains(body, `data-js-terminal-form hidden`) || !strings.Contains(body, `data-js-terminal-status hidden`) {
+		t.Fatal("attached instance page exposed controls that require JavaScript")
+	}
+}
+
+func TestAgentPageRequiresAuthenticationBeforeServiceAvailability(t *testing.T) {
+	t.Parallel()
+	handler := NewHandler(Options{IsAuthenticated: func(*http.Request) bool { return false }})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/server/agent", nil))
+	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/server/auth/login?return_to=%2Fserver%2Fagent" {
+		t.Fatalf("unauthenticated agent page response = %d, location %q", response.Code, response.Header().Get("Location"))
+	}
 }
 
 func TestPublicPageRouteExistsMatchesPublicPageRouter(t *testing.T) {
@@ -283,10 +673,13 @@ func TestPublicPageRouteExistsMatchesPublicPageRouter(t *testing.T) {
 			t.Errorf("PublicPageRouteExists(%q) = false, want true", path)
 		}
 	}
-	for _, path := range []string{"", "/api/v1/server/about", "/server/not-a-page"} {
+	for _, path := range []string{"", "/api/v1/server/about", "/server/not-a-page", "/server/announcements/dismiss", "/server/auth/logout", "/server/privacy/consent"} {
 		if PublicPageRouteExists(path) {
 			t.Errorf("PublicPageRouteExists(%q) = true, want false", path)
 		}
+	}
+	if methods := PublicRouteMethods("/server/privacy/consent", Options{}); len(methods) != 0 {
+		t.Errorf("legacy consent alias methods = %v, want no registered methods", methods)
 	}
 }
 
@@ -294,6 +687,10 @@ func TestHealthRouteRendersHTMLWhenExplicitlyRequested(t *testing.T) {
 	t.Parallel()
 	handler := NewHandler(Options{
 		HealthJSONFor: func() any { return map[string]string{"status": "healthy"} },
+		Health: HealthPageData{
+			Status: "healthy", Mode: "production", GoVersion: "go-test-runtime", BuildDate: "2024-01-10T00:00:00Z",
+			Timestamp: time.Date(2024, time.January, 15, 10, 30, 0, 0, time.UTC),
+		},
 	})
 	request := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
 	request.Header.Set("Accept", "text/html")
@@ -307,6 +704,22 @@ func TestHealthRouteRendersHTMLWhenExplicitlyRequested(t *testing.T) {
 	}
 	if !strings.Contains(response.Body.String(), `<h1 class="page-title">Service status</h1>`) {
 		t.Fatal("GET /server/healthz did not render the health page")
+	}
+	for _, want := range []string{
+		`<a href="/server/healthz">Refresh</a>`,
+		`<dt>Build date</dt><dd><time datetime=`,
+		`<dt>Version</dt><dd><code>devel</code></dd>`,
+		`<dt>Go version</dt><dd><code>go-test-runtime</code></dd>`,
+		`<dt>Build commit</dt><dd class="hash"><code>N/A</code></dd>`,
+		`<dt>Mode</dt><dd><span class="badge badge-production">production</span></dd>`,
+		`<span id="countdown">30</span>`,
+		`data-label-pause="Pause"`,
+		`data-label-resume="Resume"`,
+		`aria-pressed="false"`,
+	} {
+		if !strings.Contains(response.Body.String(), want) {
+			t.Errorf("GET /server/healthz response does not contain %q", want)
+		}
 	}
 }
 
@@ -350,6 +763,43 @@ func TestHomepageMatchesIDEAQuickStartSection(t *testing.T) {
 	}
 }
 
+func TestHelpPageHasProjectGuidanceAndAPIReferencesInEveryLocale(t *testing.T) {
+	t.Parallel()
+	handler := NewHandler()
+	for _, language := range i18n.Languages() {
+		request := httptest.NewRequest(http.MethodGet, "/server/help", nil)
+		request.Header.Set("Accept-Language", language.Code)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET /server/help for %s returned %d", language.Code, response.Code)
+		}
+		locale, err := i18n.Load(language.Code)
+		if err != nil {
+			t.Fatalf("load locale %s: %v", language.Code, err)
+		}
+		body := response.Body.String()
+		for _, key := range []string{
+			"help.start.title", "help.features.title", "help.faq.title",
+			"help.troubleshooting.title",
+		} {
+			if want := locale.Text(key); !strings.Contains(body, want) {
+				t.Errorf("help page for %s omitted translated %s text %q", language.Code, key, want)
+			}
+		}
+		for _, want := range []string{
+			"casai ask", "casai --server user", "/server/help/mcp",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("help page for %s omitted project guidance or route %q", language.Code, want)
+			}
+		}
+		if strings.Contains(body, "api.example.com") || strings.Contains(body, "Feature 1") {
+			t.Errorf("help page for %s contains generic placeholder content", language.Code)
+		}
+	}
+}
+
 func TestPreferencesRequireCSRFAndSaveTheme(t *testing.T) {
 	t.Parallel()
 	handler := NewHandler()
@@ -358,7 +808,7 @@ func TestPreferencesRequireCSRFAndSaveTheme(t *testing.T) {
 	if get.Code != http.StatusOK {
 		t.Fatalf("GET preferences returned %d", get.Code)
 	}
-	pattern := regexp.MustCompile(`name="csrf_token" value="([a-f0-9]{64})"`)
+	pattern := regexp.MustCompile(`name="csrf_token" value="([A-Za-z0-9_-]{43})"`)
 	match := pattern.FindStringSubmatch(get.Body.String())
 	if len(match) != 2 {
 		t.Fatal("preferences page did not render a CSRF token")
@@ -387,6 +837,136 @@ func TestPreferencesRequireCSRFAndSaveTheme(t *testing.T) {
 		}
 	}
 	t.Fatal("preferences response did not save the selected theme")
+}
+
+func TestPagesFailClosedWhenCSRFSecretIsUnavailable(t *testing.T) {
+	handler := NewHandler(Options{CSRFSecretFor: func() ([]byte, error) {
+		return nil, ErrCSRFSecret
+	}})
+	for _, path := range []string{"/server/about", "/server/unknown", "/offline"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(method, path, nil))
+			if response.Code != http.StatusServiceUnavailable {
+				t.Errorf("%s %s returned %d, want 503", method, path, response.Code)
+			}
+			if strings.Contains(response.Body.String(), `name="csrf_token" value=""`) {
+				t.Errorf("%s %s rendered a form with an empty CSRF token", method, path)
+			}
+			if method == http.MethodHead && (response.Body.Len() != 0 || response.Header().Get("Set-Cookie") != "") {
+				t.Errorf("HEAD %s emitted body %q or Set-Cookie %q", path, response.Body.String(), response.Header().Get("Set-Cookie"))
+			}
+		}
+	}
+}
+
+func TestInstanceActionCSRFErrorsUseFrontendNegotiation(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		accept      string
+		contentType string
+	}{
+		{name: "html", accept: "text/html", contentType: "text/html; charset=utf-8"},
+		{name: "json", accept: "application/json", contentType: "application/json; charset=utf-8"},
+		{name: "text", accept: "text/plain", contentType: "text/plain; charset=utf-8"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			called := false
+			logged := 0
+			handler := NewHandler(Options{
+				CSRFSecretFor:   csrfTestSecretFor,
+				IsAuthenticated: func(*http.Request) bool { return true },
+				InstanceAction: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+					called = true
+				}),
+				ReportLog: func(event string, _ ...any) {
+					if event == "security.csrf_failure" {
+						logged++
+					}
+				},
+			})
+			request := httptest.NewRequest(http.MethodPost, "/server/instances/create", strings.NewReader("instance=work"))
+			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			request.Header.Set("Accept", test.accept)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403", response.Code)
+			}
+			if got := response.Header().Get("Content-Type"); got != test.contentType {
+				t.Fatalf("Content-Type = %q, want %q", got, test.contentType)
+			}
+			if called {
+				t.Fatal("instance action ran without a valid CSRF token")
+			}
+			if logged != 1 {
+				t.Fatalf("security log events = %d, want 1", logged)
+			}
+			if test.name == "json" {
+				var body struct {
+					Error string `json:"error"`
+				}
+				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+					t.Fatalf("decode JSON error: %v", err)
+				}
+				if body.Error != "CSRF_FAILED" {
+					t.Fatalf("JSON error = %q, want CSRF_FAILED", body.Error)
+				}
+			} else if !strings.Contains(response.Body.String(), "CSRF token validation failed") {
+				t.Fatalf("body omitted CSRF failure message: %q", response.Body.String())
+			}
+		})
+	}
+}
+
+func TestFrontendFormCSRFFailuresUseCanonicalErrorContract(t *testing.T) {
+	paths := []string{
+		"/server/preferences",
+		"/server/consent",
+		"/server/ccpa",
+		"/server/contact",
+		"/server/auth/login",
+		"/server/auth/logout",
+		"/server/instances/create",
+	}
+	logged := 0
+	handler := NewHandler(Options{
+		CSRFSecretFor:    csrfTestSecretFor,
+		PrivacyFor:       func(*http.Request, string) PrivacyPageData { return PrivacyPageData{Sold: true} },
+		AuthLoginSubmit:  http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("login action ran without a valid CSRF token") }),
+		AuthLogoutSubmit: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("logout action ran without a valid CSRF token") }),
+		IsAuthenticated:  func(*http.Request) bool { return true },
+		InstanceAction:   http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("instance action ran without a valid CSRF token") }),
+		ReportLog: func(event string, _ ...any) {
+			if event == "security.csrf_failure" {
+				logged++
+			}
+		},
+	})
+	for _, path := range paths {
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader("csrf_token=invalid"))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		request.Header.Set("Accept", "application/json")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusForbidden {
+			t.Errorf("POST %s status = %d, want 403", path, response.Code)
+		}
+		var body struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Errorf("POST %s error body is not JSON: %v", path, err)
+			continue
+		}
+		if body.Error != "CSRF_FAILED" || body.Message != "CSRF token validation failed" {
+			t.Errorf("POST %s error body = %#v, want canonical CSRF failure", path, body)
+		}
+	}
+	if logged != len(paths) {
+		t.Fatalf("security log events = %d, want %d", logged, len(paths))
+	}
 }
 
 func TestAboutAPIUsesJSONRepresentation(t *testing.T) {
@@ -540,80 +1120,175 @@ func TestDebugError500RequiresDebugAndOperatorAuthentication(t *testing.T) {
 	}
 }
 
-func TestSwaggerPageLoadsVendorAssetsAndTextBrowserListsServedOperations(t *testing.T) {
+func TestDebugEndpointsRequireDebugAndOperator(t *testing.T) {
 	t.Parallel()
-	specification := []byte(`{"paths":{"/api/v1/items":{"get":{"operationId":"listItems","summary":"List items"},"post":{"operationId":"createItem","summary":"Create an item"}},"/api/v1/server/healthz":{"get":{"operationId":"getHealth","summary":"Health status"}}}}`)
-	handler := NewHandler(Options{APIBaseURL: "/api/v1", OpenAPISpecFor: func(*http.Request) []byte { return specification }})
-
-	browserRequest := httptest.NewRequest(http.MethodGet, "/server/docs/swagger", nil)
-	browser := httptest.NewRecorder()
-	handler.ServeHTTP(browser, browserRequest)
-	if browser.Code != http.StatusOK {
-		t.Fatalf("Swagger page returned %d", browser.Code)
-	}
-	for _, want := range []string{"swagger-ui-bundle.js", "swagger-ui-standalone-preset.js", "docs-swagger.js", `id="swagger-ui"`, "<noscript>"} {
-		if !strings.Contains(browser.Body.String(), want) {
-			t.Errorf("Swagger page omitted %q", want)
+	paths := []string{"/debug/vars", "/debug/config", "/debug/routes", "/debug/cache", "/debug/db", "/debug/scheduler", "/debug/goroutines", "/debug/components", "/debug/memory", "/debug/tasks"}
+	for _, path := range paths {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		response := httptest.NewRecorder()
+		NewHandler().ServeHTTP(response, request)
+		if response.Code != http.StatusNotFound {
+			t.Errorf("debug-disabled GET %s returned %d, want 404", path, response.Code)
 		}
 	}
 
-	textRequest := httptest.NewRequest(http.MethodGet, "/server/docs/swagger", nil)
-	textRequest.Header.Set("User-Agent", "Lynx/2.9.0")
-	text := httptest.NewRecorder()
-	handler.ServeHTTP(text, textRequest)
-	if text.Code != http.StatusOK {
-		t.Fatalf("text-browser Swagger page returned %d", text.Code)
-	}
-	for _, want := range []string{"List items", "Create an item", "Health status", "GET", "POST"} {
-		if !strings.Contains(text.Body.String(), want) {
-			t.Errorf("text-browser Swagger page omitted %q", want)
+	allowed := false
+	handler := NewHandler(Options{
+		DebugEndpointsEnabled: true,
+		OperatorAuthenticated: func(*http.Request) bool { return allowed },
+		DebugEndpointFor: func(_ *http.Request, name string) (any, bool) {
+			return map[string]string{"name": name}, true
+		},
+	})
+	for _, path := range paths {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusUnauthorized {
+			t.Errorf("unauthenticated GET %s returned %d, want 401", path, response.Code)
 		}
 	}
-	if strings.Contains(text.Body.String(), "docs-swagger.js") {
-		t.Fatal("text-browser Swagger page loaded the interactive script")
+
+	allowed = true
+	for _, path := range paths {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Errorf("authenticated GET %s returned %d: %s", path, response.Code, response.Body.String())
+		}
+		if path == "/debug/components" {
+			for _, expected := range []string{"data-theme=\"light\"", "data-theme=\"dark\"", "dir=\"ltr\"", "dir=\"rtl\"", "Button", "focus-visible"} {
+				if !strings.Contains(response.Body.String(), expected) {
+					t.Errorf("component gallery omitted %q", expected)
+				}
+			}
+		}
+	}
+
+	head := httptest.NewRecorder()
+	handler.ServeHTTP(head, httptest.NewRequest(http.MethodHead, "/debug/memory", nil))
+	if head.Code != http.StatusOK || head.Body.Len() != 0 {
+		t.Fatalf("debug HEAD response = %d with body %q", head.Code, head.Body.String())
+	}
+	methods := PublicRouteMethods("/debug/memory", Options{DebugEndpointsEnabled: true})
+	if !reflect.DeepEqual(methods, []string{http.MethodGet, http.MethodHead}) {
+		t.Fatalf("debug route methods = %#v", methods)
 	}
 }
 
-func TestGraphiQLPageHasInteractiveAndTextBrowserQueryFlows(t *testing.T) {
+func TestDebugDataWithoutRuntimeSourceFailsClosed(t *testing.T) {
 	t.Parallel()
-	handler := NewHandler()
-	browserRequest := httptest.NewRequest(http.MethodGet, "/server/docs/graphql", nil)
-	browser := httptest.NewRecorder()
-	handler.ServeHTTP(browser, browserRequest)
-	if browser.Code != http.StatusOK {
-		t.Fatalf("GraphiQL page returned %d", browser.Code)
-	}
-	for _, want := range []string{"react.production.min.js", "react-dom.production.min.js", "graphiql.min.js", "docs-graphql.js", `id="graphiql"`, "<noscript>"} {
-		if !strings.Contains(browser.Body.String(), want) {
-			t.Errorf("GraphiQL page omitted %q", want)
+	handler := NewHandler(Options{DebugEndpointsEnabled: true, OperatorAuthenticated: func(*http.Request) bool { return true }})
+	for _, path := range []string{"/debug/config", "/debug/cache", "/debug/db", "/debug/scheduler", "/debug/tasks"} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusServiceUnavailable {
+			t.Errorf("unavailable debug GET %s returned %d, want 503", path, response.Code)
 		}
-	}
-
-	textRequest := httptest.NewRequest(http.MethodGet, "/server/docs/graphql", nil)
-	textRequest.Header.Set("User-Agent", "w3m/0.5.3")
-	text := httptest.NewRecorder()
-	handler.ServeHTTP(text, textRequest)
-	if text.Code != http.StatusOK {
-		t.Fatalf("text-browser GraphiQL page returned %d", text.Code)
-	}
-	for _, want := range []string{`method="get"`, `action="/api/v1/server/graphql"`, `name="query"`, "health"} {
-		if !strings.Contains(text.Body.String(), want) {
-			t.Errorf("text-browser GraphiQL page omitted %q", want)
-		}
-	}
-	if strings.Contains(text.Body.String(), "docs-graphql.js") {
-		t.Fatal("text-browser GraphiQL page loaded the interactive script")
 	}
 }
 
 func TestWebStaticPackageServesNestedDocsAssets(t *testing.T) {
 	t.Parallel()
-	handler := NewHandler()
-	request := httptest.NewRequest(http.MethodGet, "/static/css/docs.css", nil)
+	handler := NewHandler(Options{Version: "1.2.3", AssetStamp: "1.2.3-a1b2c3d"})
+	request := httptest.NewRequest(http.MethodGet, "/static/common.css?v=1.2.3-a1b2c3d", nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK || !strings.HasPrefix(response.Header().Get("Content-Type"), "text/css") || !strings.Contains(response.Body.String(), ".graphiql-container") {
+	if response.Code != http.StatusOK || !strings.HasPrefix(response.Header().Get("Content-Type"), "text/css") || !strings.Contains(response.Body.String(), "--color") {
 		t.Fatalf("docs CSS response = %d %q", response.Code, response.Header().Get("Content-Type"))
+	}
+	if response.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" {
+		t.Fatalf("stamped static cache policy = %q", response.Header().Get("Cache-Control"))
+	}
+	if response.Header().Get("ETag") != `"1.2.3-a1b2c3d"` {
+		t.Fatalf("static ETag = %q", response.Header().Get("ETag"))
+	}
+
+	staleRequest := httptest.NewRequest(http.MethodGet, "/static/common.css?v=old", nil)
+	stale := httptest.NewRecorder()
+	handler.ServeHTTP(stale, staleRequest)
+	if stale.Code != http.StatusOK || stale.Header().Get("Cache-Control") != "no-cache" || stale.Header().Get("ETag") != `"1.2.3-a1b2c3d"` {
+		t.Fatalf("unstamped static response = %d %q %q", stale.Code, stale.Header().Get("Cache-Control"), stale.Header().Get("ETag"))
+	}
+}
+
+func TestPublicTemplateRoutesEveryLocalAssetThroughBuildStampHelper(t *testing.T) {
+	t.Parallel()
+	handler := NewHandler(Options{Version: "1.2.3", AssetStamp: "1.2.3-a1b2c3d"})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/server/about", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("about page returned %d", response.Code)
+	}
+	body := response.Body.String()
+	for _, want := range []string{
+		`/static/common.css?v=1.2.3-a1b2c3d`,
+		`/static/components.css?v=1.2.3-a1b2c3d`,
+		`/static/public.css?v=1.2.3-a1b2c3d`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("public page omitted stamped asset %q", want)
+		}
+	}
+	if strings.Contains(body, `src="/static/js/app.js"`) || strings.Contains(body, `href="/static/common.css"`) {
+		t.Fatal("public template emitted a bare local static asset reference")
+	}
+}
+
+func TestVersionPurgeOnlyRunsForTopLevelSuccessfulHTMLNavigation(t *testing.T) {
+	t.Parallel()
+	handler := NewHandler(Options{ProjectName: "casai", Version: "1.2.3", AssetStamp: "1.2.3-a1b2c3d"})
+	tests := []struct {
+		name          string
+		method        string
+		path          string
+		cookie        string
+		fetchDest     string
+		fetchMode     string
+		wantCookie    bool
+		wantClearSite bool
+	}{
+		{name: "first navigation", method: http.MethodGet, path: "/server/about", wantCookie: true},
+		{name: "matching stamp", method: http.MethodGet, path: "/server/about", cookie: "casai_build=1.2.3-a1b2c3d", wantCookie: true},
+		{name: "stale stamp", method: http.MethodGet, path: "/server/about", cookie: "casai_build=old", wantCookie: true, wantClearSite: true},
+		{name: "framed document", method: http.MethodGet, path: "/server/about", cookie: "casai_build=old", fetchDest: "iframe", fetchMode: "navigate"},
+		{name: "prefetch", method: http.MethodGet, path: "/server/about", cookie: "casai_build=old", fetchDest: "document", fetchMode: "prefetch"},
+		{name: "fetch request", method: http.MethodGet, path: "/server/about", cookie: "casai_build=old", fetchMode: "cors"},
+		{name: "head request", method: http.MethodHead, path: "/server/about", cookie: "casai_build=old"},
+		{name: "error page", method: http.MethodGet, path: "/server/no-such-page", cookie: "casai_build=old"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(test.method, test.path, nil)
+			if test.cookie != "" {
+				request.Header.Set("Cookie", test.cookie)
+			}
+			if test.fetchDest != "" {
+				request.Header.Set("Sec-Fetch-Dest", test.fetchDest)
+			}
+			if test.fetchMode != "" {
+				request.Header.Set("Sec-Fetch-Mode", test.fetchMode)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Header().Get("Cache-Control") != "no-store" || response.Header().Get("ETag") != `"1.2.3-a1b2c3d"` {
+				t.Errorf("HTML cache headers = %q / %q", response.Header().Get("Cache-Control"), response.Header().Get("ETag"))
+			}
+			if got := strings.Contains(response.Header().Get("Clear-Site-Data"), `"cache", "storage"`); got != test.wantClearSite {
+				t.Errorf("Clear-Site-Data present = %t, want %t", got, test.wantClearSite)
+			}
+			foundCookie := false
+			for _, cookie := range response.Result().Cookies() {
+				if cookie.Name != "casai_build" {
+					continue
+				}
+				foundCookie = cookie.Value == "1.2.3-a1b2c3d" && cookie.Path == "/" && cookie.MaxAge == 31536000 && cookie.Secure && cookie.SameSite == http.SameSiteLaxMode && !cookie.HttpOnly
+			}
+			if foundCookie != test.wantCookie {
+				t.Errorf("build cookie present with required attributes = %t, want %t", foundCookie, test.wantCookie)
+			}
+		})
 	}
 }
 
@@ -655,8 +1330,10 @@ func TestSecurityPagesRenderTranslatedLiveDataAndAPIMirrors(t *testing.T) {
 	thanksURL := "https://casai.example.test/server/security/thanks"
 	reportURL := "https://casai.example.test/server/contact"
 	pgpURL := "https://casai.example.test/.well-known/pgp-key.asc"
+	zone := time.FixedZone("CET", 2*60*60)
 	handler := NewHandler(Options{
 		ProjectName:    "casai",
+		TimeZone:       zone,
 		ContactEnabled: true,
 		SecurityOverviewFor: func(*http.Request, string) SecurityOverviewData {
 			return SecurityOverviewData{
@@ -686,6 +1363,26 @@ func TestSecurityPagesRenderTranslatedLiveDataAndAPIMirrors(t *testing.T) {
 			}
 			if strings.Contains(response.Body.String(), "page.security") {
 				t.Errorf("GET /server/%s in %s exposed an untranslated message key", slug, language.Code)
+			}
+			if slug == "security" {
+				expiry, parseErr := time.Parse(time.RFC3339, "2027-12-27T00:00:00Z")
+				if parseErr != nil {
+					t.Fatal(parseErr)
+				}
+				wantDate := i18n.FormatTimeInZone(expiry, language.Code, zone)
+				if !strings.Contains(response.Body.String(), `datetime="2027-12-27T00:00:00Z">`+wantDate+"</time>") {
+					t.Errorf("security expiry was not formatted for locale %s and the server timezone", language.Code)
+				}
+			}
+			if slug == "security/thanks" {
+				date, parseErr := time.ParseInLocation(time.DateOnly, "2026-12-27", zone)
+				if parseErr != nil {
+					t.Fatal(parseErr)
+				}
+				wantDate := i18n.FormatDateInZone(date, language.Code, zone)
+				if !strings.Contains(response.Body.String(), `datetime="2026-12-27">`+wantDate+"</time>") {
+					t.Errorf("security thanks date was not formatted for locale %s", language.Code)
+				}
 			}
 		}
 	}
@@ -750,7 +1447,7 @@ func TestSecurityTXTUsesTheOverviewContactsAndSupportsHead(t *testing.T) {
 	}
 }
 
-func TestPublicNavigationRoutesReportIntakeThroughSecurityOverview(t *testing.T) {
+func TestPublicPagesDoNotLinkDirectlyToSecurityReportIntake(t *testing.T) {
 	t.Parallel()
 	handler := NewHandler(Options{ContactEnabled: true, ContactPageFor: func(*http.Request, string, string) ContactPageData { return ContactPageData{Enabled: true} }})
 	for _, path := range []string{"/server/about", "/server/help", "/server/privacy", "/server/terms", "/server/contact"} {
@@ -761,9 +1458,6 @@ func TestPublicNavigationRoutesReportIntakeThroughSecurityOverview(t *testing.T)
 		}
 		if strings.Contains(response.Body.String(), `href="/server/contact"`) {
 			t.Errorf("GET %s exposed a navigation link directly to report intake", path)
-		}
-		if !strings.Contains(response.Body.String(), `href="/server/security"`) {
-			t.Errorf("GET %s omitted the public security overview navigation link", path)
 		}
 	}
 }
@@ -902,8 +1596,8 @@ func TestPrivacyPageRendersConfiguredSectionsAndConditionalCCPA(t *testing.T) {
 
 func TestPrivacyInlineCookiePreferencesSaveWithoutJavaScript(t *testing.T) {
 	t.Parallel()
-	token := strings.Repeat("b", 64)
-	handler := NewHandler(Options{AnalyticsEnabled: true})
+	token := csrfTestToken
+	handler := NewHandler(Options{AnalyticsEnabled: true, CSRFSecretFor: csrfTestSecretFor})
 	request := httptest.NewRequest(http.MethodPost, "/server/consent", strings.NewReader("choice=save&consent_preferences=on&return_to=%2Fserver%2Fprivacy%23cookie-preferences&csrf_token="+token))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
@@ -930,6 +1624,51 @@ func TestPrivacyInlineCookiePreferencesSaveWithoutJavaScript(t *testing.T) {
 		return
 	}
 	t.Fatal("inline cookie preferences did not set the consent cookie")
+}
+
+func TestConsentWithdrawalClearsSiteAndExpiresPreferenceCookies(t *testing.T) {
+	t.Parallel()
+	token := csrfTestToken
+	previousValue := url.PathEscape(`{"essential":true,"preferences":true,"analytics":true}`)
+	post := func(handler http.Handler, choice, fields string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/server/consent", strings.NewReader("choice="+choice+"&"+fields+"&csrf_token="+token))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		request.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
+		request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: previousValue})
+		request.AddCookie(&http.Cookie{Name: "dismissed_announcements", Value: "maintenance-1"})
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+
+	response := post(NewHandler(Options{AnalyticsEnabled: true, CSRFSecretFor: csrfTestSecretFor}), "decline", "")
+	if response.Code != http.StatusSeeOther || response.Header().Get("Clear-Site-Data") != `"cache", "storage"` {
+		t.Fatalf("decline response = %d, Clear-Site-Data %q", response.Code, response.Header().Get("Clear-Site-Data"))
+	}
+	expired := map[string]bool{}
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == "theme" || cookie.Name == "lang" || cookie.Name == "dismissed_announcements" {
+			expired[cookie.Name] = cookie.MaxAge < 0 && cookie.Path == "/"
+		}
+	}
+	if !expired["theme"] || !expired["lang"] || !expired["dismissed_announcements"] {
+		t.Fatalf("decline did not expire preference cookies: %#v", expired)
+	}
+
+	disabled := NewHandler(Options{AnalyticsEnabled: true, CSRFSecretFor: csrfTestSecretFor, ClearSiteDataOnConsentWithdrawal: func() bool { return false }})
+	response = post(disabled, "save", "consent_analytics=on")
+	if response.Code != http.StatusSeeOther || response.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("disabled purge switch response = %d, Clear-Site-Data %q", response.Code, response.Header().Get("Clear-Site-Data"))
+	}
+	expiredTheme := false
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == "theme" && cookie.MaxAge < 0 {
+			expiredTheme = true
+		}
+	}
+	if !expiredTheme {
+		t.Fatal("disabled Clear-Site-Data switch prevented preference-cookie expiry")
+	}
 }
 
 func TestPrivacyAPIIncludesDynamicDataAndConditionalCCPA(t *testing.T) {
@@ -963,8 +1702,8 @@ func TestPrivacyAPIIncludesDynamicDataAndConditionalCCPA(t *testing.T) {
 
 func TestCCPAOptOutRequiresCSRFAndDowngradesConsent(t *testing.T) {
 	t.Parallel()
-	token := strings.Repeat("a", 64)
-	handler := NewHandler(Options{PrivacyFor: func(*http.Request, string) PrivacyPageData { return PrivacyPageData{Sold: true} }})
+	token := csrfTestToken
+	handler := NewHandler(Options{PrivacyFor: func(*http.Request, string) PrivacyPageData { return PrivacyPageData{Sold: true} }, CSRFSecretFor: csrfTestSecretFor})
 	post := func(choice, csrf string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodPost, "/server/ccpa", strings.NewReader("choice="+choice+"&csrf_token="+csrf))
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -1019,6 +1758,76 @@ func TestPrivacyPageParsesCCPAOptOutWithSharedBooleanVocabulary(t *testing.T) {
 		data := NewHandler().(*Handler).privacyPageData(request, "en", i18n.Locale{})
 		if data.CCPAOptedOut != test.want {
 			t.Errorf("CCPA opt-out cookie %q parsed as %t, want %t", test.value, data.CCPAOptedOut, test.want)
+		}
+	}
+}
+
+func TestPageRouteMethodAllowListsMatchRouteContract(t *testing.T) {
+	handler := NewHandler(Options{AgentIdentityFor: func(*http.Request) (AgentIdentity, bool) {
+		return AgentIdentity{}, true
+	}})
+	for _, test := range []struct {
+		method string
+		path   string
+		allow  string
+	}{
+		{method: http.MethodGet, path: "/server/agent/message", allow: http.MethodPost},
+		{method: http.MethodHead, path: "/server/agent/approve", allow: http.MethodPost},
+		{method: http.MethodGet, path: "/server/auth/logout", allow: http.MethodPost},
+		{method: http.MethodGet, path: "/server/announcements/dismiss", allow: http.MethodPost},
+		{method: http.MethodHead, path: "/server/announcements/dismiss", allow: http.MethodPost},
+		{method: http.MethodPut, path: "/server/contact", allow: "GET, HEAD, POST"},
+	} {
+		t.Run(test.method+" "+test.path, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(test.method, test.path, nil))
+			if response.Code != http.StatusMethodNotAllowed {
+				t.Fatalf("status = %d, want %d", response.Code, http.StatusMethodNotAllowed)
+			}
+			if got := response.Header().Get("Allow"); got != test.allow {
+				t.Fatalf("Allow = %q, want %q", got, test.allow)
+			}
+		})
+	}
+}
+
+func TestHealthTextUsesHumanFrontendAndMachineAPIRepresentations(t *testing.T) {
+	t.Parallel()
+	handler := NewHandler().(*Handler)
+	locale, err := i18n.Load("en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	health := HealthPageData{
+		Project: "CasAI", Tagline: "Coding assistant", Description: "A server description.", Status: "healthy",
+		Version: "1.0.0", BuildCommit: "abc1234", BuildDate: "2024-01-10T10:00:00Z", GoVersion: "go-test-runtime",
+		Uptime: 53 * time.Hour, Mode: "production", Timestamp: time.Date(2026, time.January, 15, 10, 30, 0, 0, time.UTC),
+		RequestsTotal: 1234567,
+		Features:      []HealthFeature{{Key: "geoip", Value: "active"}},
+		Checks:        []HealthCheck{{Key: "database", Label: "Database", Status: "ok"}},
+		Statistics:    []HealthStatistic{{Key: "requests_total", Value: "1,234,567"}},
+	}
+
+	frontendRequest := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	frontend := httptest.NewRecorder()
+	handler.writeHealthText(frontend, frontendRequest, health, locale)
+	frontendBody := frontend.Body.String()
+	for _, want := range []string{"CasAI - Coding assistant", "A server description.", "Status:", "Version:", "Features", "GeoIP:  active", "Checks", "Database:  ok", "Statistics", "1,234,567"} {
+		if !strings.Contains(frontendBody, want) {
+			t.Errorf("frontend health text omitted %q: %q", want, frontendBody)
+		}
+	}
+	if strings.Contains(frontendBody, "project.name:") || strings.Contains(frontendBody, "check.database:") {
+		t.Fatalf("frontend health text used machine keys: %q", frontendBody)
+	}
+
+	apiRequest := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
+	apiResponse := httptest.NewRecorder()
+	handler.writeHealthText(apiResponse, apiRequest, health, locale)
+	apiBody := apiResponse.Body.String()
+	for _, want := range []string{"project.name: CasAI", "status: healthy", "build.date: 2024-01-10T10:00:00Z", "features.geoip: active", "checks.database: ok", "stats.requests_total: 1234567"} {
+		if !strings.Contains(apiBody, want) {
+			t.Errorf("API health text omitted %q: %q", want, apiBody)
 		}
 	}
 }

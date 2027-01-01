@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/casapps/casai/src/support"
 )
 
 func TestTLSSettingsUseManualCertificateForHTTPSListeners(t *testing.T) {
@@ -35,10 +37,249 @@ func TestTLSSettingsUseManualCertificateForHTTPSListeners(t *testing.T) {
 	}
 }
 
-func TestReadTLSSettingsAppliesOrderedDropIns(t *testing.T) {
-	t.Setenv("DOMAIN", "configured.example.test")
+func TestACMESettingsFromReloadSnapshotUsesLiveValuesAndResolvedFQDN(t *testing.T) {
+	base := tlsSettings{
+		fqdn: "app.example.test", ownHosts: []string{"app.example.test", "www.example.test"},
+		letsEncrypt: acmeSettings{configDir: "/config", fqdn: "app.example.test", userAgent: "casai/test"},
+	}
+	values := map[string]any{
+		"ssl": map[string]any{"letsencrypt": map[string]any{
+			"enabled": true, "staging": true, "challenge": "tls-alpn-01", "email": "ops@example.test",
+			"domains": []any{}, "dns": map[string]any{"provider": "", "credentials": map[string]any{}},
+		}},
+		"security": map[string]any{"encryption_key": ""},
+	}
+	settings, err := acmeSettingsFromValues(values, base, []int{8443})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !settings.enabled || !settings.staging || settings.challenge != "tls-alpn-01" || settings.email != "ops@example.test" {
+		t.Fatalf("reloaded ACME settings = %#v", settings)
+	}
+	if len(settings.domains) != 2 || settings.domains[0] != "app.example.test" || settings.domains[1] != "www.example.test" {
+		t.Fatalf("default ACME domains = %#v", settings.domains)
+	}
+	if settings.configDir != "/config" || settings.userAgent != "casai/test" {
+		t.Fatalf("reload changed manager-owned settings: %#v", settings)
+	}
+}
+
+func TestTLSSettingsDoNotRenewCertificatesOutsideAppManagedDirectory(t *testing.T) {
+	certificateDirectory := filepath.Join(t.TempDir(), "letsencrypt", "app.example.test")
+	if err := os.MkdirAll(certificateDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	certPath, keyPath := writeTestCertificate(t, certificateDirectory, "app.example.test")
+	settings := tlsSettings{
+		certPath:  certPath,
+		keyPath:   keyPath,
+		fqdn:      "app.example.test",
+		configDir: t.TempDir(),
+		letsEncrypt: acmeSettings{
+			enabled:   true,
+			challenge: "tls-alpn-01",
+			domains:   []string{"app.example.test"},
+		},
+	}
+	configuration, err := settings.configForListeners([]int{443})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.acme != nil || configuration.GetCertificate != nil || len(configuration.Certificates) != 1 {
+		t.Fatalf("external certificate was treated as app-managed ACME: manager=%v config=%#v", settings.acme != nil, configuration)
+	}
+}
+
+func TestTLSSettingsKeepDormantManagerForLiveACMEEnable(t *testing.T) {
 	configDir := t.TempDir()
-	writeServerConfig(t, filepath.Join(configDir, "server.yml"), "server:\n  fqdn: configured.example.test\nssl:\n  enabled: true\n  cert: cert.pem\n  key: key.pem\n  min_version: TLS1.3\n")
+	certificateDirectory := filepath.Join(configDir, "ssl", "letsencrypt", "app.example.com")
+	if err := os.MkdirAll(certificateDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	certPath, keyPath := writeTestCertificate(t, certificateDirectory, "app.example.com")
+	if err := os.Rename(certPath, filepath.Join(certificateDirectory, "fullchain.pem")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(keyPath, filepath.Join(certificateDirectory, "privkey.pem")); err != nil {
+		t.Fatal(err)
+	}
+	settings := tlsSettings{enabled: true, configDir: configDir, fqdn: "app.example.com"}
+	configuration, err := settings.configForListeners([]int{443})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.acme == nil || settings.acme.currentCertificate() == nil || configuration.GetCertificate == nil {
+		t.Fatal("app-managed certificate did not retain a dormant ACME manager")
+	}
+	if err := settings.acme.Reconfigure(acmeSettings{
+		enabled: true, challenge: "tls-alpn-01", domains: []string{"app.example.com"},
+		configDir: configDir, fqdn: "app.example.com",
+	}); err != nil {
+		t.Fatalf("enable dormant manager: %v", err)
+	}
+	settings.acme.settingsMu.RLock()
+	enabled := settings.acme.settings.enabled
+	needsRenewal := settings.acme.renewalRequired
+	settings.acme.settingsMu.RUnlock()
+	if !enabled || !needsRenewal {
+		t.Fatal("live enable did not activate manager and schedule renewal")
+	}
+	if settings.acme.currentCertificate() == nil {
+		t.Fatal("failed live renewal discarded the active certificate")
+	}
+}
+
+func TestTLSSettingsRenewOnlyAutomaticallySelectedAppManagedCertificate(t *testing.T) {
+	configDir := t.TempDir()
+	certificateDirectory := filepath.Join(configDir, "ssl", "letsencrypt", "app.example.com")
+	if err := os.MkdirAll(certificateDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	certPath, keyPath := writeTestCertificate(t, certificateDirectory, "app.example.com")
+	settings := tlsSettings{
+		configDir: configDir,
+		fqdn:      "app.example.com",
+		letsEncrypt: acmeSettings{
+			enabled:   true,
+			challenge: "tls-alpn-01",
+			domains:   []string{"app.example.com"},
+		},
+	}
+	configuration, err := settings.configForListeners([]int{443})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.acme == nil || configuration.GetCertificate == nil {
+		t.Fatal("automatically selected app-managed certificate did not enable renewal")
+	}
+
+	manual := tlsSettings{
+		certPath:  certPath,
+		keyPath:   keyPath,
+		configDir: configDir,
+		fqdn:      "app.example.com",
+		letsEncrypt: acmeSettings{
+			enabled:   true,
+			challenge: "tls-alpn-01",
+			domains:   []string{"app.example.com"},
+		},
+	}
+	manualConfig, err := manual.configForListeners([]int{443})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manual.acme != nil || manualConfig.GetCertificate != nil || len(manualConfig.Certificates) != 1 {
+		t.Fatal("explicit manual certificate was treated as app-managed")
+	}
+}
+
+func TestTLSSettingsFallsBackToTLSALPNWithoutHTTPListener(t *testing.T) {
+	settings := tlsSettings{
+		configDir: t.TempDir(),
+		fqdn:      "app.example.com",
+		letsEncrypt: acmeSettings{
+			enabled:   true,
+			challenge: "http-01",
+			domains:   []string{"app.example.com"},
+		},
+	}
+	configuration, err := settings.configForListeners([]int{443})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.acme == nil || settings.acme.settings.challenge != "tls-alpn-01" || configuration.GetCertificate == nil {
+		t.Fatalf("HTTPS-only ACME settings = %#v, TLS config = %#v", settings.acme, configuration)
+	}
+}
+
+func TestTLSSettingsSkipsACMEForInvalidPublicCertificateHost(t *testing.T) {
+	for _, host := range []string{"localhost", "app.example.test", "192.0.2.10"} {
+		t.Run(host, func(t *testing.T) {
+			settings := tlsSettings{
+				configDir: t.TempDir(),
+				fqdn:      host,
+				letsEncrypt: acmeSettings{
+					enabled:   true,
+					challenge: "tls-alpn-01",
+					domains:   []string{host},
+				},
+			}
+			configuration, err := settings.configForListeners([]int{443})
+			if err != nil || configuration != nil || settings.acme != nil {
+				t.Fatalf("invalid ACME host result = config %#v, manager %#v, error %v", configuration, settings.acme, err)
+			}
+		})
+	}
+}
+
+func TestValidACMEHostsRequiresPublicDomainNames(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		domains []string
+		fqdn    string
+		want    bool
+	}{
+		{name: "public domain", domains: []string{"api.example.com"}, want: true},
+		{name: "wildcard public domain", domains: []string{"*.example.com"}, want: true},
+		{name: "development suffix", domains: []string{"api.example.test"}},
+		{name: "IP address", domains: []string{"192.0.2.10"}},
+		{name: "unresolved host"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			settings := acmeSettings{domains: test.domains}
+			if got := validACMEHosts(settings, test.fqdn, nil); got != test.want {
+				t.Fatalf("validACMEHosts(%#v, %q) = %t, want %t", test.domains, test.fqdn, got, test.want)
+			}
+		})
+	}
+}
+
+func TestTLSSettingsMissingCertificateErrorDoesNotExposePaths(t *testing.T) {
+	configDir := t.TempDir()
+	settings := tlsSettings{
+		configDir: configDir,
+		certPath:  filepath.Join(configDir, "private", "certificate.pem"),
+		keyPath:   filepath.Join(configDir, "private", "key.pem"),
+		fqdn:      "app.example.test",
+	}
+	_, err := settings.configForListeners([]int{443})
+	if err == nil {
+		t.Fatal("HTTPS listener started without a certificate")
+	}
+	if !strings.Contains(err.Error(), "no readable, unexpired certificate") {
+		t.Fatalf("missing-certificate error = %q", err)
+	}
+	if strings.Contains(err.Error(), configDir) || strings.Contains(err.Error(), "/etc/letsencrypt") {
+		t.Fatalf("missing-certificate error disclosed a filesystem path: %q", err)
+	}
+}
+
+func TestIsAppManagedACMECertificatePath(t *testing.T) {
+	configDir := t.TempDir()
+	managed := filepath.Join(configDir, "ssl", "letsencrypt", "app.example.test", "fullchain.pem")
+	for _, test := range []struct {
+		name string
+		path string
+		want bool
+	}{
+		{name: "managed certificate", path: managed, want: true},
+		{name: "local user certificate", path: filepath.Join(configDir, "ssl", "local", "app.example.test", "cert.pem")},
+		{name: "system certificate", path: filepath.Join(string(filepath.Separator), "etc", "letsencrypt", "live", "app.example.test", "fullchain.pem")},
+		{name: "unrelated letsencrypt path", path: filepath.Join(t.TempDir(), "letsencrypt", "fullchain.pem")},
+		{name: "empty path", path: ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := isAppManagedACMECertificatePath(configDir, test.path); got != test.want {
+				t.Fatalf("isAppManagedACMECertificatePath(%q) = %t, want %t", test.path, got, test.want)
+			}
+		})
+	}
+}
+
+func TestReadTLSSettingsAppliesOrderedDropIns(t *testing.T) {
+	t.Setenv("DOMAIN", "configured.example.com")
+	configDir := t.TempDir()
+	writeServerConfig(t, filepath.Join(configDir, "server.yml"), "ssl:\n  enabled: true\n  cert: cert.pem\n  key: key.pem\n  min_version: TLS1.3\n")
 	dropInDir := filepath.Join(configDir, "server.d")
 	if err := os.Mkdir(dropInDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -57,24 +298,40 @@ func TestReadTLSSettingsAppliesOrderedDropIns(t *testing.T) {
 	if settings.minVersion != 0x0303 {
 		t.Fatalf("minimum TLS version = %d, want TLS 1.2", settings.minVersion)
 	}
-	if settings.fqdn != "configured.example.test" {
-		t.Fatalf("FQDN = %q, want configured.example.test", settings.fqdn)
+	if settings.fqdn != "configured.example.com" {
+		t.Fatalf("FQDN = %q, want configured.example.com", settings.fqdn)
 	}
 }
 
 func TestReadTLSSettingsLoadsHSTSAndOwnDomainList(t *testing.T) {
-	t.Setenv("DOMAIN", "primary.example.test,alias.example.test")
+	t.Setenv("DOMAIN", "primary.example.com,alias.example.net")
 	configDir := t.TempDir()
-	writeServerConfig(t, filepath.Join(configDir, "server.yml"), "server:\n  fqdn: informational.example.test\nweb:\n  hsts:\n    enabled: false\n    max_age_seconds: 31536000\n    include_subdomains: false\n    preload: false\n")
+	writeServerConfig(t, filepath.Join(configDir, "server.yml"), "web:\n  hsts:\n    max_age: 1y\n    include_subdomains: false\n    preload: false\n")
 	settings, err := readTLSSettings(configDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settings.fqdn != "primary.example.test" || len(settings.ownHosts) != 2 || settings.ownHosts[1] != "alias.example.test" {
+	if settings.fqdn != "primary.example.com" || len(settings.ownHosts) != 2 || settings.ownHosts[1] != "alias.example.net" {
 		t.Fatalf("resolved hosts = %q, %#v; want DOMAIN hosts", settings.fqdn, settings.ownHosts)
 	}
-	if settings.hstsEnabled || settings.hstsMaxAgeSeconds != 31536000 || settings.hstsIncludeSubdomains || settings.hstsPreload {
+	if !settings.hstsEnabled || settings.hstsMaxAgeSeconds != 31536000 || settings.hstsIncludeSubdomains || settings.hstsPreload {
 		t.Fatalf("HSTS settings = %#v, want configured values", settings)
+	}
+}
+
+func TestHSTSMaxAgeParsesDurationValues(t *testing.T) {
+	for _, test := range []struct {
+		value    any
+		fallback int64
+		want     int64
+	}{
+		{value: "2y", fallback: 17, want: 63072000},
+		{value: "0", fallback: 17, want: 0},
+		{value: "invalid", fallback: 17, want: 17},
+	} {
+		if got := hstsMaxAgeSeconds(test.value, test.fallback); got != test.want {
+			t.Errorf("hstsMaxAgeSeconds(%v) = %d, want %d", test.value, got, test.want)
+		}
 	}
 }
 
@@ -88,6 +345,17 @@ func TestReadTLSSettingsRecognizesBooleanEnabled(t *testing.T) {
 	}
 	if !settings.enabled {
 		t.Fatal("readTLSSettings() ignored boolean ssl.enabled: true")
+	}
+}
+
+func TestReadTLSSettingsUsesVersionedACMEUserAgent(t *testing.T) {
+	settings, err := readTLSSettings(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "casai/" + support.Version
+	if settings.letsEncrypt.userAgent != want {
+		t.Fatalf("ACME User-Agent = %q, want %q", settings.letsEncrypt.userAgent, want)
 	}
 }
 

@@ -89,12 +89,38 @@ func (store *Store) AcquireSchedulerLock(ctx context.Context, id, holder string,
 	}
 	acquired := false
 	err := store.Write(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, fmt.Sprintf(`UPDATE %s SET locked_by = ?, locked_at = ?, last_status = 'running', last_error = NULL WHERE id = ? AND enabled = 1 AND (locked_by IS NULL OR locked_at < ?)`, store.table("scheduler_tasks")), holder, now.Unix(), id, now.Add(-lease).Unix())
+		taskTable := store.table("scheduler_tasks")
+		historyTable := store.table("scheduler_history")
+		var previousStatus sql.NullString
+		var previousHolder sql.NullString
+		var previousLockedAt, previousLastRun sql.NullInt64
+		if err := tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT last_status, locked_by, locked_at, last_run FROM %s WHERE id = ? AND enabled = 1`, taskTable), id).Scan(&previousStatus, &previousHolder, &previousLockedAt, &previousLastRun); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		staleBefore := now.Add(-lease).Unix()
+		lockStale := !previousHolder.Valid || previousHolder.String == "" || !previousLockedAt.Valid || previousLockedAt.Int64 < staleBefore
+		result, err := tx.ExecContext(ctx, fmt.Sprintf(`UPDATE %s SET locked_by = ?, locked_at = ?, last_status = 'running', last_error = NULL WHERE id = ? AND enabled = 1 AND (locked_by IS NULL OR locked_at IS NULL OR locked_at < ?)`, taskTable), holder, now.Unix(), id, staleBefore)
 		if err != nil {
 			return err
 		}
 		changed, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
 		acquired = changed == 1
+		if !acquired || previousStatus.String != "running" || !lockStale {
+			return nil
+		}
+		started := now.Unix()
+		if previousLockedAt.Valid {
+			started = previousLockedAt.Int64
+		} else if previousLastRun.Valid {
+			started = previousLastRun.Int64
+		}
+		_, err = tx.ExecContext(ctx, fmt.Sprintf(`INSERT INTO %s (task_id, started_at, finished_at, status, error, duration_ms) VALUES (?, ?, ?, 'interrupted', NULL, ?)`, historyTable), id, started, now.Unix(), max(0, now.Unix()-started)*1000)
 		return err
 	})
 	return acquired, err
@@ -152,6 +178,21 @@ func (store *Store) RecordSchedulerSkipped(ctx context.Context, id string, sched
 			return sql.ErrNoRows
 		}
 		_, err = tx.ExecContext(ctx, fmt.Sprintf(`INSERT INTO %s (task_id, started_at, finished_at, status, error, duration_ms) VALUES (?, ?, ?, 'skipped', NULL, 0)`, store.table("scheduler_history")), id, scheduledAt.Unix(), scheduledAt.Unix())
+		return err
+	})
+}
+
+func (store *Store) PruneSchedulerHistory(ctx context.Context, keepPerTask int) error {
+	if keepPerTask < 1 {
+		return errors.New("scheduler history retention must be positive")
+	}
+	return store.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, fmt.Sprintf(`DELETE FROM %s WHERE id IN (
+	SELECT id FROM (
+		SELECT id, ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY started_at DESC, id DESC) AS row_number
+		FROM %s
+	) WHERE row_number > ?
+)`, store.table("scheduler_history"), store.table("scheduler_history")), keepPerTask)
 		return err
 	})
 }

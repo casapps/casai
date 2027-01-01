@@ -38,55 +38,26 @@ func LoadFilesWithSourcesStrict(configDir string, defaults map[string]any, expli
 	return loadFilesWithSources(configDir, defaults, explicitEmpty, warn, true)
 }
 
-func loadFilesWithSources(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, warn func(string), rejectInvalidFile bool) (map[string]any, map[string]ConfigSource, error) {
-	return loadFilesWithSourcesMode(configDir, defaults, explicitEmpty, warn, rejectInvalidFile, true, true)
+// LoadFilesWithSourcesRawReadOnly reads file layers without expanding
+// environment references or changing permissions or contents.
+func LoadFilesWithSourcesRawReadOnly(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}) (map[string]any, map[string]ConfigSource, error) {
+	return loadFilesWithSourcesMode(configDir, defaults, explicitEmpty, nil, true, false, false, false, nil)
 }
 
-func loadFilesWithSourcesMode(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, warn func(string), rejectInvalidFile, migrate, enforcePermissions bool) (map[string]any, map[string]ConfigSource, error) {
+func loadFilesWithSources(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, warn func(string), rejectInvalidFile bool) (map[string]any, map[string]ConfigSource, error) {
+	return loadFilesWithSourcesMode(configDir, defaults, explicitEmpty, warn, rejectInvalidFile, true, true, true, nil)
+}
+
+func loadFilesWithSourcesMode(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, warn func(string), rejectInvalidFile, cleanupUnknown, enforcePermissions, expandEnvironment bool, shadowed map[string]struct{}) (map[string]any, map[string]ConfigSource, error) {
 	serverFile := filepath.Join(configDir, "server.yml")
-	var err error
-	if migrate {
-		serverFile, err = migrateLegacyServerFile(configDir, warn)
-	} else if _, statErr := os.Lstat(serverFile); os.IsNotExist(statErr) {
-		legacy := filepath.Join(configDir, "server.yaml")
-		if _, legacyErr := os.Lstat(legacy); legacyErr == nil {
-			serverFile = legacy
-		} else if legacyErr != nil && !os.IsNotExist(legacyErr) {
-			return nil, nil, fmt.Errorf("checking legacy configuration file %q: %w", legacy, legacyErr)
-		}
-	} else if statErr != nil {
-		return nil, nil, fmt.Errorf("checking configuration file %q: %w", serverFile, statErr)
-	}
-	if err != nil {
-		return nil, nil, err
-	}
 	merged := cloneMap(defaults)
 	sources := make(map[string]ConfigSource)
 	markConfigSources(defaults, "", sources, ConfigSource{Kind: "default"})
-	if err := mergeConfigFile(&merged, defaults, serverFile, false, explicitEmpty, sources, warn, rejectInvalidFile, enforcePermissions); err != nil {
+	if err := mergeConfigFile(&merged, defaults, serverFile, false, cleanupUnknown, explicitEmpty, sources, warn, rejectInvalidFile, enforcePermissions, shadowed, expandEnvironment); err != nil {
 		return nil, nil, err
 	}
 
 	dropInDir := filepath.Join(configDir, "server.d")
-	if migrate {
-		dropInDir, err = resolveDropInDirectory(configDir, warn)
-	} else {
-		currentInfo, currentErr := os.Lstat(dropInDir)
-		if currentErr != nil && !os.IsNotExist(currentErr) {
-			return nil, nil, fmt.Errorf("checking configuration drop-in directory %q: %w", dropInDir, currentErr)
-		}
-		if currentErr != nil || currentInfo == nil {
-			legacy := filepath.Join(configDir, "yaml.d")
-			if _, legacyErr := os.Lstat(legacy); legacyErr == nil {
-				dropInDir = legacy
-			} else if legacyErr != nil && !os.IsNotExist(legacyErr) {
-				return nil, nil, fmt.Errorf("checking legacy configuration directory %q: %w", legacy, legacyErr)
-			}
-		}
-	}
-	if err != nil {
-		return nil, nil, err
-	}
 	if enforcePermissions {
 		if err := enforcePrivatePath(dropInDir, 0o700, true, warn); err != nil {
 			return nil, nil, err
@@ -108,65 +79,15 @@ func loadFilesWithSourcesMode(configDir string, defaults map[string]any, explici
 			continue
 		}
 		filePath := filepath.Join(dropInDir, name)
-		if err := mergeConfigFile(&merged, defaults, filePath, false, explicitEmpty, sources, warn, rejectInvalidFile, enforcePermissions); err != nil {
+		if err := mergeConfigFile(&merged, defaults, filePath, false, cleanupUnknown, explicitEmpty, sources, warn, rejectInvalidFile, enforcePermissions, shadowed, expandEnvironment); err != nil {
 			return nil, nil, err
 		}
 	}
 
-	if err := mergeConfigFile(&merged, defaults, filepath.Join(configDir, "secrets.yml"), true, explicitEmpty, sources, warn, rejectInvalidFile, enforcePermissions); err != nil {
+	if err := mergeConfigFile(&merged, defaults, filepath.Join(configDir, "secrets.yml"), true, false, explicitEmpty, sources, warn, rejectInvalidFile, enforcePermissions, nil, expandEnvironment); err != nil {
 		return nil, nil, err
 	}
 	return merged, sources, nil
-}
-
-func migrateLegacyServerFile(configDir string, warn func(string)) (string, error) {
-	legacy := filepath.Join(configDir, "server.yaml")
-	current := filepath.Join(configDir, "server.yml")
-	if _, err := os.Lstat(legacy); os.IsNotExist(err) {
-		return current, nil
-	} else if err != nil {
-		return "", fmt.Errorf("checking legacy configuration file %q: %w", legacy, err)
-	}
-	if _, err := os.Lstat(current); err == nil {
-		warnConfig(warn, fmt.Sprintf("ignoring legacy configuration file %q because %q exists", legacy, current))
-		return current, nil
-	} else if !os.IsNotExist(err) {
-		return "", fmt.Errorf("checking configuration file %q: %w", current, err)
-	}
-	if err := os.Rename(legacy, current); err != nil {
-		warnConfig(warn, fmt.Sprintf("using legacy configuration file %q because it cannot be renamed: %v", legacy, err))
-		return legacy, nil
-	}
-	return current, nil
-}
-
-func resolveDropInDirectory(configDir string, warn func(string)) (string, error) {
-	current := filepath.Join(configDir, "server.d")
-	legacy := filepath.Join(configDir, "yaml.d")
-	_, currentErr := os.Lstat(current)
-	_, legacyErr := os.Lstat(legacy)
-	currentExists := currentErr == nil
-	legacyExists := legacyErr == nil
-	if currentErr != nil && !os.IsNotExist(currentErr) {
-		return "", fmt.Errorf("checking configuration drop-in directory %q: %w", current, currentErr)
-	}
-	if legacyErr != nil && !os.IsNotExist(legacyErr) {
-		return "", fmt.Errorf("checking legacy configuration drop-in directory %q: %w", legacy, legacyErr)
-	}
-	if currentExists {
-		if legacyExists {
-			warnConfig(warn, fmt.Sprintf("ignoring legacy configuration directory %q because %q exists", legacy, current))
-		}
-		return current, nil
-	}
-	if !legacyExists {
-		return current, nil
-	}
-	if err := os.Rename(legacy, current); err == nil {
-		return current, nil
-	}
-	warnConfig(warn, fmt.Sprintf("using legacy configuration directory %q because it cannot be renamed", legacy))
-	return legacy, nil
 }
 
 func expandEnvironmentReferences(value any, lookup func(string) (string, bool)) any {
@@ -228,9 +149,9 @@ func LoadEffectiveWithSources(configDir string, defaults map[string]any, explici
 	return loadEffectiveWithSources(configDir, defaults, explicitEmpty, environmentOverrides, flagOverrides, warn, false)
 }
 
-// LoadEffectiveWithSourcesReadOnly merges settings without migrating legacy paths.
+// LoadEffectiveWithSourcesReadOnly merges settings without cleaning the files.
 func LoadEffectiveWithSourcesReadOnly(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, environmentOverrides map[string]any, flagOverrides map[string]any, warn func(string)) (map[string]any, map[string]ConfigSource, error) {
-	return loadEffectiveWithSourcesMode(configDir, defaults, explicitEmpty, environmentOverrides, flagOverrides, warn, false, false)
+	return loadEffectiveWithSourcesOptions(configDir, defaults, explicitEmpty, environmentOverrides, flagOverrides, warn, false, false, false)
 }
 
 // LoadEffectiveWithSourcesStrict rejects bad file layers and applies overlays
@@ -239,18 +160,32 @@ func LoadEffectiveWithSourcesStrict(configDir string, defaults map[string]any, e
 	return loadEffectiveWithSources(configDir, defaults, explicitEmpty, environmentOverrides, flagOverrides, warn, true)
 }
 
+// LoadEffectiveWithSourcesStrictForReload rejects invalid configuration snapshots.
+func LoadEffectiveWithSourcesStrictForReload(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, environmentOverrides map[string]any, flagOverrides map[string]any, warn func(string)) (map[string]any, map[string]ConfigSource, error) {
+	return loadEffectiveWithSourcesOptions(configDir, defaults, explicitEmpty, environmentOverrides, flagOverrides, warn, true, true, true)
+}
+
 func loadEffectiveWithSources(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, environmentOverrides map[string]any, flagOverrides map[string]any, warn func(string), rejectInvalidFile bool) (map[string]any, map[string]ConfigSource, error) {
 	return loadEffectiveWithSourcesMode(configDir, defaults, explicitEmpty, environmentOverrides, flagOverrides, warn, rejectInvalidFile, true)
 }
 
-func loadEffectiveWithSourcesMode(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, environmentOverrides map[string]any, flagOverrides map[string]any, warn func(string), rejectInvalidFile, migrate bool) (map[string]any, map[string]ConfigSource, error) {
+func loadEffectiveWithSourcesMode(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, environmentOverrides map[string]any, flagOverrides map[string]any, warn func(string), rejectInvalidFile, cleanupUnknown bool) (map[string]any, map[string]ConfigSource, error) {
+	return loadEffectiveWithSourcesOptions(configDir, defaults, explicitEmpty, environmentOverrides, flagOverrides, warn, rejectInvalidFile, cleanupUnknown, true)
+}
+
+func loadEffectiveWithSourcesOptions(configDir string, defaults map[string]any, explicitEmpty map[string]struct{}, environmentOverrides map[string]any, flagOverrides map[string]any, warn func(string), rejectInvalidFile, cleanupUnknown, enforcePermissions bool) (map[string]any, map[string]ConfigSource, error) {
+	validEnvironment := validateConfigLayer(defaults, environmentOverrides, "", nil, nil, "environment", explicitEmpty, func(string) {})
+	validFlags := validateConfigLayer(defaults, flagOverrides, "", nil, nil, "command-line flags", explicitEmpty, func(string) {})
+	shadowed := make(map[string]struct{})
+	collectConfigLeafKeys(validEnvironment, "", shadowed)
+	collectConfigLeafKeys(validFlags, "", shadowed)
 	var merged map[string]any
 	var sources map[string]ConfigSource
 	var err error
 	if rejectInvalidFile {
-		merged, sources, err = loadFilesWithSourcesMode(configDir, defaults, explicitEmpty, warn, true, migrate, migrate)
+		merged, sources, err = loadFilesWithSourcesMode(configDir, defaults, explicitEmpty, warn, true, cleanupUnknown, enforcePermissions, true, shadowed)
 	} else {
-		merged, sources, err = loadFilesWithSourcesMode(configDir, defaults, explicitEmpty, warn, false, migrate, migrate)
+		merged, sources, err = loadFilesWithSourcesMode(configDir, defaults, explicitEmpty, warn, false, cleanupUnknown, enforcePermissions, true, shadowed)
 	}
 	if err != nil {
 		return nil, nil, err
@@ -260,7 +195,40 @@ func loadEffectiveWithSourcesMode(configDir string, defaults map[string]any, exp
 	return merged, sources, nil
 }
 
-func mergeConfigFile(target *map[string]any, schema map[string]any, filePath string, secretsOnly bool, explicitEmpty map[string]struct{}, sources map[string]ConfigSource, warn func(string), rejectInvalidFile, enforcePermissions bool) error {
+func collectConfigLeafKeys(values map[string]any, prefix string, keys map[string]struct{}) {
+	for key, value := range values {
+		fullKey := key
+		if prefix != "" {
+			fullKey = prefix + "." + key
+		}
+		if nested, ok := value.(map[string]any); ok {
+			collectConfigLeafKeys(nested, fullKey, keys)
+			continue
+		}
+		keys[fullKey] = struct{}{}
+	}
+}
+
+func removeShadowedConfigValues(values map[string]any, prefix string, shadowed map[string]struct{}) {
+	for key, value := range values {
+		fullKey := key
+		if prefix != "" {
+			fullKey = prefix + "." + key
+		}
+		if _, exists := shadowed[fullKey]; exists {
+			delete(values, key)
+			continue
+		}
+		if nested, ok := value.(map[string]any); ok {
+			removeShadowedConfigValues(nested, fullKey, shadowed)
+			if len(nested) == 0 {
+				delete(values, key)
+			}
+		}
+	}
+}
+
+func mergeConfigFile(target *map[string]any, schema map[string]any, filePath string, secretsOnly, cleanupUnknown bool, explicitEmpty map[string]struct{}, sources map[string]ConfigSource, warn func(string), rejectInvalidFile, enforcePermissions bool, shadowed map[string]struct{}, expandEnvironment bool) error {
 	if enforcePermissions {
 		if err := enforcePrivatePath(filePath, 0o600, false, warn); err != nil {
 			return err
@@ -288,6 +256,9 @@ func mergeConfigFile(target *map[string]any, schema map[string]any, filePath str
 		warnConfig(warn, fmt.Sprintf("ignoring invalid configuration file %q", filePath))
 		return nil
 	}
+	if !secretsOnly && removeUnknownConfigNodes(document.Content[0], schema) && cleanupUnknown {
+		_ = persistUnknownConfigCleanup(filePath, document.Content[0])
+	}
 	lines := make(map[string]int)
 	duplicates := make(map[string]struct{})
 	scalarSeen := make(map[string]struct{})
@@ -300,6 +271,12 @@ func mergeConfigFile(target *map[string]any, schema map[string]any, filePath str
 		warnConfig(warn, fmt.Sprintf("ignoring invalid configuration file %q: %v", filePath, err))
 		return nil
 	}
+	if !secretsOnly && len(shadowed) > 0 {
+		removeShadowedConfigValues(layer, "", shadowed)
+		for key := range shadowed {
+			delete(duplicates, key)
+		}
+	}
 	if secretsOnly {
 		layer = filterSecrets(layer, "", lines, filePath, warn)
 	}
@@ -308,7 +285,9 @@ func mergeConfigFile(target *map[string]any, schema map[string]any, filePath str
 			return fmt.Errorf("configuration file %q has the wrong container type for %q", filePath, key)
 		}
 	}
-	layer = expandEnvironmentReferences(layer, os.LookupEnv).(map[string]any)
+	if expandEnvironment {
+		layer = expandEnvironmentReferences(layer, os.LookupEnv).(map[string]any)
+	}
 	validated := validateConfigLayer(schema, layer, "", lines, duplicates, filePath, explicitEmpty, warn)
 	kind := "file"
 	if secretsOnly {
@@ -316,6 +295,48 @@ func mergeConfigFile(target *map[string]any, schema map[string]any, filePath str
 	}
 	mergeMapWithSource(*target, validated, "", explicitEmpty, sources, ConfigSource{Kind: kind, Name: filePath})
 	return nil
+}
+
+func removeUnknownConfigNodes(mapping *yaml.Node, schema map[string]any) bool {
+	if mapping == nil || mapping.Kind != yaml.MappingNode {
+		return false
+	}
+	changed := false
+	for index := 0; index+1 < len(mapping.Content); {
+		keyNode := mapping.Content[index]
+		valueNode := mapping.Content[index+1]
+		definition, known := schema[keyNode.Value]
+		if !known {
+			removeUnknownYAMLPair(mapping, index)
+			changed = true
+			continue
+		}
+		if childSchema, ok := definition.(map[string]any); ok && len(childSchema) > 0 && valueNode.Kind == yaml.MappingNode {
+			if removeUnknownConfigNodes(valueNode, childSchema) {
+				changed = true
+			}
+		}
+		index += 2
+	}
+	return changed
+}
+
+func removeUnknownYAMLPair(mapping *yaml.Node, index int) {
+	keyNode := mapping.Content[index]
+	valueNode := mapping.Content[index+1]
+	comments := strings.TrimSpace(strings.Join([]string{keyNode.HeadComment, keyNode.LineComment, valueNode.HeadComment, valueNode.LineComment, valueNode.FootComment}, "\n"))
+	if comments != "" {
+		if index+2 < len(mapping.Content) {
+			nextKey := mapping.Content[index+2]
+			nextKey.HeadComment = strings.TrimSpace(comments + "\n" + nextKey.HeadComment)
+		} else if index > 0 {
+			previousValue := mapping.Content[index-1]
+			previousValue.FootComment = strings.TrimSpace(previousValue.FootComment + "\n" + comments)
+		} else {
+			mapping.FootComment = strings.TrimSpace(mapping.FootComment + "\n" + comments)
+		}
+	}
+	mapping.Content = append(mapping.Content[:index], mapping.Content[index+2:]...)
 }
 
 func firstStructuralMismatch(schema, incoming map[string]any, prefix string, explicitEmpty map[string]struct{}) (string, bool) {
@@ -700,6 +721,10 @@ func configListMatches(expected, actual []any) bool {
 }
 
 func validateFlexibleConfigValue(key string, definition, value any) (any, bool) {
+	if key == "update.defer" {
+		_, err := ParseBoundedDuration(value, 24*time.Hour, 365*24*time.Hour)
+		return value, err == nil
+	}
 	if isBrandingContentBodyKey(key) {
 		if body, ok := value.(string); ok {
 			return body, true
@@ -721,15 +746,15 @@ func validateFlexibleConfigValue(key string, definition, value any) (any, bool) 
 			return cloneValue(origins), true
 		}
 	}
-	if key == "output.color" || key == "output.emoji" {
+	if key == "terminal.color" || key == "terminal.emoji" {
 		if enabled, ok := value.(bool); ok {
 			return strconv.FormatBool(enabled), true
 		}
-		if text, ok := value.(string); ok && (key == "output.color" && strings.EqualFold(strings.TrimSpace(text), "auto") || validBooleanText(text)) {
+		if text, ok := value.(string); ok && (key == "terminal.color" && strings.EqualFold(strings.TrimSpace(text), "auto") || validBooleanText(text)) {
 			return text, true
 		}
 	}
-	if key == "log.audit.compress" {
+	if key == "logging.compress" {
 		if enabled, ok := value.(bool); ok {
 			return strconv.FormatBool(enabled), true
 		}
@@ -757,7 +782,7 @@ func validateOpenConfigMap(key string, value map[string]any, lines map[string]in
 	if key == "branding.content" {
 		return validateBrandingContent(value, lines, source, warn), true
 	}
-	if key == "branding.tagline" || key == "seo.meta_tags" || key == "ssl.letsencrypt.dns_credentials" {
+	if key == "branding.tagline" || key == "seo.meta_tags" || key == "ssl.letsencrypt.dns.credentials" {
 		if stringMapValues(value) {
 			return cloneValue(value).(map[string]any), true
 		}
@@ -833,7 +858,59 @@ func isBrandingContentBodyKey(key string) bool {
 }
 
 func validateListConfigValue(key string, value any, lines map[string]int, source string, warn func(string)) (any, bool) {
-	if key == "security.blocked_ips" || key == "proxy.trusted" {
+	if key == "compliance.standards" {
+		allowed := map[string]struct{}{
+			"gdpr": {}, "ccpa": {}, "hipaa": {}, "soc2": {}, "pci_dss": {}, "iso27001": {},
+			"fedramp": {}, "lgpd": {}, "pipeda": {}, "appi": {}, "pdpa_th": {}, "pdpa_sg": {},
+		}
+		entries, ok := value.([]any)
+		if !ok {
+			return nil, false
+		}
+		seen := make(map[string]struct{}, len(entries))
+		for _, raw := range entries {
+			standard, ok := raw.(string)
+			if !ok {
+				return nil, false
+			}
+			if _, ok := allowed[standard]; !ok {
+				return nil, false
+			}
+			if _, ok := seen[standard]; ok {
+				return nil, false
+			}
+			seen[standard] = struct{}{}
+		}
+		return value, true
+	}
+	if key == "notify.email.events" {
+		allowed := map[string]struct{}{
+			"backup_failed": {}, "ssl_expiring": {}, "ssl_renewal_failed": {}, "security_alert": {},
+			"scheduler_error": {}, "update_installed": {}, "update_failed": {}, "update_staged": {},
+			"maintenance_entered": {}, "maintenance_recovered": {}, "startup": {}, "shutdown": {},
+			"backup_complete": {}, "ssl_renewed": {}, "update_available": {}, "ip_blocked": {},
+		}
+		entries, ok := value.([]any)
+		if !ok {
+			return nil, false
+		}
+		seen := make(map[string]struct{}, len(entries))
+		for _, raw := range entries {
+			event, ok := raw.(string)
+			if !ok {
+				return nil, false
+			}
+			if _, ok := allowed[event]; !ok {
+				return nil, false
+			}
+			if _, ok := seen[event]; ok {
+				return nil, false
+			}
+			seen[event] = struct{}{}
+		}
+		return value, true
+	}
+	if key == "proxy.trusted" {
 		entries, ok := value.([]any)
 		if !ok {
 			return nil, false
@@ -846,8 +923,12 @@ func validateListConfigValue(key string, value any, lines map[string]int, source
 		}
 		return value, true
 	}
-	if key != "security.allowlist" {
+	if key != "security.allowlist" && key != "security.ip_block.addresses" {
 		return value, true
+	}
+	entryLabel := "allowlist"
+	if key == "security.ip_block.addresses" {
+		entryLabel = "blocked IP"
 	}
 	entries, ok := value.([]any)
 	if !ok {
@@ -859,18 +940,18 @@ func validateListConfigValue(key string, value any, lines map[string]int, source
 			if validIPOrCIDR(text) {
 				accepted = append(accepted, text)
 			} else {
-				warnInvalidConfig(warn, source, lines[key], key, "invalid allowlist entry")
+				warnInvalidConfig(warn, source, lines[key], key, "invalid "+entryLabel+" entry")
 			}
 			continue
 		}
 		entry, ok := item.(map[string]any)
 		if !ok {
-			warnInvalidConfig(warn, source, lines[key], key, "invalid allowlist entry")
+			warnInvalidConfig(warn, source, lines[key], key, "invalid "+entryLabel+" entry")
 			continue
 		}
 		cidr, ok := entry["cidr"].(string)
 		if !ok || !validIPOrCIDR(cidr) {
-			warnInvalidConfig(warn, source, lines[key], key, "invalid allowlist entry")
+			warnInvalidConfig(warn, source, lines[key], key, "invalid "+entryLabel+" entry")
 			continue
 		}
 		valid := true
@@ -889,7 +970,7 @@ func validateListConfigValue(key string, value any, lines map[string]int, source
 		if valid {
 			accepted = append(accepted, cloneValue(entry))
 		} else {
-			warnInvalidConfig(warn, source, lines[key], key, "invalid allowlist entry")
+			warnInvalidConfig(warn, source, lines[key], key, "invalid "+entryLabel+" entry")
 		}
 	}
 	return accepted, true
@@ -946,14 +1027,35 @@ func validateConfigSetting(key string, value any) bool {
 		}
 	}
 	if bounds, ok := configDurationRanges[key]; ok {
-		text, ok := value.(string)
-		if !ok {
-			return false
+		var duration time.Duration
+		var err error
+		if key == "update.defer" {
+			duration, err = ParseBoundedDuration(value, 24*time.Hour, bounds.maximum)
+		} else {
+			text, ok := value.(string)
+			if !ok {
+				return false
+			}
+			duration, err = ParseDuration(text, 0)
 		}
-		duration, err := time.ParseDuration(text)
 		if err != nil || duration < bounds.minimum || duration > bounds.maximum {
 			return false
 		}
+	}
+	if key == "security.reports.retention" {
+		var text string
+		switch actual := value.(type) {
+		case string:
+			text = actual
+		case int:
+			text = strconv.Itoa(actual)
+		case int64:
+			text = strconv.FormatInt(actual, 10)
+		default:
+			return false
+		}
+		_, err := ParseDuration(text, 24*time.Hour)
+		return err == nil
 	}
 	if key == "server.port" {
 		return validPortSetting(value)
@@ -966,18 +1068,18 @@ func validateConfigSetting(key string, value any) bool {
 		text = strings.Trim(text, "[]")
 		return text == "::" || text == "0.0.0.0" || net.ParseIP(text) != nil
 	}
-	if key == "server.baseurl" || key == "server.admin_path" {
+	if key == "server.base_path" {
 		text, ok := value.(string)
 		if !ok {
 			return false
 		}
-		if key == "server.baseurl" && (text == "" || text == "/") {
+		if key == "server.base_path" && (text == "" || text == "/") {
 			return true
 		}
 		_, err := NormalizePath(text)
 		return err == nil
 	}
-	if key == "log.audit.file" {
+	if key == "logging.audit_log.file" {
 		text, ok := value.(string)
 		if !ok || len(text) < 1 || len(text) > 64 || !validAuditFilename(text) || strings.HasSuffix(text, ".anchor") {
 			return false
@@ -985,18 +1087,6 @@ func validateConfigSetting(key string, value any) bool {
 		switch text {
 		case "server.log", "access.log", "error.log", "security.log", "debug.log":
 			return false
-		}
-	}
-	if key == "security.mfa.methods" {
-		methods, ok := value.([]any)
-		if !ok || len(methods) == 0 {
-			return false
-		}
-		for _, method := range methods {
-			text, ok := method.(string)
-			if !ok || text != "totp" && text != "passkey" {
-				return false
-			}
 		}
 	}
 	if key == "privacy.data.sharing" {
@@ -1016,11 +1106,18 @@ func validateConfigSetting(key string, value any) bool {
 			}
 		}
 	}
-	if key == "log.keep" || key == "log.audit.keep" {
+	if key == "logging.retention" || key == "logging.audit_log.retention" {
+		if count, ok := value.(int); ok {
+			return count >= 0
+		}
 		text, ok := value.(string)
 		return ok && validRetentionValue(text)
 	}
-	if key == "web.ui.accent" {
+	if key == "backup.retention.max_size" {
+		text, ok := value.(string)
+		return ok && validRetentionValue(text)
+	}
+	if key == "branding.accent" {
 		text, ok := value.(string)
 		if !ok || text == "" {
 			return ok
@@ -1034,7 +1131,7 @@ func validateConfigSetting(key string, value any) bool {
 			}
 		}
 	}
-	if key == "output.color" {
+	if key == "terminal.color" {
 		text, ok := value.(string)
 		return ok && (strings.EqualFold(strings.TrimSpace(text), "auto") || validBooleanText(text))
 	}
@@ -1047,46 +1144,47 @@ type numericRange struct {
 }
 
 var configEnums = map[string]map[string]struct{}{
-	"provider.type":             enumSet("openai-compatible", "anthropic-compatible"),
-	"server.mode":               enumSet("production", "development", "debug"),
-	"cache.type":                enumSet("none", "memory", "valkey", "redis"),
-	"db.driver":                 enumSet("sqlite", "libsql"),
-	"log.level":                 enumSet("debug", "info", "warn", "error"),
-	"log.access.type":           enumSet("apache", "apache_common", "nginx", "json", "custom"),
-	"log.server.type":           enumSet("text", "json"),
-	"log.error.type":            enumSet("text", "json"),
-	"log.audit.type":            enumSet("json"),
-	"log.debug.type":            enumSet("text", "json"),
-	"log.security.type":         enumSet("fail2ban", "syslog", "cef", "json", "text"),
-	"log.syslog.transport":      enumSet("udp", "tcp", "tls"),
-	"log.syslog.facility":       enumSet("kern", "user", "mail", "daemon", "auth", "syslog", "lpr", "news", "uucp", "cron", "authpriv", "ftp", "local0", "local1", "local2", "local3", "local4", "local5", "local6", "local7"),
-	"ssl.min_version":           enumSet("TLS1.2", "TLS1.3"),
-	"ssl.letsencrypt.challenge": enumSet("http-01", "tls-alpn-01", "dns-01"),
-	"web.csp.mode":              enumSet("enforce", "report-only"),
-	"geoip.unknown_behavior":    enumSet("allow", "block"),
-	"tracking.type":             enumSet("google", "matomo", "piwik", "owa", "fathom", "plausible", "umami", "simple", "cloudflare", "none"),
-	"third_party.maps.provider": enumSet("openstreetmap", "custom"),
-	"seo.twitter.card":          enumSet("summary", "summary_large_image"),
-	"page.contact.captcha":      enumSet("simple", "recaptcha", "hcaptcha"),
-	"notify.email.smtp_tls":     enumSet("auto", "starttls", "tls", "none"),
-	"web.ui.theme":              enumSet("dark", "light", "auto"),
+	"provider.type":                 enumSet("openai-compatible", "anthropic-compatible"),
+	"server.mode":                   enumSet("production", "development", "debug"),
+	"db.cache.type":                 enumSet("none", "memory", "valkey", "redis"),
+	"db.driver":                     enumSet("sqlite", "libsql"),
+	"logging.level":                 enumSet("debug", "info", "warn", "error"),
+	"logging.access_log.format":     enumSet("apache", "apache_common", "nginx", "json", "custom"),
+	"logging.security_log.format":   enumSet("fail2ban", "syslog", "cef", "json", "text"),
+	"logging.syslog.transport":      enumSet("udp", "tcp", "tls"),
+	"logging.syslog.facility":       enumSet("kern", "user", "mail", "daemon", "auth", "syslog", "lpr", "news", "uucp", "cron", "authpriv", "ftp", "local0", "local1", "local2", "local3", "local4", "local5", "local6", "local7"),
+	"db.cache.tls.mode":             enumSet("off", "require", "verify-ca", "verify-full"),
+	"ssl.min_version":               enumSet("TLS1.2", "TLS1.3"),
+	"ssl.letsencrypt.challenge":     enumSet("http-01", "tls-alpn-01", "dns-01"),
+	"web.csp.mode":                  enumSet("enforce", "report-only", "off"),
+	"geoip.unknown":                 enumSet("allow", "block"),
+	"analytics.provider":            enumSet("google", "matomo", "piwik", "owa", "fathom", "plausible", "umami", "simple", "cloudflare", "none"),
+	"seo.twitter.card":              enumSet("summary", "summary_large_image"),
+	"page.contact.captcha.provider": enumSet("simple", "recaptcha", "hcaptcha"),
+	"notify.email.smtp.tls.mode":    enumSet("auto", "starttls", "tls", "none"),
+	"branding.theme":                enumSet("dark", "light", "auto"),
 }
 
 var configRanges = map[string]numericRange{
-	"compression.level":             {minimum: 1, maximum: 9},
-	"web.headers.nel_sample_rate":   {minimum: 0, maximum: 1},
-	"web.csp.reports_sample_rate":   {minimum: 0, maximum: 1},
-	"url_detection.min_samples":     {minimum: 1, maximum: 1000},
-	"backup.retention.max_backups":  {minimum: 1, maximum: 365},
-	"backup.retention.keep_weekly":  {minimum: 0, maximum: 52},
-	"backup.retention.keep_monthly": {minimum: 0, maximum: 12},
-	"backup.retention.keep_yearly":  {minimum: 0, maximum: 10},
-	"update.defer_days":             {minimum: 0, maximum: 365},
+	"compression.level":               {minimum: 0, maximum: 9},
+	"web.headers.nel_sample_rate":     {minimum: 0, maximum: 1},
+	"web.csp.reports_sample_rate":     {minimum: 0, maximum: 1},
+	"url_detection.min_samples":       {minimum: 1, maximum: 1000},
+	"backup.retention.daily":          {minimum: 1, maximum: 365},
+	"backup.retention.weekly":         {minimum: 0, maximum: 52},
+	"backup.retention.monthly":        {minimum: 0, maximum: 12},
+	"backup.retention.yearly":         {minimum: 0, maximum: 10},
+	"limit.rate.read.requests":        {minimum: 1, maximum: 1_000_000},
+	"limit.rate.write.requests":       {minimum: 1, maximum: 1_000_000},
+	"limit.rate.health.requests":      {minimum: 1, maximum: 1_000_000},
+	"limit.rate.token_ops.requests":   {minimum: 1, maximum: 1_000_000},
+	"limit.rate.auth_failures.per_ip": {minimum: 1, maximum: 1_000_000},
+	"limit.rate.upload.requests":      {minimum: 1, maximum: 1_000_000},
+	"limit.rate.per_client_max":       {minimum: 1, maximum: 1_000_000},
+	"notify.email.smtp.port":          {minimum: 1, maximum: 65535},
 }
 
-var configIntegerEnums = map[string]map[int64]struct{}{
-	"notify.email.ssl_expiring_days": integerEnumSet(7, 3, 1),
-}
+var configIntegerEnums map[string]map[int64]struct{}
 
 var configDurationRanges = map[string]struct {
 	minimum time.Duration
@@ -1094,18 +1192,11 @@ var configDurationRanges = map[string]struct {
 }{
 	"url_detection.sample_window": {minimum: time.Minute, maximum: 24 * time.Hour},
 	"provider.timeout":            {minimum: time.Millisecond, maximum: 10 * time.Minute},
+	"update.defer":                {minimum: 0, maximum: 365 * 24 * time.Hour},
 }
 
 func enumSet(values ...string) map[string]struct{} {
 	set := make(map[string]struct{}, len(values))
-	for _, value := range values {
-		set[value] = struct{}{}
-	}
-	return set
-}
-
-func integerEnumSet(values ...int64) map[int64]struct{} {
-	set := make(map[int64]struct{}, len(values))
 	for _, value := range values {
 		set[value] = struct{}{}
 	}
@@ -1200,7 +1291,7 @@ func filterSecrets(incoming map[string]any, prefix string, lines map[string]int,
 		if prefix != "" {
 			fullKey = prefix + "." + key
 		}
-		if fullKey == "ssl.letsencrypt.dns_credentials" {
+		if fullKey == "ssl.letsencrypt.dns.credentials" {
 			credentials, ok := value.(map[string]any)
 			if !ok {
 				warnInvalidConfig(warn, source, lines[fullKey], fullKey, "non-credential setting in secrets file")
@@ -1239,13 +1330,13 @@ func isSecretConfigKey(key string, value any) bool {
 	if strings.HasPrefix(key, "token.") {
 		return false
 	}
-	if strings.Contains(key, ".token.") || strings.Contains(key, ".webhooks_") || key == "metrics.loki.username" {
+	if strings.Contains(key, ".token.") || strings.Contains(key, ".webhooks.") || key == "metric.loki.push_token" || key == "metric.loki.status_token" || key == "metric.loki.user" || key == "metric.loki.password" {
 		return true
 	}
-	if key == "security.encryption_key" || key == "security.encryption_key_version" || key == "ssl.letsencrypt.dns_credentials" {
+	if key == "security.encryption_key" || key == "security.encryption_key_version" || key == "ssl.letsencrypt.dns.credentials" {
 		return true
 	}
-	if key == "db.url" || key == "cache.url" {
+	if key == "db.url" || key == "db.cache.url" {
 		text, ok := value.(string)
 		if !ok {
 			return false

@@ -6,24 +6,16 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+
+	modelprovider "github.com/casapps/casai/src/common/provider"
 )
 
-var ErrAgentUnavailable = errors.New("coding agent is not configured")
+var ErrAgentUnavailable = modelprovider.ErrAgentUnavailable
 
-type Message struct {
-	Role       string     `json:"role"`
-	Content    string     `json:"content"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-}
+type Message = modelprovider.Message
 
-type Agent interface {
-	Respond(context.Context, []Message) (string, error)
-}
-
-type ToolCallingAgent interface {
-	RespondWithTools(context.Context, []Message, []ToolDefinition) (AgentResponse, error)
-}
+type Agent = modelprovider.Agent
+type ToolCallingAgent = modelprovider.ToolCallingAgent
 
 type ChangeApproval func(FileChange, []byte) bool
 

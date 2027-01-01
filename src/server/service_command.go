@@ -48,7 +48,7 @@ func RunService(args []string) error {
 	}
 	manager, err := service.New(context.Background(), service.Spec{
 		ProjectName: "casai", AppName: "casai", InternalName: "casai", InternalOrg: "casapps",
-		BinaryPath: binaryPath, DocsURL: "https://casapps-casai.readthedocs.io",
+		BinaryPath: binaryPath, DocsURL: "https://github.com/casapps/casai/tree/main/docs",
 		ConfigDir: settings.directories.Config, DataDir: settings.directories.Data,
 		CacheDir: settings.directories.Cache, LogDir: settings.directories.Log,
 		BackupDir: settings.directories.Backup, PIDDir: servicePIDDirectory(settings.serverScope),

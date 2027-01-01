@@ -1,5 +1,3 @@
-//go:build gui && (linux || darwin || windows)
-
 package gui
 
 import (

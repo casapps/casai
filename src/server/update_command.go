@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/casapps/casai/src/config"
 	"github.com/casapps/casai/src/platform"
+	"github.com/casapps/casai/src/server/database"
 	"github.com/casapps/casai/src/server/scheduler"
 	"github.com/casapps/casai/src/support"
 )
@@ -48,7 +50,7 @@ func RunUpdateCommand(ctx context.Context, args []string) error {
 		} else if !available {
 			latest = "current"
 		}
-		_, err := fmt.Fprintf(os.Stdout, "Update management:\n\ncheck                                 - Check for available updates\n                                        Compares current version with latest release\n\nyes                                   - Download and install update\n                                        Downloads latest release, replaces binary, restarts\n\nbranch <name>                         - Switch server update branch (server mode only)\n  stable                              - Stable releases (default)\n  beta                                - Beta/preview releases\n  devel                               - Devel builds (development)\n\nExamples:\n  casai --update check\n  casai --update yes\n  casai --update branch beta\n\nCurrent:\n  Version:  %s\n  Branch:   %s\n  Latest:   %s\n", support.Version, channel, latest)
+		_, err := fmt.Fprintf(os.Stdout, "Update management:\n\ncheck                                 - Check for available updates\n                                        Compares current version with latest release\n\nyes                                   - Download and install update\n                                        Active user systemd/LaunchAgent services restart and\n                                        are supervised for readiness; without one, the next\n                                        server start applies the pending update.\n\nbranch <name>                         - Switch server update branch (server mode only)\n  stable                              - Stable releases (default)\n  beta                                - Beta/preview releases\n  devel                               - Devel builds (development)\n\nExamples:\n  casai --update check\n  casai --update yes\n  casai --update branch beta\n\nCurrent:\n  Version:  %s\n  Branch:   %s\n  Latest:   %s\n", support.Version, channel, latest)
 		return err
 	}
 	if strings.HasPrefix(action, "branch=") {
@@ -69,7 +71,16 @@ func RunUpdateCommand(ctx context.Context, args []string) error {
 		return commandError{code: 2, err: fmt.Errorf("unknown update action %q", action)}
 	}
 	buildEpoch, _ := strconv.ParseInt(support.BuildEpoch, 10, 64)
-	latest, available, err := scheduler.CheckReleaseChannel(ctx, &http.Client{Timeout: 15 * time.Second}, releaseAPIURL, channel, support.Version, 0, time.Now().UTC(), time.Unix(buildEpoch, 0).UTC())
+	check := func() (string, bool, error) {
+		return scheduler.CheckReleaseChannel(ctx, &http.Client{Timeout: 15 * time.Second}, releaseAPIURL, channel, support.Version, 0, time.Now().UTC(), time.Unix(buildEpoch, 0).UTC())
+	}
+	var latest string
+	var available bool
+	if action == "check" {
+		latest, available, err = checkAndPersistManualUpdate(ctx, settings, channel, time.Now().UTC(), check)
+	} else {
+		latest, available, err = check()
+	}
 	if err != nil {
 		return err
 	}
@@ -105,10 +116,10 @@ func RunUpdateCommand(ctx context.Context, args []string) error {
 		return err
 	}
 	if err := scheduler.StageRelease(ctx, nil, releaseAPIURL, latest, updateDir); err != nil {
-		return err
+		return recordManualUpdateFailure(settings, latest, "checksum", "release_download_failed", err)
 	}
 	if err := setUpdateStageOwner(settings, latest); err != nil {
-		return err
+		return recordManualUpdateFailure(settings, latest, "replace", "ownership_transfer_failed", err)
 	}
 	if settings.serverScope == "system" && runtime.GOOS == "windows" {
 		return applyWindowsManualUpdate(ctx, settings, latest, updateDir)
@@ -118,6 +129,51 @@ func RunUpdateCommand(ctx context.Context, args []string) error {
 		return err
 	}
 	return applyStagedUpdate(settings, executable, updateDir, executable+".previous")
+}
+
+func recordManualUpdateFailure(settings serverSettings, version, stage, reason string, cause error) error {
+	updateDirectory := filepath.Join(settings.directories.Data, "update")
+	cleanupErr := scheduler.DiscardStagedRelease(updateDirectory)
+	auditErr := recordUpdateFailureBeforeNotice(settings, version, stage, reason, func() {
+		notice := updatePendingRecord{PreviousVersion: support.Version, AttemptedVersion: version, InstallPath: os.Args[0], FailureStage: stage, Reason: reason}
+		notifyUpdateFailure(&updateBootState{rolledBack: &notice, directory: updateDirectory}, settings)
+	})
+	return errors.Join(cause, cleanupErr, auditErr)
+}
+
+func checkAndPersistManualUpdate(ctx context.Context, settings serverSettings, channel string, checkedAt time.Time, check func() (string, bool, error)) (string, bool, error) {
+	if check == nil {
+		return "", false, errors.New("update check function is required")
+	}
+	latest, available, err := check()
+	if err != nil {
+		return "", false, err
+	}
+	if err := persistUpdateCheckResult(ctx, settings, channel, latest, available, checkedAt); err != nil {
+		return "", false, fmt.Errorf("persist update check result: %w", err)
+	}
+	return latest, available, nil
+}
+
+func persistUpdateCheckResult(ctx context.Context, settings serverSettings, channel, latest string, available bool, checkedAt time.Time) error {
+	if checkedAt.IsZero() {
+		return errors.New("update check timestamp is required")
+	}
+	if latest == "" {
+		latest = support.Version
+	}
+	store, err := database.Open(ctx, databaseConfigForSettings(settings, "server"))
+	if err != nil {
+		if store != nil {
+			return errors.Join(err, store.Close())
+		}
+		return err
+	}
+	writeErr := store.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO update_check_state (id, channel, current_version, latest_version, available, checked_at) VALUES ('server', ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET channel = excluded.channel, current_version = excluded.current_version, latest_version = excluded.latest_version, available = excluded.available, checked_at = excluded.checked_at", channel, support.Version, latest, available, checkedAt.UTC().Unix())
+		return err
+	})
+	return errors.Join(writeErr, store.Close())
 }
 
 func parseUpdateCommand(args []string) (string, []string, error) {

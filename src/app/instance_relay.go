@@ -102,6 +102,17 @@ func (relay *ProcessRelay) Create(ctx context.Context, requestedName *string) (S
 		_ = process.Close()
 		return SocketRecord{}, err
 	}
+	workspacePath, err := os.Getwd()
+	if err != nil {
+		_ = host.Close()
+		return SocketRecord{}, err
+	}
+	workspaceRelay, err := newInstanceWorkspaceRelay(workspacePath)
+	if err != nil {
+		_ = host.Close()
+		return SocketRecord{}, err
+	}
+	host.SetProjectRequestHandler(workspaceRelay)
 	socketPath := filepath.Join(relay.SocketDir, "client", name+".sock")
 	if runtime.GOOS == "windows" {
 		socketPath = `\\.\pipe\casai-` + current.Username + `-client-` + name

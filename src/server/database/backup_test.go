@@ -96,11 +96,144 @@ func TestRestoreAppSecretsReplacesRowsAtomically(t *testing.T) {
 	}
 }
 
+func TestRestoreAppSecretsIfEmptyNeverReplacesLiveRemoteRows(t *testing.T) {
+	store := newMirrorFixture(t)
+	ctx := context.Background()
+	archivedAt := time.Date(2026, time.December, 28, 12, 0, 0, 0, time.UTC)
+	archived, err := json.Marshal([]SecretRecord{{Name: "installation_secret", Value: "archived-value", UpdatedAt: archivedAt}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := store.RestoreAppSecretsIfEmpty(ctx, archived)
+	if err != nil || !restored {
+		t.Fatalf("first conditional restore = (%t, %v), want restored", restored, err)
+	}
+	liveAt := archivedAt.Add(time.Minute)
+	if err := store.SetAppSecretRaw(ctx, "installation_secret", "live-value", liveAt); err != nil {
+		t.Fatal(err)
+	}
+	restored, err = store.RestoreAppSecretsIfEmpty(ctx, archived)
+	if err != nil || restored {
+		t.Fatalf("restore over live rows = (%t, %v), want no-op", restored, err)
+	}
+	records, err := store.ListAppSecrets(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 || records[0].Value != "live-value" || !records[0].UpdatedAt.Equal(liveAt) {
+		t.Fatalf("conditional restore replaced remote secret rows: %#v", records)
+	}
+}
+
+func TestSeedFromSQLiteIfEmptyProtectsLiveRemoteData(t *testing.T) {
+	ctx := context.Background()
+	for _, populated := range []bool{false, true} {
+		name := "empty remote is seeded"
+		if populated {
+			name = "concurrently populated remote is preserved"
+		}
+		t.Run(name, func(t *testing.T) {
+			store := newMirrorFixture(t)
+			sourcePath := filepath.Join(t.TempDir(), "restore.db")
+			source := openTestStore(t, sourcePath)
+			if err := source.Write(ctx, func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, "INSERT INTO owners (id, created_at, last_seen_at) VALUES (?, ?, ?)", "archive-owner", 10, 10)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if populated {
+				if err := store.Write(ctx, func(tx *sql.Tx) error {
+					_, err := tx.ExecContext(ctx, "INSERT INTO "+store.table("owners")+" (id, created_at, last_seen_at) VALUES (?, ?, ?)", "live-owner", 20, 20)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			seeded, err := store.SeedFromSQLiteIfEmpty(ctx, sourcePath)
+			if err != nil || seeded == populated {
+				t.Fatalf("SeedFromSQLiteIfEmpty() = (%t, %v), populated=%t", seeded, err, populated)
+			}
+			var owner string
+			if err := store.Read(ctx, func(query ReadQuerier) error {
+				return query.QueryRowContext(ctx, "SELECT id FROM "+store.table("owners")+" ORDER BY id LIMIT 1").Scan(&owner)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			wantOwner := "archive-owner"
+			if populated {
+				wantOwner = "live-owner"
+			}
+			if owner != wantOwner {
+				t.Fatalf("remote owner = %q, want %q", owner, wantOwner)
+			}
+		})
+	}
+}
+
+func TestSeedFromSQLiteIfEmptyRequiresReachableRemote(t *testing.T) {
+	store := newMirrorFixture(t)
+	sourcePath := filepath.Join(t.TempDir(), "restore.db")
+	if source := openTestStore(t, sourcePath); source == nil {
+		t.Fatal("openTestStore returned nil")
+	}
+	store.switchToMirror(context.Background(), errors.New("remote connection failed"))
+	if seeded, err := store.SeedFromSQLiteIfEmpty(context.Background(), sourcePath); err == nil || seeded {
+		t.Fatalf("degraded SeedFromSQLiteIfEmpty() = (%t, %v), want an error and no seed", seeded, err)
+	}
+}
+
+func TestSeedFromSQLiteIfEmptyTreatsRemotePGPMetadataAsApplicationData(t *testing.T) {
+	ctx := context.Background()
+	store := newMirrorFixture(t)
+	sourcePath := filepath.Join(t.TempDir(), "restore.db")
+	source := openTestStore(t, sourcePath)
+	if err := source.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO owners (id, created_at, last_seen_at) VALUES (?, ?, ?)", "archive-owner", 10, 10)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO "+store.table("security_pgp_key_metadata")+" (id, fingerprint, created_at, keyservers_published, revoked) VALUES (?, ?, ?, ?, ?)", 1, "fingerprint", time.Now().UTC(), "[]", false)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seeded, err := store.SeedFromSQLiteIfEmpty(ctx, sourcePath)
+	if err != nil || seeded {
+		t.Fatalf("PGP-metadata-only remote seed = (%t, %v), want no-op", seeded, err)
+	}
+	var owners int
+	if err := store.Read(ctx, func(query ReadQuerier) error {
+		return query.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+store.table("owners")).Scan(&owners)
+	}); err != nil || owners != 0 {
+		t.Fatalf("archive owners were copied over remote PGP metadata: count=%d error=%v", owners, err)
+	}
+}
+
 func TestHasApplicationDataIgnoresOnlyAppSecrets(t *testing.T) {
 	store := openTestStore(t, filepath.Join(t.TempDir(), "backup-empty.db"))
 	hasData, err := store.HasApplicationData(context.Background())
 	if err != nil || hasData {
 		t.Fatalf("new database has application data = %t, error = %v", hasData, err)
+	}
+	if err := store.SetAppSecretRaw(context.Background(), "installation_secret", "test-secret", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	hasData, err = store.HasApplicationData(context.Background())
+	if err != nil || hasData {
+		t.Fatalf("app_secrets-only database has application data = %t, error = %v", hasData, err)
+	}
+	if err := store.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec("INSERT INTO security_pgp_key_metadata (id, fingerprint, created_at, keyservers_published, revoked) VALUES (?, ?, ?, ?, ?)", 1, "fingerprint", time.Now().UTC(), "[]", false)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hasData, err = store.HasApplicationData(context.Background())
+	if err != nil || !hasData {
+		t.Fatalf("PGP-metadata-only database has application data = %t, error = %v", hasData, err)
 	}
 	if err := store.Write(context.Background(), func(tx *sql.Tx) error {
 		_, err := tx.Exec("INSERT INTO owners (id, created_at, last_seen_at) VALUES (?, ?, ?)", "restore-owner", time.Now().Unix(), time.Now().Unix())

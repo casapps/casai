@@ -1,0 +1,105 @@
+{{define "agent_page"}}
+<div class="page-agent stack">
+  {{ if .AgentErrorKey }}<div class="alert alert-error" role="alert">{{ call .Text .AgentErrorKey }}</div>{{ end }}
+  <section class="section-card agent-selection" aria-labelledby="agent-selection-title">
+    <h2 id="agent-selection-title">{{ call .Text "agent.selection.title" }}</h2>
+    <form method="post" action="/server/agent/message" class="settings-form">
+      <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+      <input type="hidden" name="operation" value="configure">
+      <div class="form-group">
+        <label class="form-group-label" for="agent-instance">{{ call .Text "agent.selection.instance" }}</label>
+        <select class="input" id="agent-instance" name="instance" required>
+          <option value="">{{ call .Text "agent.selection.choose_instance" }}</option>
+          {{ range .AgentInstances }}<option value="{{ .Name }}"{{ if eq $.AgentInstance .Name }} selected{{ end }}>{{ if .Title }}{{ .Title }}{{ else }}{{ .Name }}{{ end }} ({{ .Surface }}) — {{ .Machine }}</option>{{ end }}
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="agent-workspace">{{ call .Text "agent.selection.workspace" }}</label>
+        <input class="input" id="agent-workspace" name="workspace" type="text" value="{{ .AgentWorkspace }}" maxlength="4096" autocomplete="off" aria-describedby="agent-workspace-help">
+        <p class="form-group-help" id="agent-workspace-help">{{ call .Text "agent.selection.workspace_help" }}</p>
+      </div>
+      <div class="form-actions"><button class="btn btn-secondary" type="submit">{{ call .Text "agent.selection.save" }}</button></div>
+    </form>
+  </section>
+  {{ if .AgentInstance }}
+  <section class="section-card agent-session" aria-labelledby="agent-session-title">
+    <div class="agent-session-heading">
+      <div>
+        <h2 id="agent-session-title">{{ call .Text "agent.conversation" }}</h2>
+        <p class="text-muted">{{ call .TextFormat "agent.instance" "instance" .AgentInstance }}</p>
+      </div>
+    </div>
+    {{ if .AgentMessages }}
+    <ol class="agent-messages" aria-label="{{ call .Text "agent.conversation" }}">
+      {{ range .AgentMessages }}
+      <li class="agent-message">
+        <div class="agent-message-heading">
+          <h3 class="agent-message-role">{{ if eq .Role "user" }}{{ call $.Text "agent.you" }}{{ else if eq .Role "assistant" }}{{ call $.Text "agent.assistant" }}{{ else }}{{ call $.Text "agent.workspace" }}{{ end }}</h3>
+          {{ if .TimeLabel }}<p class="agent-message-time">{{ .TimeLabel }}</p>{{ end }}
+        </div>
+        {{ if .Content }}<pre class="agent-message-content">{{ .Content }}</pre>{{ end }}
+        {{ if .ProposalID }}
+        <section class="agent-inline-proposal" aria-label="{{ call $.Text "agent.proposal.title" }}">
+          <h4>{{ call $.Text "agent.proposal.title" }}</h4>
+          <p class="agent-proposal-path"><span>{{ call $.Text "agent.proposal.path" }}:</span> <code class="long-string">{{ .ProposalPath }}</code></p>
+          <div class="agent-proposal-grid">
+            <div class="agent-proposal-pane"><h5>{{ call $.Text "agent.proposal.before" }}</h5><pre>{{ .ProposalBefore }}</pre></div>
+            <div class="agent-proposal-pane"><h5>{{ call $.Text "agent.proposal.after" }}</h5><pre>{{ .ProposalAfter }}</pre></div>
+          </div>
+        </section>
+        {{ end }}
+      </li>
+      {{ end }}
+    </ol>
+    {{ else }}
+    <p class="empty-state">{{ call .Text "agent.empty_conversation" }}</p>
+    {{ end }}
+  </section>
+  {{ if .AgentProposalID }}
+  <section class="section-card agent-pending-proposal" aria-labelledby="agent-proposal-title">
+    <h2 id="agent-proposal-title">{{ call .Text "agent.proposal.title" }}</h2>
+    <p class="agent-proposal-path"><span>{{ call .Text "agent.proposal.path" }}:</span> <code class="long-string">{{ .AgentProposalPath }}</code></p>
+    <p class="agent-approval-notice">{{ call .Text "agent.proposal.notice" }}</p>
+    <div class="agent-proposal-grid">
+      <div class="agent-proposal-pane"><h3>{{ call .Text "agent.proposal.before" }}</h3><pre>{{ .AgentProposalBefore }}</pre></div>
+      <div class="agent-proposal-pane"><h3>{{ call .Text "agent.proposal.after" }}</h3><pre>{{ .AgentProposalAfter }}</pre></div>
+    </div>
+    <div class="form-actions agent-proposal-actions">
+      <form method="post" action="/server/agent/approve">
+        <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+        <input type="hidden" name="instance" value="{{ .AgentInstance }}">
+        <input type="hidden" name="proposal_id" value="{{ .AgentProposalID }}">
+        <button class="btn btn-primary" type="submit">{{ call .Text "agent.proposal.approve" }}</button>
+      </form>
+      <form method="post" action="/server/agent/reject">
+        <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+        <input type="hidden" name="instance" value="{{ .AgentInstance }}">
+        <input type="hidden" name="proposal_id" value="{{ .AgentProposalID }}">
+        <button class="btn btn-secondary" type="submit">{{ call .Text "agent.proposal.reject" }}</button>
+      </form>
+    </div>
+  </section>
+  {{ end }}
+  <section class="section-card agent-prompt-card" aria-labelledby="agent-prompt-title">
+    <h2 id="agent-prompt-title">{{ call .Text "agent.prompt.title" }}</h2>
+    <form method="post" action="/server/agent/message" class="agent-prompt-form">
+      <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+      <input type="hidden" name="instance" value="{{ .AgentInstance }}">
+      <input type="hidden" name="workspace" value="{{ .AgentWorkspace }}">
+      <div class="form-group">
+        <label class="form-group-label" for="agent-prompt">{{ call .Text "agent.prompt.label" }}</label>
+        <textarea class="input agent-prompt-input" id="agent-prompt" name="prompt" rows="5" maxlength="16000" aria-describedby="agent-prompt-help"></textarea>
+        <p class="form-group-help" id="agent-prompt-help">{{ call .Text "agent.prompt.help" }}</p>
+      </div>
+      <div class="form-actions"><button class="btn btn-primary" type="submit">{{ call .Text "agent.prompt.send" }}</button></div>
+    </form>
+  </section>
+  {{ else }}
+  <section class="section-card empty-state" aria-labelledby="agent-no-instance-title">
+    <h2 id="agent-no-instance-title">{{ call .Text "agent.no_instance.title" }}</h2>
+    <p>{{ call .Text "agent.no_instance.body" }}</p>
+    <a class="btn btn-primary" href="/server/instances">{{ call .Text "agent.no_instance.action" }}</a>
+  </section>
+  {{ end }}
+</div>
+{{end}}

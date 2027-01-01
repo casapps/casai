@@ -13,6 +13,8 @@ func TestDetectDisplayEnv(t *testing.T) {
 		wantDisplay string
 	}{
 		{name: "headless", goos: "linux", wantMode: DisplayModeHeadless, wantDisplay: "none"},
+		{name: "stdin only terminal is CLI not headless", goos: "linux", stdinTTY: true, wantMode: DisplayModeCLI, wantDisplay: "none"},
+		{name: "stdout only terminal is CLI not headless", goos: "linux", stdoutTTY: true, wantMode: DisplayModeCLI, wantDisplay: "none"},
 		{name: "interactive terminal", goos: "linux", stdoutTTY: true, stdinTTY: true, env: map[string]string{"TERM": "xterm-256color"}, wantMode: DisplayModeTUI, wantDisplay: "none"},
 		{name: "wayland wins over x11", goos: "linux", env: map[string]string{"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"}, wantMode: DisplayModeGUI, wantDisplay: "wayland"},
 		{name: "x11 fallback", goos: "linux", env: map[string]string{"DISPLAY": ":0"}, wantMode: DisplayModeGUI, wantDisplay: "x11"},
@@ -68,7 +70,7 @@ func TestResolveModeAutomaticAndUnavailableCases(t *testing.T) {
 		{name: "local GUI", env: DisplayEnv{HasDisplay: true}, req: ModeRequest{GUISupported: true, TUIEnabled: true}, mode: DisplayModeGUI},
 		{name: "remote TUI", env: DisplayEnv{HasDisplay: true, IsTerminal: true, IsSSH: true}, req: ModeRequest{GUISupported: true, TUIEnabled: true}, mode: DisplayModeTUI},
 		{name: "no session", env: DisplayEnv{}, req: ModeRequest{TUIEnabled: true}, mode: DisplayModeHeadless},
-		{name: "display without GUI build", env: DisplayEnv{HasDisplay: true}, req: ModeRequest{TUIEnabled: true}, mode: DisplayModeHeadless},
+		{name: "display without a GUI backend", env: DisplayEnv{HasDisplay: true}, req: ModeRequest{TUIEnabled: true}, mode: DisplayModeCLI},
 		{name: "forced TUI without terminal", env: DisplayEnv{}, req: ModeRequest{Preference: "tui", TUIEnabled: true}, mode: DisplayModeTUI, err: ErrTUIUnavailable},
 		{name: "dumb terminal", env: DisplayEnv{IsTerminal: true, TerminalType: "dumb"}, req: ModeRequest{TUIEnabled: true}, mode: DisplayModeCLI},
 		{name: "NO_COLOR blocks TUI", env: DisplayEnv{IsTerminal: true, NoColor: true}, req: ModeRequest{TUIEnabled: true}, mode: DisplayModeCLI},

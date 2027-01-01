@@ -222,10 +222,7 @@ func TestServiceManagerEnvRecognizesSupportedManagers(t *testing.T) {
 		{name: "systemd", goos: "linux", env: map[string]string{"INVOCATION_ID": "job"}},
 		{name: "OpenRC", goos: "linux", env: map[string]string{"RC_SVCNAME": "casai"}},
 		{name: "runit", goos: "linux", env: map[string]string{"SVDIR": "/etc/service"}},
-		{name: "s6", goos: "linux", env: map[string]string{"S6_SERVICES_READY": "1"}},
-		{name: "SysVinit", goos: "linux", env: map[string]string{"RUNLEVEL": "3", "INIT_VERSION": "sysvinit"}},
-		{name: "rc.d", goos: "freebsd", env: map[string]string{"RC_PID": "123"}},
-		{name: "launchd", goos: "darwin", env: map[string]string{"LAUNCH_JOBKEY_LABEL": "io.casapps.casai"}},
+		{name: "s6", goos: "linux", env: map[string]string{"S6_LOGGING": "1"}},
 		{name: "Windows Service", goos: "windows", env: map[string]string{"SESSIONNAME": "Services"}},
 	}
 	for _, test := range tests {
@@ -233,6 +230,21 @@ func TestServiceManagerEnvRecognizesSupportedManagers(t *testing.T) {
 			getenv := func(key string) string { return test.env[key] }
 			if !serviceManagerEnv(getenv, test.goos) {
 				t.Fatal("service manager was not detected")
+			}
+		})
+	}
+}
+
+func TestServiceManagerEnvIgnoresUndeclaredMarkers(t *testing.T) {
+	for _, marker := range []string{"JOURNAL_STREAM", "S6_SERVICES_READY", "RUNLEVEL", "RC_PID", "LAUNCH_JOBKEY_LABEL", "SERVICE_NAME"} {
+		t.Run(marker, func(t *testing.T) {
+			if serviceManagerEnv(func(key string) string {
+				if key == marker {
+					return "service"
+				}
+				return ""
+			}, "linux") {
+				t.Fatalf("undeclared service marker %q selected server mode", marker)
 			}
 		})
 	}

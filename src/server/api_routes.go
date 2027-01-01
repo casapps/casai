@@ -24,10 +24,8 @@ func healthRouteContract(operationID string, textResponse bool) api.APIContract 
 		},
 	}
 	if textResponse {
-		contract.GraphQLSkip = "Document"
 		contract.MCPExclude = true
 	} else if operationID == "getHealthAlias" {
-		contract.GraphQLSkip = "Alias of the canonical public health operation"
 		contract.MCPExclude = true
 	}
 	return contract
@@ -68,14 +66,10 @@ func pageRouteContract(slug string, jsonResponse bool) api.APIContract {
 	schema := pageResponseEnvelopeSchema(slug)
 	contentType := "application/json"
 	contract := api.APIContract{OperationID: operationID, Summary: "Read the " + strings.ReplaceAll(slug, "/", " ") + " page", Tags: []string{"public-pages"}}
-	if slug == "contact" {
-		contract.GraphQLSkip = "Stateful"
-	}
 	if !jsonResponse {
 		operationID += "Text"
 		contract.OperationID = operationID
 		contract.Summary += " as plain text"
-		contract.GraphQLSkip = "Document"
 		contentType = "text/plain"
 		schema = api.DataSchema{Type: "string"}
 	}
@@ -121,6 +115,36 @@ func pageResponseSchema(slug string) api.DataSchema {
 	if slug == "help" {
 		schema.Required = append(schema.Required, "pages")
 		schema.Properties["pages"] = api.DataSchema{Type: "array", Items: &api.DataSchema{Type: "object", Required: []string{"title", "path"}, Properties: map[string]api.DataSchema{"title": stringValue, "path": stringValue}}}
+	}
+	if slug == "contact" {
+		requiredCondition := api.DataSchema{Type: "object", Required: []string{"field"}, Properties: map[string]api.DataSchema{
+			"field": {Type: "string"}, "equals": {Type: "string"}, "in": {Type: "array", Items: &stringValue},
+		}}
+		maxLengthCondition := api.DataSchema{Type: "object", Required: []string{"prefix", "max_length"}, Properties: map[string]api.DataSchema{
+			"prefix": {Type: "string"}, "max_length": {Type: "integer"},
+		}}
+		field := api.DataSchema{Type: "object", Required: []string{"name", "type", "required", "max_length", "required_when", "max_length_when"}, Properties: map[string]api.DataSchema{
+			"name": {Type: "string"}, "type": {Type: "string"}, "required": {Type: "boolean"},
+			"max_length": {Type: "integer", Nullable: true}, "required_when": {Type: "object", Nullable: true, Properties: requiredCondition.Properties},
+			"max_length_when": {Type: "array", Items: &maxLengthCondition}, "options": {Type: "array", Items: &stringValue},
+		}}
+		fallback := api.DataSchema{Type: "object", Required: []string{"provider", "captcha_id", "question"}, Properties: map[string]api.DataSchema{
+			"provider": {Type: "string"}, "captcha_id": {Type: "string"}, "question": {Type: "string"},
+		}}
+		schema.Required = []string{"fields", "captcha", "form_token", "types", "security_url", "abuse_email"}
+		schema.Properties = map[string]api.DataSchema{
+			"fields": {Type: "array", Items: &field},
+			"captcha": {Type: "object", Required: []string{"provider"}, Properties: map[string]api.DataSchema{
+				"provider": {Type: "string"}, "captcha_id": {Type: "string"}, "question": {Type: "string"},
+				"site_key": {Type: "string"}, "fallback": fallback,
+			}},
+			"form_token": {Type: "string"}, "types": {Type: "array", Items: &stringValue},
+			"security_url": {Type: "string"}, "abuse_email": {Type: "string"},
+		}
+	}
+	if slug == "dpo" {
+		schema.Required = []string{"name", "email", "privacy_url"}
+		schema.Properties = map[string]api.DataSchema{"name": stringValue, "email": stringValue, "privacy_url": {Type: "string", Nullable: true}}
 	}
 	if slug == "help/mcp" {
 		schema.Required = []string{"enabled", "url", "aliases", "auth", "tools", "project"}

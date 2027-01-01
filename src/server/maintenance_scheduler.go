@@ -15,6 +15,7 @@ import (
 	"github.com/casapps/casai/src/config"
 	"github.com/casapps/casai/src/platform"
 	"github.com/casapps/casai/src/server/blocklist"
+	servercache "github.com/casapps/casai/src/server/cache"
 	"github.com/casapps/casai/src/server/database"
 	"github.com/casapps/casai/src/server/geoip"
 	"github.com/casapps/casai/src/server/logrotation"
@@ -110,10 +111,7 @@ func runMaintenanceScheduler(args []string) error {
 		return err
 	}
 	ctx := context.Background()
-	store, err := database.Open(ctx, database.Config{
-		Driver: settings.databaseDriver, URL: settings.databaseURL, Token: settings.databaseToken,
-		Path: filepath.Join(settings.databaseDir, "server.db"),
-	})
+	store, err := database.Open(ctx, databaseConfigForSettings(settings, "server"))
 	if err != nil {
 		return err
 	}
@@ -145,7 +143,7 @@ func authorizeMaintenanceScheduler(_ context.Context, settings serverSettings) (
 	if platform.IsPrivileged() {
 		return PGPActionActor{Type: "root", ID: "uid:" + current.Uid, OSUsername: current.Username}, nil
 	}
-	provided, err := readMaintenanceSecret("Enter server token: ")
+	provided, err := readMaintenanceSecret("Enter server token: ", "")
 	if err != nil {
 		return PGPActionActor{}, err
 	}
@@ -156,12 +154,12 @@ func authorizeMaintenanceScheduler(_ context.Context, settings serverSettings) (
 }
 
 func attachMaintenanceAuditSink(store *database.Store, settings serverSettings) error {
-	name := stringValueAtPath(settings.values, "log.audit.file", "audit.log")
+	name := stringValueAtPath(settings.values, "logging.audit_log.file", "audit.log")
 	if name == "" || !validUpdateAuditFilename(name) {
 		name = "audit.log"
 	}
 	if settings.serverScope == "user" {
-		if strings.TrimSpace(stringValueAtPath(settings.values, "log.audit.group", "")) != "" {
+		if strings.TrimSpace(stringValueAtPath(settings.values, "logging.audit_log.group", "")) != "" {
 			fmt.Fprintln(os.Stderr, "WARN log.audit.group_ignored scope=user")
 		}
 		if err := prepareUserAuditPermissions(settings.directories.Log, name); err != nil {
@@ -170,13 +168,13 @@ func attachMaintenanceAuditSink(store *database.Store, settings serverSettings) 
 	}
 	path := filepath.Join(settings.directories.Log, name)
 	if err := logrotation.VerifyAudit(path); err != nil {
-		if reportErr := logrotation.ReportAuditIntegrity(path, err); reportErr != nil {
+		if reportErr := logrotation.ReportAuditIntegrityFormat(path, err, stringValueAtPath(settings.values, "logging.audit_log.format", "ocsf"), auditProductMetadata()); reportErr != nil {
 			return fmt.Errorf("audit chain verification failed: %w", reportErr)
 		}
 	}
-	remote := &auditRemotePublisher{enabled: boolValueAtPath(settings.values, "metrics.loki.enabled", false) || boolValueAtPath(settings.values, "log.syslog.enabled", false)}
+	remote := &auditRemotePublisher{enabled: strings.TrimSpace(stringValueAtPath(settings.values, "metric.loki.url", "")) != "" || strings.TrimSpace(stringValueAtPath(settings.values, "logging.syslog.address", "")) != ""}
 	store.SetAuditSink(func(entry database.AuditEntry) (string, error) {
-		return appendDatabaseAudit(path, entry, configuredSecretValues(settings.values), remote)
+		return appendDatabaseAudit(path, entry, configuredSecretValues(settings.values), remote, auditOutputOptionsFor(settings.values))
 	})
 	return nil
 }
@@ -235,10 +233,7 @@ func runMaintenanceSchedulerTask(ctx context.Context, id string, settings server
 	var userStore *database.Store
 	if settings.serverScope == "system" {
 		var err error
-		userStore, err = database.OpenUserStoreRecovering(ctx, database.Config{
-			Driver: settings.databaseDriver, URL: settings.databaseURL, Token: settings.databaseToken,
-			Path: filepath.Join(settings.databaseDir, "users.db"),
-		})
+		userStore, err = database.OpenUserStoreRecovering(ctx, databaseConfigForSettings(settings, "user"))
 		if err != nil {
 			if userStore != nil {
 				_ = userStore.Close()
@@ -247,7 +242,7 @@ func runMaintenanceSchedulerTask(ctx context.Context, id string, settings server
 		}
 		defer func() { _ = userStore.Close() }()
 	}
-	tlsSettings, err := readTLSSettings(settings.directories.Config)
+	tlsSettings, err := readTLSSettingsForMode(settings.directories.Config, stringValueAtPath(settings.values, "server.mode", "production"))
 	if err != nil {
 		return err
 	}
@@ -266,12 +261,26 @@ func runMaintenanceSchedulerTask(ctx context.Context, id string, settings server
 		return err
 	}
 	defer func() { _ = blocklistManager.Close() }()
-	sources, invalid := blocklistSources(valueAtPath(settings.values, "security.blocklists.extra_sources"))
+	sources, invalid := blocklistSources(valueAtPath(settings.values, "security.blocklists.sources"))
 	for _, source := range invalid {
 		fmt.Fprintln(os.Stderr, "WARN blocklist.source_invalid", source)
 	}
 	if err := blocklistManager.Configure(sources); err != nil {
 		return err
+	}
+	var cacheStore servercache.Store = servercache.NewMemory(stringValueAtPath(settings.values, "db.cache.key_prefix", "casai:"), 10000, time.Hour)
+	if cacheSettings, cacheSettingsErr := cacheSettingsFrom(settings.values, settings.directories.Config); cacheSettingsErr == nil {
+		if configuredCache, _, cacheOpenErr := openConfiguredCache(cacheSettings); cacheOpenErr == nil && configuredCache != nil {
+			cacheStore = configuredCache
+		}
+	}
+	defer func() {
+		if err := cacheStore.Close(); err != nil {
+			fmt.Fprintln(os.Stderr, "WARN cache.close_failed")
+		}
+	}()
+	warmDatasetCache := func(ctx context.Context) error {
+		return warmSecurityDatasetCache(ctx, cacheStore, blocklistManager, geoIPManager)
 	}
 	var pgpManager *security.PGPManager
 	var pgpPublisher *PGPKeyserverPublisher
@@ -288,7 +297,7 @@ func runMaintenanceSchedulerTask(ctx context.Context, id string, settings server
 		}
 	}
 	currentValues := func() map[string]any { return settings.values }
-	_, logFile, runErr := startServerScheduler(settings, store, userStore, monitor, geoIPManager, blocklistManager, tlsSettings.acme, pgpManager, pgpPublisher, configuredPGPKeyservers(valueAtPath(settings.values, "web.security.keyservers")), nil, nil, tlsConfig, currentValues, platform.IsPrivileged(), nil, id)
+	_, logFile, runErr := startServerScheduler(settings, store, userStore, monitor, geoIPManager, blocklistManager, tlsSettings.acme, pgpManager, pgpPublisher, configuredPGPKeyservers(valueAtPath(settings.values, "web.security_txt.keyservers")), nil, nil, tlsConfig, currentValues, nil, platform.IsPrivileged(), nil, id, warmDatasetCache)
 	if logFile != nil {
 		defer func() { _ = logFile.Close() }()
 	}
@@ -428,17 +437,16 @@ func findMaintenanceSchedulerTask(tasks []database.SchedulerTask, id string) (da
 	return database.SchedulerTask{}, false
 }
 
-func maintenanceSchedulerLocation(values map[string]any) *time.Location {
-	name := stringValueAtPath(values, "scheduler.timezone", "America/New_York")
+func maintenanceSchedulerLocation(_ map[string]any) *time.Location {
+	name := strings.TrimSpace(os.Getenv("TZ"))
+	if name == "" {
+		return time.Local
+	}
 	location, err := time.LoadLocation(name)
 	if err == nil {
 		return location
 	}
-	location, err = time.LoadLocation("America/New_York")
-	if err == nil {
-		return location
-	}
-	return time.UTC
+	return time.Local
 }
 
 func schedulerDisplayName(id string) string {

@@ -81,6 +81,13 @@ func TestLocalInstancesBrokerLifecycleRequests(t *testing.T) {
 			}
 			return err
 		}},
+		{"status", "server.status", `{"status":"healthy","update":{"available":false}}`, `"method":"server.status"`, func(instances *LocalInstances) error {
+			status, err := instances.Status(context.Background())
+			if err == nil && (status["status"] != "healthy" || status["update"] == nil) {
+				t.Fatalf("Status() = %#v", status)
+			}
+			return err
+		}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

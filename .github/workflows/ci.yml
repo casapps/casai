@@ -53,6 +53,16 @@ jobs:
         env:
           COVERAGE_MINIMUM: "60"
         run: |
+          expected_go="$(cat .go-version)"
+          module_go="go$(sed -n 's/^go //p' go.mod)"
+          actual_go="$(go env GOVERSION)"
+          test "$actual_go" = "$expected_go"
+          test "$module_go" = "$expected_go"
+          linux_deps=$(GOOS=linux GOARCH=amd64 go list -deps ./src)
+          if printf '%s\n' "$linux_deps" | grep -Eq '(^|/)goffi$'; then
+            echo 'Linux GUI dependency graph must not contain goffi.' >&2
+            exit 1
+          fi
           project_tmp="${TMPDIR:-$HOME/.local/tmp}/casapps/casai"
           mkdir -p "$project_tmp/runs"
           run_dir=$(mktemp -d "$project_tmp/runs/casai-XXXXXX")
@@ -62,8 +72,6 @@ jobs:
           go tool covdata textfmt -i="$run_dir/data" -o="$run_dir/coverage.out"
           coverage=$(go tool cover -func="$run_dir/coverage.out" | awk '/^total:/ {gsub("%", "", $3); print $3}')
           awk -v actual="$coverage" -v minimum="$COVERAGE_MINIMUM" 'BEGIN { if (actual < minimum) exit 1 }'
-          ./tests/run_tests.sh
-
   build:
     if: github.event_name != 'schedule'
     needs: [lint, test]
@@ -90,6 +98,84 @@ jobs:
             echo 'Static binary linkage check failed.' >&2
             exit 1
           fi
+
+  static-link-macos:
+    if: github.event_name != 'schedule'
+    needs: [lint, test]
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+      - name: Build and verify macOS static binaries
+        run: |
+          test "$(go env GOVERSION)" = "$(cat .go-version)"
+          test "go$(sed -n 's/^go //p' go.mod)" = "$(cat .go-version)"
+          project_tmp="${TMPDIR:-$HOME/.local/tmp}/casapps/casai/runs"
+          mkdir -p "$project_tmp"
+          run_dir=$(mktemp -d "$project_tmp/static-macos-XXXXXX")
+          trap 'rm -r -- "$run_dir"' EXIT
+          for arch in amd64 arm64; do
+            binary="$run_dir/casai-darwin-$arch"
+            GOOS=darwin GOARCH="$arch" CGO_ENABLED=0 go build -buildvcs=false -trimpath -o "$binary" ./src
+            otool -L "$binary" > "$run_dir/otool-$arch.txt"
+            if awk 'NR > 1 { print $1 }' "$run_dir/otool-$arch.txt" | while IFS= read -r dependency; do
+              case "$dependency" in
+                /System/Library/Frameworks/*|/System/Library/PrivateFrameworks/*|/usr/lib/*) ;;
+                *) echo "Unexpected macOS dependency: $dependency" >&2; exit 1 ;;
+              esac
+            done; then
+              :
+            else
+              cat "$run_dir/otool-$arch.txt"
+              exit 1
+            fi
+          done
+
+  static-link-windows:
+    if: github.event_name != 'schedule'
+    needs: [lint, test]
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+      - name: Build and verify Windows static binaries
+        shell: pwsh
+        run: |
+          if ((go env GOVERSION) -ne (Get-Content .go-version -Raw).Trim()) { throw 'Go toolchain does not match .go-version' }
+          $moduleVersion = (Select-String -Path go.mod -Pattern '^go (.+)$').Matches[0].Groups[1].Value
+          if ("go$moduleVersion" -ne (Get-Content .go-version -Raw).Trim()) { throw 'go.mod does not match .go-version' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $visualStudio = & $vswhere -latest -products '*' -property installationPath
+          if (-not $visualStudio) { throw 'Visual Studio Build Tools were not found' }
+          $dumpbin = Get-ChildItem (Join-Path $visualStudio 'VC/Tools/MSVC') -Filter dumpbin.exe -Recurse | Where-Object { $_.FullName -match 'bin/Hostx64/x64/dumpbin.exe$' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $dumpbin) { throw 'dumpbin.exe was not found' }
+          $projectTemp = Join-Path ([IO.Path]::GetTempPath()) 'casapps/casai/runs'
+          New-Item -ItemType Directory -Path $projectTemp -Force | Out-Null
+          $runDir = Join-Path $projectTemp ("static-windows-" + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $runDir | Out-Null
+          try {
+            foreach ($arch in @('amd64', 'arm64')) {
+              $binary = Join-Path $runDir "casai-windows-$arch.exe"
+              $env:GOOS = 'windows'
+              $env:GOARCH = $arch
+              $env:CGO_ENABLED = '0'
+              go build -buildvcs=false -trimpath -o $binary ./src
+              if ($LASTEXITCODE -ne 0) { throw "Windows $arch build failed" }
+              $output = & $dumpbin.FullName /dependents $binary 2>&1
+              if ($LASTEXITCODE -ne 0) { throw "dumpbin failed for Windows $arch" }
+              $output | Set-Content (Join-Path $runDir "dumpbin-$arch.txt")
+              $dependencies = @($output | ForEach-Object { if ($_ -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') { $Matches[1].ToLowerInvariant() } })
+              $allowed = @('advapi32.dll', 'bcrypt.dll', 'comdlg32.dll', 'crypt32.dll', 'gdi32.dll', 'iphlpapi.dll', 'kernel32.dll', 'ntdll.dll', 'ole32.dll', 'oleaut32.dll', 'sechost.dll', 'secur32.dll', 'shell32.dll', 'shlwapi.dll', 'user32.dll', 'version.dll', 'winmm.dll', 'ws2_32.dll')
+              $unexpected = @($dependencies | Where-Object { $_ -notin $allowed })
+              if ($unexpected.Count -gt 0) { throw "Unexpected Windows dependencies: $($unexpected -join ', ')" }
+            }
+          } finally {
+            Remove-Item -LiteralPath $runDir -Recurse
+          }
 
   secret-scan:
     runs-on: ubuntu-26.04

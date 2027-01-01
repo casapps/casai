@@ -3,6 +3,9 @@ package i18n
 import (
 	"context"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -14,6 +17,79 @@ func TestEmbeddedLocaleParity(t *testing.T) {
 	}
 }
 
+func TestTranslationGuideLanguageTableMatchesRegistry(t *testing.T) {
+	guide, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "translating.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := strings.SplitN(string(guide), "## Updating a translation", 2)[0]
+	count := 0
+	for _, line := range strings.Split(rows, "\n") {
+		if !strings.HasPrefix(line, "| `") {
+			continue
+		}
+		count++
+	}
+	for _, language := range Languages() {
+		categories := strings.Join(language.PluralCategories, "`, `")
+		row := "| `" + language.Code + "` | " + language.Name + " | `" + language.Direction + "` | `" + categories + "` |"
+		if !strings.Contains(rows, row) {
+			t.Errorf("translation guide is missing registry row %q", row)
+		}
+	}
+	if count != len(Languages()) {
+		t.Errorf("translation guide has %d language rows; registry has %d", count, len(Languages()))
+	}
+}
+
+func TestCSRFErrorMessageIsLocalized(t *testing.T) {
+	t.Parallel()
+	for _, language := range Languages() {
+		locale, err := Load(language.Code)
+		if err != nil {
+			t.Fatalf("load %s locale: %v", language.Code, err)
+		}
+		if message := locale.Messages["errors.csrf"]; message == "" || message == "errors.csrf" {
+			t.Errorf("%s locale has no translated CSRF error", language.Code)
+		}
+	}
+	english, err := Load("en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if english.Messages["errors.csrf"] != "CSRF token validation failed" {
+		t.Fatalf("English CSRF message = %q", english.Messages["errors.csrf"])
+	}
+}
+
+func TestLocaleMessageKeysMatchEnglish(t *testing.T) {
+	t.Parallel()
+	english, err := Load("en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make(map[string]struct{}, len(english.Messages))
+	for key := range english.Messages {
+		want[key] = struct{}{}
+	}
+	for _, language := range Languages() {
+		locale, err := Load(language.Code)
+		if err != nil {
+			t.Fatalf("load %s locale: %v", language.Code, err)
+		}
+		for key := range want {
+			if _, ok := locale.Messages[key]; !ok {
+				t.Errorf("%s locale is missing English message key %q", language.Code, key)
+			}
+		}
+		for key := range locale.Messages {
+			if _, ok := want[key]; !ok {
+				t.Errorf("%s locale has message key %q absent from English", language.Code, key)
+			}
+		}
+	}
+}
+
 func TestUnsupportedLanguageFallsBackToEnglish(t *testing.T) {
 	t.Parallel()
 	locale, err := Load("xx")
@@ -22,6 +98,24 @@ func TestUnsupportedLanguageFallsBackToEnglish(t *testing.T) {
 	}
 	if locale.Meta.Code != "en" {
 		t.Fatalf("unsupported language loaded as %q, want en", locale.Meta.Code)
+	}
+}
+
+func TestProviderPrivacyMessageForbidsPayloadLogging(t *testing.T) {
+	t.Parallel()
+	for _, language := range Languages() {
+		locale, err := Load(language.Code)
+		if err != nil {
+			t.Fatalf("load %s locale: %v", language.Code, err)
+		}
+		message := locale.Text("help.faq.context.answer")
+		if message == "help.faq.context.answer" || message == "" {
+			t.Errorf("%s locale has no provider privacy message", language.Code)
+			continue
+		}
+		if language.Code == "en" && (!strings.Contains(message, "never logs model provider request or response bodies") || !strings.Contains(message, "debug.log_bodies")) {
+			t.Errorf("English provider privacy message does not distinguish provider payloads: %q", message)
+		}
 	}
 }
 
@@ -109,5 +203,12 @@ func TestLocaleFormattingAndTimezoneHelpers(t *testing.T) {
 	request := httptest.NewRequest("GET", "/", nil).WithContext(WithTimeZone(context.Background(), zone))
 	if got := FormatTime(request, when, "en"); got != FormatTimeInZone(when, "en", zone) {
 		t.Fatalf("request timezone formatting = %q", got)
+	}
+	date := time.Date(2026, time.January, 2, 0, 0, 0, 0, zone)
+	if got := FormatDateInZone(date, "en", zone); got != "01/02/2026" {
+		t.Fatalf("localized date = %q", got)
+	}
+	if got := FormatDateInZone(date, "de", zone); got != "02.01.2026" {
+		t.Fatalf("German localized date = %q", got)
 	}
 }

@@ -34,6 +34,7 @@ type RuntimeOptions struct {
 	Compliance      bool
 	Retention       RetentionPolicy
 	RetentionValue  string
+	RestoreLimits   VerifyLimits
 	DiskThreshold   int
 	CurrentValues   func() map[string]any
 	Store           *database.Store
@@ -41,6 +42,7 @@ type RuntimeOptions struct {
 	Warn            func(string, ...any)
 	Notify          func(context.Context, string, string, string) error
 	Now             func() time.Time
+	VolumeStats     func(string) (int64, int64, error)
 }
 
 // Runtime coordinates fallback selection and persistent scheduled backup runs.
@@ -52,6 +54,8 @@ type Runtime struct {
 	failureNotices map[string]time.Time
 }
 
+const failureAuditTimeout = 10 * time.Second
+
 func NewRuntime(options RuntimeOptions) (*Runtime, error) {
 	if options.Primary == "" || options.ConfigDir == "" || options.DataDir == "" || options.CacheDir == "" || options.Project == "" || options.InternalName == "" || options.AppVersion == "" || options.SourceDriver == "" || options.Store == nil {
 		return nil, errors.New("backup runtime paths, identity, version, driver, and store are required")
@@ -62,6 +66,7 @@ func NewRuntime(options RuntimeOptions) (*Runtime, error) {
 	if options.DiskThreshold <= 0 || options.DiskThreshold > 100 {
 		options.DiskThreshold = 90
 	}
+	options.RestoreLimits = RestoreLimitsFromValues(options.Values, options.Warn)
 	if err := ensureStaging(options.CacheDir); err != nil {
 		return nil, err
 	}
@@ -73,8 +78,19 @@ func NewRuntime(options RuntimeOptions) (*Runtime, error) {
 
 // SyncBack attempts to move completed fallback archives to the primary target.
 func (runtime *Runtime) SyncBack() error {
+	return runtime.SyncBackContext(context.Background())
+}
+
+// SyncBackContext syncs completed fallback archives while honoring the caller's deadline.
+func (runtime *Runtime) SyncBackContext(ctx context.Context) error {
 	if runtime == nil {
 		return errors.New("backup runtime is nil")
+	}
+	if ctx == nil {
+		return errors.New("backup sync context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
@@ -83,7 +99,7 @@ func (runtime *Runtime) SyncBack() error {
 	if err != nil {
 		return err
 	}
-	if err := runtime.recordSynced(context.Background(), synced); err != nil {
+	if err := runtime.recordSynced(ctx, synced); err != nil {
 		return err
 	}
 	directory, usedFallback, err := runtime.fallback.Target()
@@ -122,18 +138,18 @@ func (runtime *Runtime) RunDaily(ctx context.Context) error {
 	runtime.refreshSettings()
 	if runtime.options.Compliance && len(runtime.options.Password) == 0 {
 		err := errors.New("backup blocked by compliance mode: set backup.encryption.password")
-		return errors.Join(err, runtime.recordEvent(ctx, "backup.failed", "error", "reason=compliance_encryption_required"), runtime.notifyScheduledFailure(ctx, "backup_daily", err))
+		return runtime.recordAndNotifyFailure(ctx, "backup_daily", err, "reason=compliance_encryption_required", true)
 	}
 	manager, usedFallback, err := runtime.manager(ctx)
 	if err != nil {
-		return errors.Join(err, runtime.recordEvent(ctx, "backup.failed", "error", "error="+err.Error()), runtime.notifyScheduledFailure(ctx, "backup_daily", err))
+		return runtime.recordAndNotifyFailure(ctx, "backup_daily", err, "error="+err.Error(), true)
 	}
 	if usedFallback && runtime.options.Warn != nil {
 		runtime.options.Warn("backup.fallback", "primary", runtime.options.Primary, "fallback", runtime.fallbackPath())
 	}
 	result, err := manager.CreateDaily(ctx, runtime.options.Password, runtime.options.Retention)
 	if err != nil {
-		return errors.Join(err, runtime.recordEvent(ctx, "backup.failed", "error", "error="+err.Error()), runtime.notifyScheduledFailure(ctx, "backup_daily", err))
+		return runtime.recordAndNotifyFailure(ctx, "backup_daily", err, "error="+err.Error(), true)
 	}
 	if err := runtime.fallback.RecordSuccessful(manager.options.Directory.Path()); err != nil {
 		return err
@@ -163,18 +179,18 @@ func (runtime *Runtime) RunHourly(ctx context.Context) error {
 	runtime.refreshSettings()
 	if runtime.options.Compliance && len(runtime.options.Password) == 0 {
 		err := errors.New("backup blocked by compliance mode: set backup.encryption.password")
-		return errors.Join(err, runtime.recordEvent(ctx, "backup.failed", "error", "reason=compliance_encryption_required"), runtime.notifyScheduledFailure(ctx, "backup_hourly", err))
+		return runtime.recordAndNotifyFailure(ctx, "backup_hourly", err, "reason=compliance_encryption_required", true)
 	}
 	manager, usedFallback, err := runtime.manager(ctx)
 	if err != nil {
-		return errors.Join(err, runtime.recordEvent(ctx, "backup.failed", "error", "error="+err.Error()), runtime.notifyScheduledFailure(ctx, "backup_hourly", err))
+		return runtime.recordAndNotifyFailure(ctx, "backup_hourly", err, "error="+err.Error(), true)
 	}
 	if usedFallback && runtime.options.Warn != nil {
 		runtime.options.Warn("backup.fallback", "primary", runtime.options.Primary, "fallback", runtime.fallbackPath())
 	}
 	result, err := manager.CreateHourly(ctx, runtime.options.Password, runtime.options.Retention)
 	if err != nil {
-		return errors.Join(err, runtime.recordEvent(ctx, "backup.failed", "error", "error="+err.Error()), runtime.notifyScheduledFailure(ctx, "backup_hourly", err))
+		return runtime.recordAndNotifyFailure(ctx, "backup_hourly", err, "error="+err.Error(), true)
 	}
 	if err := runtime.fallback.RecordSuccessful(manager.options.Directory.Path()); err != nil {
 		return err
@@ -197,11 +213,11 @@ func (runtime *Runtime) CreateManual(ctx context.Context, includeSSL, includeDat
 	runtime.refreshSettings()
 	if runtime.options.Compliance && len(runtime.options.Password) == 0 {
 		err := errors.New("backup blocked by compliance mode: set backup.encryption.password")
-		return ArchiveInfo{}, errors.Join(err, runtime.recordEvent(ctx, "backup.failed", "error", "reason=compliance_encryption_required"), runtime.notify(ctx, "backup.failed", "Backup failed", err.Error()))
+		return ArchiveInfo{}, runtime.recordAndNotifyFailure(ctx, "", err, "reason=compliance_encryption_required", false)
 	}
 	manager, _, err := runtime.manager(ctx)
 	if err != nil {
-		return ArchiveInfo{}, errors.Join(err, runtime.recordEvent(ctx, "backup.failed", "error", "error="+err.Error()), runtime.notify(ctx, "backup.failed", "Backup failed", err.Error()))
+		return ArchiveInfo{}, runtime.recordAndNotifyFailure(ctx, "", err, "error="+err.Error(), false)
 	}
 	values := copySettings(runtime.options.Values)
 	setBackupIncludeValues(values, includeSSL, includeData)
@@ -210,7 +226,7 @@ func (runtime *Runtime) CreateManual(ctx context.Context, includeSSL, includeDat
 	defer func() { runtime.options.Values = previousValues }()
 	info, err := manager.Create(ctx, runtime.options.Password)
 	if err != nil {
-		return ArchiveInfo{}, errors.Join(err, runtime.recordEvent(ctx, "backup.failed", "error", "error="+err.Error()), runtime.notify(ctx, "backup.failed", "Backup failed", err.Error()))
+		return ArchiveInfo{}, runtime.recordAndNotifyFailure(ctx, "", err, "error="+err.Error(), false)
 	}
 	deleted, err := ApplyRetention(manager.options.Directory, runtime.options.Project, runtime.options.Retention)
 	if err != nil {
@@ -286,7 +302,7 @@ func (runtime *Runtime) manager(ctx context.Context) (*Manager, bool, error) {
 	if _, err := directory.SweepStaging(runtime.options.Project); err != nil {
 		return nil, usedFallback, fmt.Errorf("sweep stale backup staging files: %w", err)
 	}
-	if err := checkBackupDiskSpace(directory.Path(), runtime.options.Project, runtime.options.DiskThreshold); err != nil {
+	if err := checkBackupDiskSpaceWithStats(directory.Path(), runtime.options.Project, runtime.options.DiskThreshold, runtime.options.VolumeStats); err != nil {
 		if runtime.options.Warn != nil {
 			runtime.options.Warn("backup.skipped_disk_full", "error", err)
 		}
@@ -323,7 +339,7 @@ func (runtime *Runtime) newManager(directory *Directory, searchDirectories []*Di
 		Directory: directory, StagingDir: filepath.Join(runtime.options.CacheDir, "tmp"), Project: runtime.options.Project,
 		SearchDirectories: searchDirectories,
 		AppVersion:        runtime.options.AppVersion, SourceDriver: runtime.options.SourceDriver, Catalog: runtime.options.Store,
-		Now: runtime.now,
+		Limits: runtime.options.RestoreLimits, Now: runtime.now,
 		Snapshot: func(ctx context.Context, _ time.Time) ([]FileSource, error) {
 			files, _, err := SnapshotSources(ctx, SnapshotOptions{
 				ConfigDir: runtime.options.ConfigDir, DataDir: runtime.options.DataDir, CacheDir: runtime.options.CacheDir,
@@ -378,12 +394,15 @@ func (runtime *Runtime) refreshSettings() {
 	values := runtime.options.CurrentValues()
 	runtime.options.Values = values
 	runtime.options.Password = []byte(stringAt(values, "backup.encryption.password"))
-	runtime.options.Compliance = boolSetting(values, "compliance.gdpr") || boolSetting(values, "compliance.ccpa") || boolSetting(values, "compliance.soc2") || boolSetting(values, "compliance.pci_dss") || boolSetting(values, "compliance.iso27001") || boolSetting(values, "compliance.hipaa")
-	runtime.options.Retention.MaxBackups = validRetentionCount(intSetting(values, "backup.retention.max_backups", 1), 1, "backup.retention.max_backups", runtime.options.Warn)
-	runtime.options.Retention.KeepWeekly = validRetentionCount(intSetting(values, "backup.retention.keep_weekly", 0), 0, "backup.retention.keep_weekly", runtime.options.Warn)
-	runtime.options.Retention.KeepMonthly = validRetentionCount(intSetting(values, "backup.retention.keep_monthly", 0), 0, "backup.retention.keep_monthly", runtime.options.Warn)
-	runtime.options.Retention.KeepYearly = validRetentionCount(intSetting(values, "backup.retention.keep_yearly", 0), 0, "backup.retention.keep_yearly", runtime.options.Warn)
-	runtime.options.RetentionValue = stringAt(values, "backup.retention.max_total_size")
+	standards, _ := values["compliance"].(map[string]any)
+	entries, _ := standards["standards"].([]any)
+	runtime.options.Compliance = len(entries) > 0
+	runtime.options.Retention.MaxBackups = validRetentionCount(intSetting(values, "backup.retention.daily", 1), 1, "backup.retention.daily", runtime.options.Warn)
+	runtime.options.Retention.KeepWeekly = validRetentionCount(intSetting(values, "backup.retention.weekly", 0), 0, "backup.retention.weekly", runtime.options.Warn)
+	runtime.options.Retention.KeepMonthly = validRetentionCount(intSetting(values, "backup.retention.monthly", 0), 0, "backup.retention.monthly", runtime.options.Warn)
+	runtime.options.Retention.KeepYearly = validRetentionCount(intSetting(values, "backup.retention.yearly", 0), 0, "backup.retention.yearly", runtime.options.Warn)
+	runtime.options.RetentionValue = stringAt(values, "backup.retention.max_size")
+	runtime.options.RestoreLimits = RestoreLimitsFromValues(values, runtime.options.Warn)
 	runtime.options.DiskThreshold = intSetting(values, "maintenance.cleanup.disk_threshold", 90)
 }
 
@@ -397,8 +416,11 @@ func validRetentionCount(value, fallback int, key string, warn func(string, ...a
 	return value
 }
 
-func checkBackupDiskSpace(directory, project string, threshold int) error {
-	total, free, err := VolumeStats(directory)
+func checkBackupDiskSpaceWithStats(directory, project string, threshold int, stats func(string) (int64, int64, error)) error {
+	if stats == nil {
+		stats = VolumeStats
+	}
+	total, free, err := stats(directory)
 	if err != nil {
 		return fmt.Errorf("inspect backup volume space: %w", err)
 	}
@@ -441,6 +463,22 @@ func (runtime *Runtime) recordEvent(ctx context.Context, action, level, details 
 	return runtime.options.Store.RecordBackupEvent(ctx, action, level, details)
 }
 
+func (runtime *Runtime) recordAndNotifyFailure(_ context.Context, taskID string, failure error, details string, scheduled bool) error {
+	failureCtx, cancel := context.WithTimeout(context.Background(), failureAuditTimeout)
+	defer cancel()
+	auditErr := runtime.recordEvent(failureCtx, "backup.failed", "error", details)
+	if auditErr != nil {
+		return errors.Join(failure, auditErr)
+	}
+	var notifyErr error
+	if scheduled {
+		notifyErr = runtime.notifyScheduledFailure(failureCtx, taskID, failure)
+	} else {
+		notifyErr = runtime.notify(failureCtx, "backup.failed", "Backup failed", failure.Error())
+	}
+	return errors.Join(failure, notifyErr)
+}
+
 func (runtime *Runtime) notify(ctx context.Context, event, subject, body string) error {
 	if runtime.options.Notify == nil {
 		return nil
@@ -449,6 +487,9 @@ func (runtime *Runtime) notify(ctx context.Context, event, subject, body string)
 }
 
 func (runtime *Runtime) notifyScheduledFailure(ctx context.Context, taskID string, err error) error {
+	if runtime.options.Notify == nil {
+		return nil
+	}
 	runtime.noticeMu.Lock()
 	if runtime.failureNotices == nil {
 		runtime.failureNotices = make(map[string]time.Time)
@@ -459,14 +500,9 @@ func (runtime *Runtime) notifyScheduledFailure(ctx context.Context, taskID strin
 		runtime.noticeMu.Unlock()
 		return nil
 	}
-	runtime.noticeMu.Unlock()
-	if notifyErr := runtime.notify(ctx, "backup.failed", "Backup failed", err.Error()); notifyErr != nil {
-		return notifyErr
-	}
-	runtime.noticeMu.Lock()
 	runtime.failureNotices[taskID] = now
 	runtime.noticeMu.Unlock()
-	return nil
+	return runtime.notify(ctx, "backup.failed", "Backup failed", err.Error())
 }
 
 func (runtime *Runtime) resetFailureNotice(taskID string) {

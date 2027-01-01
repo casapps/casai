@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -55,15 +54,24 @@ func AppendAudit(path string, event map[string]any) error {
 
 // AppendAuditRecord appends an event and returns its exact stored JSON line and ID.
 func AppendAuditRecord(path string, event map[string]any) ([]byte, string, error) {
+	return AppendAuditRecordFormat(path, event, "ocsf")
+}
+
+// AppendAuditRecordFormat appends an event using the selected OCSF or CEF encoding.
+func AppendAuditRecordFormat(path string, event map[string]any, format string) ([]byte, string, error) {
 	if path == "" || event == nil {
 		return nil, "", errors.New("audit path and event are required")
+	}
+	if format != "ocsf" && format != "cef" {
+		return nil, "", fmt.Errorf("unsupported audit format %q", format)
 	}
 	lock := auditPathLock(path)
 	lock.Lock()
 	defer lock.Unlock()
 	previous, integrityErr := auditTail(path)
 	if integrityErr != nil {
-		if err := reportAuditIntegrityLocked(path, integrityErr, previous); err != nil {
+		product, _ := event["product"].(map[string]any)
+		if err := reportAuditIntegrityLocked(path, integrityErr, previous, format, product); err != nil {
 			return nil, "", err
 		}
 		previous, _ = auditTail(path)
@@ -142,7 +150,7 @@ func AppendAuditRecord(path string, event map[string]any) ([]byte, string, error
 		entry["details"] = map[string]any{"message": details}
 	}
 	entry["prev"] = previous
-	line, err := json.Marshal(entry)
+	line, err := marshalAuditLine(entry, format)
 	if err != nil {
 		return nil, "", fmt.Errorf("encode audit event: %w", err)
 	}
@@ -155,17 +163,29 @@ func AppendAuditRecord(path string, event map[string]any) ([]byte, string, error
 
 // ReportAuditIntegrity records a detected chain failure without exposing entry contents.
 func ReportAuditIntegrity(path string, integrityErr error) error {
+	return ReportAuditIntegrityFormat(path, integrityErr, "ocsf")
+}
+
+// ReportAuditIntegrityFormat records a chain failure using the configured format.
+func ReportAuditIntegrityFormat(path string, integrityErr error, format string, product ...map[string]any) error {
 	if path == "" || integrityErr == nil {
 		return errors.New("audit path and integrity error are required")
+	}
+	if format != "ocsf" && format != "cef" {
+		return fmt.Errorf("unsupported audit format %q", format)
 	}
 	lock := auditPathLock(path)
 	lock.Lock()
 	defer lock.Unlock()
 	previous, _ := auditTail(path)
-	return reportAuditIntegrityLocked(path, integrityErr, previous)
+	var metadata map[string]any
+	if len(product) != 0 {
+		metadata = product[0]
+	}
+	return reportAuditIntegrityLocked(path, integrityErr, previous, format, metadata)
 }
 
-func reportAuditIntegrityLocked(path string, integrityErr error, previous string) error {
+func reportAuditIntegrityLocked(path string, integrityErr error, previous, format string, product map[string]any) error {
 	var chainErr *AuditIntegrityError
 	if !errors.As(integrityErr, &chainErr) {
 		return integrityErr
@@ -182,12 +202,16 @@ func reportAuditIntegrityLocked(path string, integrityErr error, previous string
 	if err != nil {
 		return err
 	}
-	line, err := json.Marshal(map[string]any{
+	entry := map[string]any{
 		"id": identifier, "time": time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
 		"event": "security.audit_chain_broken", "category": "security", "severity": "critical",
 		"actor": map[string]any{"type": "system"}, "details": details,
 		"result": "failure", "prev": previous,
-	})
+	}
+	if product != nil {
+		entry["product"] = product
+	}
+	line, err := marshalAuditLine(entry, format)
 	if err != nil {
 		return err
 	}
@@ -204,16 +228,7 @@ func auditFailureAlreadyRecorded(path string, failure *AuditIntegrityError) bool
 		return false
 	}
 	for _, line := range strings.Split(string(contents), "\n") {
-		var entry struct {
-			Event   string `json:"event"`
-			Details struct {
-				File   string `json:"file"`
-				Line   int    `json:"line"`
-				Reason string `json:"reason"`
-			} `json:"details"`
-		}
-		if json.Unmarshal([]byte(line), &entry) == nil && entry.Event == "security.audit_chain_broken" &&
-			entry.Details.File == filepath.Base(path) && entry.Details.Line == failure.Line && entry.Details.Reason == failure.Reason {
+		if auditFailureMatches(line, filepath.Base(path), failure) {
 			return true
 		}
 	}
@@ -298,18 +313,13 @@ func auditTail(path string) (string, error) {
 	var integrityErr error
 	for index, line := range lines {
 		lineNumber := index + 1
-		var entry map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(line), &entry); err != nil || len(line) == 0 {
+		recordedPrevious, parseErr := auditPrevious(line)
+		if parseErr != nil || len(line) == 0 {
 			if integrityErr == nil {
 				integrityErr = &AuditIntegrityError{File: path, Line: lineNumber, Reason: "anchor_mismatch"}
 			}
 		} else {
-			var recordedPrevious string
-			if err := json.Unmarshal(entry["prev"], &recordedPrevious); err != nil {
-				if integrityErr == nil {
-					integrityErr = &AuditIntegrityError{File: path, Line: lineNumber, Reason: "anchor_mismatch"}
-				}
-			} else if lineNumber == 1 && !hasAnchor && recordedPrevious != emptyAuditHash {
+			if lineNumber == 1 && !hasAnchor && recordedPrevious != emptyAuditHash {
 				if integrityErr == nil {
 					integrityErr = &AuditIntegrityError{File: path, Line: lineNumber, Reason: "anchor_missing"}
 				}
@@ -338,6 +348,7 @@ func rotateAudit(file File, now time.Time) error {
 	if !info.Mode().IsRegular() {
 		return errors.New("audit log is not a regular file")
 	}
+	format := auditFileFormat(active)
 	tail, integrityErr := auditTail(active)
 	anchorPath := auditAnchorPath(active)
 	oldAnchor, oldAnchorErr := os.ReadFile(anchorPath)
@@ -386,7 +397,7 @@ func rotateAudit(file File, now time.Time) error {
 		return retentionErr
 	}
 	if integrityErr != nil {
-		if err := reportAuditIntegrityLocked(active, integrityErr, tail); err != nil {
+		if err := reportAuditIntegrityLocked(active, integrityErr, tail, format, nil); err != nil {
 			return err
 		}
 	}

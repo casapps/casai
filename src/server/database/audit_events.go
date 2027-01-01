@@ -18,6 +18,32 @@ type AuditEntry struct {
 	TargetID   string
 	Details    string
 	Success    bool
+	Source     string
+	UserAgent  string
+}
+
+type auditRequestContextKey struct{}
+
+type auditRequestContext struct {
+	source    string
+	userAgent string
+}
+
+// WithAuditRequest attaches request metadata to audit entries from this context.
+func WithAuditRequest(ctx context.Context, source, userAgent string) context.Context {
+	return context.WithValue(ctx, auditRequestContextKey{}, auditRequestContext{source: source, userAgent: userAgent})
+}
+
+// AuditUserAgentFromContext returns the request metadata attached to this context.
+func AuditUserAgentFromContext(ctx context.Context) string {
+	request, _ := ctx.Value(auditRequestContextKey{}).(auditRequestContext)
+	return request.userAgent
+}
+
+// AuditSourceFromContext returns the request source attached to this context.
+func AuditSourceFromContext(ctx context.Context) string {
+	request, _ := ctx.Value(auditRequestContextKey{}).(auditRequestContext)
+	return request.source
 }
 
 // SetAuditSink sends newly committed audit rows to the append-only file sink.
@@ -87,6 +113,8 @@ func collectAuditEntries(ctx context.Context, tx *sql.Tx, table string, afterID 
 		entry.TargetID = targetID.String
 		entry.Details = details.String
 		entry.Success = success != 0
+		entry.Source = AuditSourceFromContext(ctx)
+		entry.UserAgent = AuditUserAgentFromContext(ctx)
 		entries = append(entries, entry)
 	}
 	return entries, rows.Err()

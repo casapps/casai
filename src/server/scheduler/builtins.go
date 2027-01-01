@@ -3,7 +3,6 @@ package scheduler
 import (
 	"context"
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"math/big"
 	"time"
@@ -23,8 +22,8 @@ type Definition struct {
 func BuiltInDefinitions() []Definition {
 	return []Definition{
 		{ID: "ssl_renewal", DefaultSchedule: "0 3 * * *", Enabled: true, ModeBound: true},
-		{ID: "geoip_update", Enabled: true, Skippable: true},
-		{ID: "blocklist_update", Enabled: true, Skippable: true, RetryOnFail: true, RetryDelay: time.Hour},
+		{ID: "geoip_update", Enabled: true, Skippable: true, RetryOnFail: true, RetryDelay: time.Hour},
+		{ID: "blocklist_update", Enabled: true, Skippable: true, RetryOnFail: true, RetryDelay: time.Hour, ModeBound: true},
 		{ID: "security_cleanup", DefaultSchedule: "30 3 * * *", Enabled: true},
 		{ID: "keyserver_retry", DefaultSchedule: "@every 15m", Enabled: true, MinInterval: 15 * time.Minute},
 		{ID: "cve_update", Enabled: true, Skippable: true, RetryOnFail: true, RetryDelay: 5 * time.Minute},
@@ -74,9 +73,35 @@ func DefaultTimeout(interval time.Duration) time.Duration {
 	return timeout
 }
 
-func (scheduler *Scheduler) RegisterBuiltIns(handlers map[string]func(context.Context) error, schedules map[string]string, enabled map[string]bool, timeouts map[string]time.Duration) error {
+func DefaultTimeoutForSchedule(schedule Schedule, location *time.Location, now time.Time) time.Duration {
+	first := schedule.Next(now, location)
+	if first.IsZero() {
+		return time.Hour
+	}
+	second := schedule.Next(first, location)
+	if second.IsZero() {
+		return time.Hour
+	}
+	return DefaultTimeout(second.Sub(first))
+}
+
+func validateTaskInterval(task Task, location *time.Location, now time.Time) error {
+	if task.MinInterval <= 0 {
+		return nil
+	}
+	first := task.Schedule.Next(now, location)
+	second := task.Schedule.Next(first, location)
+	if first.IsZero() || second.IsZero() || second.Sub(first) < task.MinInterval {
+		return fmt.Errorf("scheduler task %q schedule must be at least %s apart", task.ID, task.MinInterval)
+	}
+	return nil
+}
+
+func (scheduler *Scheduler) RegisterBuiltIns(handlers map[string]func(context.Context) error, schedules map[string]string, enabled map[string]bool) error {
 	definitions := BuiltInDefinitions()
+	known := make(map[string]struct{}, len(definitions))
 	for _, definition := range definitions {
+		known[definition.ID] = struct{}{}
 		handler := handlers[definition.ID]
 		if handler == nil {
 			if definition.ModeBound {
@@ -98,6 +123,9 @@ func (scheduler *Scheduler) RegisterBuiltIns(handlers map[string]func(context.Co
 		if err != nil {
 			return err
 		}
+		if err := validateTaskInterval(Task{ID: definition.ID, Schedule: parsed, MinInterval: definition.MinInterval}, scheduler.location, time.Now()); err != nil {
+			return err
+		}
 		isEnabled := definition.Enabled
 		if value, ok := enabled[definition.ID]; ok {
 			if !definition.Skippable && !value {
@@ -105,16 +133,15 @@ func (scheduler *Scheduler) RegisterBuiltIns(handlers map[string]func(context.Co
 			}
 			isEnabled = value
 		}
-		timeout := timeouts[definition.ID]
-		if timeout <= 0 {
-			timeout = DefaultTimeout(definition.MinInterval)
-		}
-		if err := scheduler.Register(Task{ID: definition.ID, Expression: expression, Schedule: parsed, Enabled: isEnabled, Skippable: definition.Skippable, Timeout: timeout, RetryOnFail: definition.RetryOnFail, RetryDelay: definition.RetryDelay, Run: handler}); err != nil {
+		timeout := DefaultTimeoutForSchedule(parsed, scheduler.location, time.Now())
+		if err := scheduler.Register(Task{ID: definition.ID, Expression: expression, Schedule: parsed, Enabled: isEnabled, Skippable: definition.Skippable, ModeBound: definition.ModeBound, MinInterval: definition.MinInterval, Timeout: timeout, RetryOnFail: definition.RetryOnFail, RetryDelay: definition.RetryDelay, Run: handler}); err != nil {
 			return err
 		}
 	}
-	if len(handlers) > len(definitions) {
-		return errors.New("scheduler handler map contains an unknown task")
+	for id := range handlers {
+		if _, found := known[id]; !found {
+			return fmt.Errorf("scheduler handler map contains unknown task %q", id)
+		}
 	}
 	return nil
 }

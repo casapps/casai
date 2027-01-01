@@ -9,11 +9,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/casapps/casai/src/common/i18n"
+	"github.com/casapps/casai/src/server/api"
 	"github.com/casapps/casai/src/server/auth"
 )
 
@@ -80,30 +82,45 @@ type SystemSessionResolver interface {
 }
 
 type SystemSessionOptions struct {
-	Store            SystemSessionStore
-	Resolver         SystemSessionResolver
-	IdleTimeout      time.Duration
-	AbsoluteTimeout  time.Duration
-	Now              func() time.Time
-	Random           io.Reader
-	DisableExtension bool
-	OnFlushError     func(error)
+	Store                          SystemSessionStore
+	Resolver                       SystemSessionResolver
+	IdleTimeout                    time.Duration
+	AbsoluteTimeout                time.Duration
+	Now                            func() time.Time
+	Random                         io.Reader
+	DisableExtension               bool
+	OnFlushError                   func(error)
+	AuthenticationResult           func(method, status string)
+	AuthenticationAttempt          func(*http.Request, bool, string) (bool, int)
+	CSRFSecretFor                  func() ([]byte, error)
+	CSRFSecureFor                  func(*http.Request) bool
+	OnCSRFFailure                  func(*http.Request)
+	ClearSiteDataOnTokenRevocation func() bool
+	ClearSiteDataExecutionContexts func() bool
 }
 
 // SystemSessions creates persistent HttpOnly browser sessions for sys_ tokens.
 // API and MCP authentication remain Bearer-only and never consult this cookie.
 type SystemSessions struct {
-	store           SystemSessionStore
-	resolver        SystemSessionResolver
-	idleTimeout     time.Duration
-	absoluteTimeout time.Duration
-	extendOnUse     bool
-	now             func() time.Time
-	random          io.Reader
-	activityMu      sync.Mutex
-	flushMu         sync.Mutex
-	pendingActivity map[string]SystemSessionActivity
-	onFlushError    func(error)
+	store                          SystemSessionStore
+	resolver                       SystemSessionResolver
+	idleTimeout                    time.Duration
+	absoluteTimeout                time.Duration
+	extendOnUse                    bool
+	now                            func() time.Time
+	random                         io.Reader
+	activityMu                     sync.Mutex
+	flushMu                        sync.Mutex
+	pendingActivity                map[string]SystemSessionActivity
+	onFlushError                   func(error)
+	authenticationResult           func(method, status string)
+	authenticationAttempt          func(*http.Request, bool, string) (bool, int)
+	onCSRFFailure                  func(*http.Request)
+	csrfSecretFor                  func() ([]byte, error)
+	csrfSecretValue                []byte
+	csrfSecureFor                  func(*http.Request) bool
+	clearSiteDataOnTokenRevocation func() bool
+	clearSiteDataExecutionContexts func() bool
 }
 
 func NewSystemSessions(options SystemSessionOptions) (*SystemSessions, error) {
@@ -125,16 +142,32 @@ func NewSystemSessions(options SystemSessionOptions) (*SystemSessions, error) {
 	if options.Random == nil {
 		options.Random = rand.Reader
 	}
+	csrfSecret := []byte(nil)
+	if options.CSRFSecretFor == nil {
+		var err error
+		csrfSecret, err = randomCSRFSecret()
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &SystemSessions{
-		store:           options.Store,
-		resolver:        options.Resolver,
-		idleTimeout:     options.IdleTimeout,
-		absoluteTimeout: options.AbsoluteTimeout,
-		extendOnUse:     !options.DisableExtension,
-		now:             options.Now,
-		random:          options.Random,
-		pendingActivity: make(map[string]SystemSessionActivity),
-		onFlushError:    options.OnFlushError,
+		store:                          options.Store,
+		resolver:                       options.Resolver,
+		idleTimeout:                    options.IdleTimeout,
+		absoluteTimeout:                options.AbsoluteTimeout,
+		extendOnUse:                    !options.DisableExtension,
+		now:                            options.Now,
+		random:                         options.Random,
+		pendingActivity:                make(map[string]SystemSessionActivity),
+		onFlushError:                   options.OnFlushError,
+		authenticationResult:           options.AuthenticationResult,
+		authenticationAttempt:          options.AuthenticationAttempt,
+		onCSRFFailure:                  options.OnCSRFFailure,
+		csrfSecretFor:                  options.CSRFSecretFor,
+		csrfSecretValue:                csrfSecret,
+		csrfSecureFor:                  options.CSRFSecureFor,
+		clearSiteDataOnTokenRevocation: options.ClearSiteDataOnTokenRevocation,
+		clearSiteDataExecutionContexts: options.ClearSiteDataExecutionContexts,
 	}, nil
 }
 
@@ -149,6 +182,7 @@ func (sessions *SystemSessions) LogoutHandler() http.Handler {
 }
 
 func (sessions *SystemSessions) login(writer http.ResponseWriter, request *http.Request) {
+	requestStarted := time.Now()
 	if request.Method != http.MethodPost {
 		writer.Header().Set("Allow", http.MethodPost)
 		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
@@ -159,18 +193,50 @@ func (sessions *SystemSessions) login(writer http.ResponseWriter, request *http.
 		http.Error(writer, "invalid login request", http.StatusBadRequest)
 		return
 	}
-	if !validCSRF(request) {
+	if !sessions.validCSRF(request) {
+		if sessions.onCSRFFailure != nil {
+			sessions.onCSRFFailure(request)
+		}
 		http.Error(writer, "request rejected", http.StatusForbidden)
 		return
 	}
-	if !validSystemLoginForm(request.Form) {
+	rateLimited := false
+	defer func() {
+		if !rateLimited {
+			if remaining := 100*time.Millisecond - time.Since(requestStarted); remaining > 0 {
+				time.Sleep(remaining)
+			}
+		}
+	}()
+	status := "failure"
+	if sessions.authenticationResult != nil {
+		defer func() { sessions.authenticationResult("bearer", status) }()
+	}
+	if sessions.authenticationAttempt != nil {
+		if limited, retry := sessions.authenticationAttempt(request, false, ""); limited {
+			rateLimited = true
+			writeSystemLoginRateLimit(writer, retry)
+			return
+		}
+	}
+	rejectCredentials := func() {
+		if sessions.authenticationAttempt != nil {
+			if limited, retry := sessions.authenticationAttempt(request, true, systemLoginTokenPrefixHash(request.Form.Get("token"))); limited {
+				rateLimited = true
+				writeSystemLoginRateLimit(writer, retry)
+				return
+			}
+		}
 		redirectInvalidLogin(writer, request)
+	}
+	if !validSystemLoginForm(request.Form) {
+		rejectCredentials()
 		return
 	}
 	token := request.Form.Get("token")
 	kind, _, err := auth.ParseToken(token)
 	if err != nil || kind != auth.KindSystem {
-		redirectInvalidLogin(writer, request)
+		rejectCredentials()
 		return
 	}
 	tokenHash := auth.Hash(token)
@@ -180,7 +246,7 @@ func (sessions *SystemSessions) login(writer http.ResponseWriter, request *http.
 		return
 	}
 	if !valid || !validSystemSessionIdentity(identity) {
-		redirectInvalidLogin(writer, request)
+		rejectCredentials()
 		return
 	}
 	secret := make([]byte, systemSessionSecretSize)
@@ -206,6 +272,13 @@ func (sessions *SystemSessions) login(writer http.ResponseWriter, request *http.
 		return
 	}
 	setSystemSessionCookie(writer, secret, record.ExpiresAt, sessions.now().UTC())
+	if !sessions.rotateCSRFToken(writer, request) {
+		_ = sessions.store.DeleteSystemSession(request.Context(), record.SessionHash)
+		expireSystemSessionCookie(writer)
+		http.Error(writer, "authentication service unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	status = "success"
 	writer.Header().Set("Cache-Control", "no-store")
 	http.Redirect(writer, request, safeSystemSessionReturnTo(request.Form.Get("return_to")), http.StatusSeeOther)
 }
@@ -221,7 +294,10 @@ func (sessions *SystemSessions) logout(writer http.ResponseWriter, request *http
 		http.Error(writer, "request rejected", http.StatusBadRequest)
 		return
 	}
-	if !validCSRF(request) {
+	if !sessions.validCSRF(request) {
+		if sessions.onCSRFFailure != nil {
+			sessions.onCSRFFailure(request)
+		}
 		http.Error(writer, "request rejected", http.StatusForbidden)
 		return
 	}
@@ -238,19 +314,66 @@ func (sessions *SystemSessions) logout(writer http.ResponseWriter, request *http
 					http.Error(writer, "authentication service unavailable", http.StatusServiceUnavailable)
 					return
 				}
+				sessions.setTokenRevocationClearSiteData(writer)
 				_ = sessions.resolver.CloseSystemSession(request.Context(), identity)
 			}
 		}
 	}
 	expireSystemSessionCookie(writer)
+	if !sessions.rotateCSRFToken(writer, request) {
+		http.Error(writer, "authentication service unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	writer.Header().Set("Cache-Control", "no-store")
 	http.Redirect(writer, request, "/", http.StatusSeeOther)
+}
+
+func (sessions *SystemSessions) setTokenRevocationClearSiteData(writer http.ResponseWriter) {
+	if sessions.clearSiteDataOnTokenRevocation != nil && !sessions.clearSiteDataOnTokenRevocation() {
+		return
+	}
+	value := `"cache", "storage"`
+	if sessions.clearSiteDataExecutionContexts != nil && sessions.clearSiteDataExecutionContexts() {
+		value += `, "executionContexts"`
+	}
+	writer.Header().Set("Clear-Site-Data", value)
+}
+
+func (sessions *SystemSessions) csrfSecret() ([]byte, error) {
+	if sessions.csrfSecretFor != nil {
+		secret, err := sessions.csrfSecretFor()
+		if err != nil || len(secret) != 32 {
+			return nil, ErrCSRFSecret
+		}
+		return secret, nil
+	}
+	if len(sessions.csrfSecretValue) != 32 {
+		return nil, ErrCSRFSecret
+	}
+	return sessions.csrfSecretValue, nil
+}
+
+func (sessions *SystemSessions) validCSRF(request *http.Request) bool {
+	secret, err := sessions.csrfSecret()
+	return err == nil && validCSRF(request, secret)
+}
+
+func (sessions *SystemSessions) rotateCSRFToken(writer http.ResponseWriter, request *http.Request) bool {
+	secret, err := sessions.csrfSecret()
+	secure := request.TLS != nil
+	if sessions.csrfSecureFor != nil {
+		secure = sessions.csrfSecureFor(request)
+	}
+	return err == nil && setCSRFTokenCookie(writer, secret, secure) != ""
 }
 
 // Identity resolves and validates the opaque cookie for one request.
 func (sessions *SystemSessions) Identity(request *http.Request) (SystemSessionIdentity, bool) {
 	if request == nil {
 		return SystemSessionIdentity{}, false
+	}
+	if request.Method == http.MethodHead {
+		return sessions.identityReadOnly(request)
 	}
 	cookie, err := request.Cookie(systemSessionCookieName)
 	if err != nil {
@@ -283,6 +406,31 @@ func (sessions *SystemSessions) Identity(request *http.Request) (SystemSessionId
 	}
 	if sessions.extendOnUse && now.Sub(record.LastActivityAt) >= time.Minute {
 		sessions.queueActivity(sessionHash, now)
+	}
+	return identity, true
+}
+
+func (sessions *SystemSessions) identityReadOnly(request *http.Request) (SystemSessionIdentity, bool) {
+	cookie, err := request.Cookie(systemSessionCookieName)
+	if err != nil {
+		return SystemSessionIdentity{}, false
+	}
+	sessionHash, ok := parseSystemSessionSecret(cookie.Value)
+	if !ok {
+		return SystemSessionIdentity{}, false
+	}
+	record, found, err := sessions.store.FindSystemSession(request.Context(), sessionHash)
+	if err != nil || !found || !validSystemSessionRecord(record) {
+		return SystemSessionIdentity{}, false
+	}
+	now := sessions.now().UTC()
+	if !now.Before(record.ExpiresAt) || now.Sub(record.LastActivityAt) >= sessions.idleTimeout {
+		return SystemSessionIdentity{}, false
+	}
+	identity := identityFromSystemSession(record)
+	valid, err := sessions.resolver.ValidateSystemSession(request.Context(), identity)
+	if err != nil || !valid {
+		return SystemSessionIdentity{}, false
 	}
 	return identity, true
 }
@@ -494,6 +642,15 @@ func validSystemLoginForm(form map[string][]string) bool {
 	return true
 }
 
+func systemLoginTokenPrefixHash(token string) string {
+	kind, _, err := auth.ParseToken(token)
+	if err != nil || kind != auth.KindSystem || len(token) < 8 {
+		return ""
+	}
+	digest := sha256.Sum256([]byte(token[:8]))
+	return hex.EncodeToString(digest[:4])
+}
+
 func expireSystemSessionCookie(writer http.ResponseWriter) {
 	http.SetCookie(writer, &http.Cookie{
 		Name:     systemSessionCookieName,
@@ -510,6 +667,15 @@ func expireSystemSessionCookie(writer http.ResponseWriter) {
 func redirectInvalidLogin(writer http.ResponseWriter, request *http.Request) {
 	writer.Header().Set("Cache-Control", "no-store")
 	http.Redirect(writer, request, "/server/auth/login?error=invalid", http.StatusSeeOther)
+}
+
+func writeSystemLoginRateLimit(writer http.ResponseWriter, retry int) {
+	if retry < 1 {
+		retry = 1
+	}
+	writer.Header().Set("Cache-Control", "no-store")
+	writer.Header().Set("Retry-After", strconv.Itoa(retry))
+	_ = api.WriteError(writer, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests", nil)
 }
 
 func safeSystemSessionReturnTo(value string) string {

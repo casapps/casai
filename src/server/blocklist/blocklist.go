@@ -37,6 +37,12 @@ const (
 	builtInURL            = "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset"
 )
 
+type retryableRefreshError struct{ err error }
+
+func (err retryableRefreshError) Error() string { return err.err.Error() }
+func (err retryableRefreshError) Unwrap() error { return err.err }
+func (retryableRefreshError) Retryable() bool   { return true }
+
 type Source struct {
 	ID      string `json:"id"`
 	Type    string `json:"type"`
@@ -302,7 +308,7 @@ func (manager *Manager) refreshOne(ctx context.Context, source Source) error {
 	response, err := manager.client.Do(request)
 	if err != nil {
 		manager.fail(source.ID, "transient", err)
-		return err
+		return retryableRefreshError{err: err}
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
@@ -312,6 +318,9 @@ func (manager *Manager) refreshOne(ctx context.Context, source Source) error {
 		}
 		err := fmt.Errorf("download returned HTTP %d", response.StatusCode)
 		manager.fail(source.ID, failureKind, err)
+		if failureKind == "transient" && (response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusTooManyRequests || response.StatusCode == http.StatusBadGateway || response.StatusCode == http.StatusServiceUnavailable || response.StatusCode == http.StatusGatewayTimeout) {
+			return retryableRefreshError{err: err}
+		}
 		return err
 	}
 	if response.ContentLength > maxCompressedBytes {

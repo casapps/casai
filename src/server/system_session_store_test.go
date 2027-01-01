@@ -113,14 +113,14 @@ func TestDatabaseSystemTokenMirrorStoreAppliesOrderedMetadata(t *testing.T) {
 		}
 	}
 	lastSeen := int64(2_000_000_000)
-	webEvent := instances.TokenMirrorEvent{Sequence: 1, Username: "alice", Scope: "web", Generation: 1, Enabled: true, CreatedAt: 1_900_000_000, LastSeenAt: &lastSeen}
+	webEvent := instances.TokenMirrorEvent{Sequence: 1, Username: "alice", UID: "1001", Scope: "web", Generation: 1, Enabled: true, CreatedAt: 1_900_000_000, LastSeenAt: &lastSeen}
 	if err := mirror.ApplyTokenMirrorEvent(ctx, webEvent); err != nil {
 		t.Fatal(err)
 	}
 	if err := mirror.ApplyTokenMirrorEvent(ctx, webEvent); err == nil {
 		t.Fatal("out-of-order mirror event was accepted")
 	}
-	agentEvent := instances.TokenMirrorEvent{Sequence: 2, Username: "alice", Scope: "agent", Name: "review", Generation: 3, Enabled: true, CreatedAt: 1_900_000_001}
+	agentEvent := instances.TokenMirrorEvent{Sequence: 2, Username: "alice", UID: "1001", Scope: "agent", Name: "review", Generation: 3, Enabled: true, CreatedAt: 1_900_000_001}
 	if err := mirror.ApplyTokenMirrorEvent(ctx, agentEvent); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,19 @@ func TestDatabaseSystemTokenMirrorStoreAppliesOrderedMetadata(t *testing.T) {
 	var generation int64
 	var enabled bool
 	if err := userStore.Read(ctx, func(reader database.ReadQuerier) error {
-		return reader.QueryRowContext(ctx, "SELECT generation, enabled FROM system_token_mirror WHERE scope = 'web' AND username = 'alice' AND name = ''").Scan(&generation, &enabled)
+		if err := reader.QueryRowContext(ctx, "SELECT generation, enabled FROM system_token_mirror WHERE scope = 'web' AND username = 'alice' AND name = ''").Scan(&generation, &enabled); err != nil {
+			return err
+		}
+		var username, uid, status string
+		var tokenHash sql.NullString
+		var tokenGeneration int64
+		if err := reader.QueryRowContext(ctx, "SELECT username, uid, status, token_hash, token_generation FROM system_users WHERE username = ?", "alice").Scan(&username, &uid, &status, &tokenHash, &tokenGeneration); err != nil {
+			return err
+		}
+		if username != "alice" || uid != "1001" || status != "disabled" || tokenHash.Valid || tokenGeneration != 2 {
+			return fmt.Errorf("system user mirror = %q/%q status=%q hash=%v generation=%d", username, uid, status, tokenHash.Valid, tokenGeneration)
+		}
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}

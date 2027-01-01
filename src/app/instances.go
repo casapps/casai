@@ -85,6 +85,19 @@ func (instances *LocalInstances) List(ctx context.Context) ([]SocketRecord, erro
 	return response.Sockets, nil
 }
 
+// Status asks the system broker first, then the user's broker, for the public
+// health document of the running server.
+func (instances *LocalInstances) Status(ctx context.Context) (map[string]any, error) {
+	var result map[string]any
+	if err := instances.callBroker(ctx, "server.status", map[string]any{}, &result); err != nil {
+		return nil, err
+	}
+	if len(result) == 0 {
+		return nil, errors.New("server status is unavailable")
+	}
+	return result, nil
+}
+
 func (instances *LocalInstances) callBroker(ctx context.Context, method string, params, result any) error {
 	paths := instances.BrokerPaths
 	if len(paths) == 0 {

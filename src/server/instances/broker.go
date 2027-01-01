@@ -48,6 +48,10 @@ func NewBroker(registry *Registry, status ...func() any) *Broker {
 }
 
 func (broker *Broker) ServeConn(connection io.ReadWriteCloser, username string) {
+	broker.serveConnWithUID(connection, username, "")
+}
+
+func (broker *Broker) serveConnWithUID(connection io.ReadWriteCloser, username, uid string) {
 	if connection == nil {
 		return
 	}
@@ -78,7 +82,7 @@ func (broker *Broker) ServeConn(connection io.ReadWriteCloser, username string) 
 		if err != nil {
 			return
 		}
-		result := broker.handle(username, line)
+		result := broker.handleWithUID(username, uid, line)
 		if err := broker.writeResponse(connection, result); err != nil {
 			return
 		}
@@ -103,6 +107,10 @@ func readLimitedLine(reader *bufio.Reader, limit int) ([]byte, error) {
 }
 
 func (broker *Broker) handle(username string, data []byte) response {
+	return broker.handleWithUID(username, "", data)
+}
+
+func (broker *Broker) handleWithUID(username, uid string, data []byte) response {
 	var call request
 	decoder := json.NewDecoder(strings.NewReader(string(data)))
 	decoder.DisallowUnknownFields()
@@ -197,7 +205,7 @@ func (broker *Broker) handle(username string, data []byte) response {
 		if params.Scope != "web" && params.Scope != "agent" || params.Scope == "web" && params.Name != "" || params.Scope == "agent" && validateName(params.Name) != nil || !validTokenHash(params.Hash) {
 			return invalid(call.ID)
 		}
-		scope, generation, err := broker.Registry.SetToken(username, params.Scope, params.Name, params.Hash)
+		scope, generation, err := broker.Registry.setTokenForUID(username, uid, params.Scope, params.Name, params.Hash)
 		if errors.Is(err, errRegistryPersistence) {
 			return persistenceFailure(call.ID)
 		}
@@ -213,7 +221,7 @@ func (broker *Broker) handle(username string, data []byte) response {
 		if decodeParams(call.Params, &params) != nil || params.Scope != "web" && params.Scope != "agent" || params.Scope == "web" && params.Name != "" || params.Scope == "agent" && validateName(params.Name) != nil {
 			return invalid(call.ID)
 		}
-		revoked, generation, err := broker.Registry.RevokeToken(username, params.Scope, params.Name)
+		revoked, generation, err := broker.Registry.revokeTokenForUID(username, uid, params.Scope, params.Name)
 		if errors.Is(err, errRegistryPersistence) {
 			return persistenceFailure(call.ID)
 		}

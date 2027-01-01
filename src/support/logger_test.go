@@ -33,6 +33,19 @@ func TestNewServerLoggerWritesConfiguredFileFormat(t *testing.T) {
 	}
 }
 
+func TestServerLoggerLevelVarAppliesRuntimeChanges(t *testing.T) {
+	var output bytes.Buffer
+	var level slog.LevelVar
+	level.Set(slog.LevelInfo)
+	logger := NewServerLoggerWithLevelVar(&level, &output, "json", nil, "", nil)
+	logger.Debug("hidden")
+	level.Set(slog.LevelDebug)
+	logger.Debug("visible")
+	if strings.Contains(output.String(), "hidden") || !strings.Contains(output.String(), "visible") {
+		t.Fatalf("runtime log-level change output = %s", output.String())
+	}
+}
+
 func TestServerLoggerWritesNginxErrorsToSeparateErrorFile(t *testing.T) {
 	var serverLog bytes.Buffer
 	var errorLog bytes.Buffer

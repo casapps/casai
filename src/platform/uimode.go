@@ -138,24 +138,16 @@ func (e osEnv) ServiceManager() bool {
 }
 
 func serviceManagerEnv(getenv func(string) string, goos string) bool {
-	for _, key := range []string{
-		"INVOCATION_ID", "JOURNAL_STREAM", "RC_SVCNAME", "RC_SVCDIR", "SVDIR",
-		"RUNSVDIR", "S6_LOGGING", "S6_SERVICES_READY", "S6_STAGE2_HOOK",
-		"INIT_VERSION", "RC_PID",
-	} {
+	for _, key := range []string{"INVOCATION_ID", "RC_SVCNAME", "SVDIR", "S6_LOGGING"} {
 		if getenv(key) != "" {
 			return true
 		}
 	}
 	switch goos {
-	case "darwin":
-		return getenv("LAUNCH_JOBKEY_LABEL") != "" || getenv("XPC_SERVICE_NAME") != ""
 	case "windows":
-		return strings.EqualFold(strings.TrimSpace(getenv("SESSIONNAME")), "services") || getenv("SERVICE_NAME") != ""
-	case "freebsd", "openbsd", "netbsd", "dragonfly":
-		return getenv("RUNLEVEL") != "" || getenv("PREVLEVEL") != ""
+		return strings.EqualFold(strings.TrimSpace(getenv("SESSIONNAME")), "services")
 	default:
-		return getenv("RUNLEVEL") != "" || getenv("PREVLEVEL") != ""
+		return false
 	}
 }
 

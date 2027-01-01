@@ -12,15 +12,17 @@ services:
     image: ghcr.io/casapps/casai:latest
     container_name: casai-app
     hostname: casai
+    restart: always
+    pull_policy: always
     logging: *default-logging
     environment:
+      PORT: 80
       TZ: ${TZ:-America/New_York}
-      CONTAINER_NAME: casai-app
-    ports:
-      - "${CASAI_BIND_ADDRESS:-127.0.0.1}:${CASAI_PORT:-64580}:80"
     volumes:
-      - casai-config:/config
-      - casai-data:/data
+      - ./volumes/config:/config:z
+      - ./volumes/data:/data:z
+    ports:
+      - "172.17.0.1:${CASAI_PORT:-64580}:80"
     healthcheck:
       test: ["CMD", "curl", "-q", "-LSsf", "http://127.0.0.1/api/v1/server/healthz"]
       interval: 10s
@@ -29,12 +31,6 @@ services:
       start_period: 90s
     networks:
       - casai
-
-volumes:
-  casai-config:
-    name: casai-config
-  casai-data:
-    name: casai-data
 
 networks:
   casai:

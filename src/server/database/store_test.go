@@ -32,7 +32,7 @@ func TestEnsureSchemaIsIdempotentAndCanonical(t *testing.T) {
 	if err := store.EnsureSchema(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	expected := []string{"api_tokens", "app_secrets", "audit_log", "backups", "captcha_challenges", "health_hourly", "health_state", "ip_blocks", "learned_origins", "owners", "rate_limits", "scheduler_history", "scheduler_tasks", "security_pgp_key_metadata", "security_reports", "security_thanks", "update_check_state"}
+	expected := []string{"api_tokens", "app_secrets", "audit_log", "backups", "captcha_challenges", "health_hourly", "health_state", "ip_blocks", "learned_origins", "owners", "rate_limits", "scheduler_history", "scheduler_tasks", "security_pgp_key_metadata", "security_reports", "security_thanks", "server_state", "update_check_state"}
 	got := make(map[string]bool)
 	if err := store.Read(context.Background(), func(db ReadQuerier) error {
 		rows, err := db.QueryContext(context.Background(), "SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE ? ORDER BY name", "table", "sqlite_%")
@@ -73,67 +73,6 @@ func TestEnsureSchemaIsIdempotentAndCanonical(t *testing.T) {
 	}
 }
 
-func TestEnsureSchemaCreatesAndUpgradesSecurityReports(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "security-reports.db")
-	legacy, err := sql.Open("sqlite", sqliteDSN(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = legacy.Exec(`CREATE TABLE security_reports (tracking_id VARCHAR(32) PRIMARY KEY, id_window BIGINT NOT NULL, severity VARCHAR(16) NOT NULL, component VARCHAR(255) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'received', body_enc BLOB NOT NULL, body_alg VARCHAR(16) NOT NULL, contact_enc BLOB, credit_pref VARCHAR(8) NOT NULL DEFAULT 'no', credit_name VARCHAR(100), researcher_comment TEXT NOT NULL DEFAULT '', disclosure_date DATE, cve_requested BOOLEAN NOT NULL DEFAULT FALSE, cve_id VARCHAR(32), token_hash VARCHAR(64) NOT NULL, token_last_used DATE, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, closed_at TIMESTAMP)`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := legacy.Close(); err != nil {
-		t.Fatal(err)
-	}
-	store := openTestStore(t, path)
-	if err := store.EnsureSchema(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Read(context.Background(), func(db ReadQuerier) error {
-		var languageDefault sql.NullString
-		var contactNotNull int
-		rows, err := db.QueryContext(context.Background(), "PRAGMA table_info(security_reports)")
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var cid, notNull, primary int
-			var name, kind string
-			var defaultValue sql.NullString
-			if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultValue, &primary); err != nil {
-				return err
-			}
-			if name == "researcher_language" {
-				languageDefault = defaultValue
-			}
-			if name == "contact_enc" {
-				contactNotNull = notNull
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if !languageDefault.Valid || languageDefault.String != "'en'" {
-			return fmt.Errorf("researcher_language default = %q, want 'en'", languageDefault.String)
-		}
-		if contactNotNull != 0 {
-			return fmt.Errorf("legacy contact_enc nullability changed to NOT NULL")
-		}
-		var count int
-		if err := db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM sqlite_master WHERE type = ? AND name = ?", "index", "idx_security_reports_status").Scan(&count); err != nil {
-			return err
-		}
-		if count != 1 {
-			return fmt.Errorf("security report status index count = %d, want 1", count)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestSecurityReportExistsAndTableNameUseKnownSchema(t *testing.T) {
 	store := openTestStore(t, filepath.Join(t.TempDir(), "security-report-lookup.db"))
 	if err := store.EnsureSchema(context.Background()); err != nil {
@@ -156,46 +95,6 @@ func TestSecurityReportExistsAndTableNameUseKnownSchema(t *testing.T) {
 	}
 	if _, err := store.TableName("security_reports; DROP TABLE owners"); err == nil {
 		t.Fatal("unrecognized SQL table name was accepted")
-	}
-}
-
-func TestEnsureSchemaUpgradesPreviousSchedulerShapes(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "upgrade.db")
-	legacy, err := sql.Open("sqlite", sqliteDSN(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := legacy.Exec(`CREATE TABLE scheduler_tasks (task_id TEXT PRIMARY KEY, task_name TEXT NOT NULL, schedule TEXT NOT NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := legacy.Exec(`CREATE TABLE scheduler_history (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, ran_at INTEGER NOT NULL, status TEXT NOT NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	if err := legacy.Close(); err != nil {
-		t.Fatal(err)
-	}
-	store := openTestStore(t, path)
-	if err := store.EnsureSchema(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.EnsureSchema(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	for table, expected := range map[string][]string{
-		"scheduler_tasks":   {"id", "name", "schedule", "enabled", "last_run", "next_run", "last_status", "last_error", "run_count", "fail_count"},
-		"scheduler_history": {"id", "task_id", "started_at", "finished_at", "status", "error", "duration_ms"},
-	} {
-		if err := store.Read(context.Background(), func(db ReadQuerier) error {
-			for _, column := range expected {
-				var name string
-				if err := db.QueryRowContext(context.Background(), "SELECT name FROM pragma_table_info(?) WHERE name = ?", table, column).Scan(&name); err != nil {
-					return fmt.Errorf("%s.%s: %w", table, column, err)
-				}
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
 	}
 }
 

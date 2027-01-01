@@ -61,6 +61,28 @@ func TestWriteMaintenanceConfigShowsKeylessEnvironmentSource(t *testing.T) {
 	}
 }
 
+func TestWriteMaintenanceConfigShowsServerTimezone(t *testing.T) {
+	t.Setenv("TZ", "America/Los_Angeles")
+	var output bytes.Buffer
+	if err := runMaintenanceConfig([]string{"--maintenance", "config", "show"}, &output); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "environment.TZ: America/Los_Angeles (source: environment)") {
+		t.Fatalf("server timezone is not shown with its source: %q", output.String())
+	}
+}
+
+func TestRunMaintenanceConfigShowsDomainAsEnvironmentValue(t *testing.T) {
+	t.Setenv("DOMAIN", "casai.example.test")
+	var output bytes.Buffer
+	if err := runMaintenanceConfig([]string{"--maintenance", "config", "show"}, &output); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "environment.DOMAIN: casai.example.test (source: environment)") {
+		t.Fatalf("DOMAIN is not shown as a keyless environment value: %q", output.String())
+	}
+}
+
 func TestRunMaintenanceConfigUsesConfigDirEnvironmentReadOnly(t *testing.T) {
 	configDir := t.TempDir()
 	serverFile := filepath.Join(configDir, "server.yml")
@@ -72,7 +94,7 @@ func TestRunMaintenanceConfigUsesConfigDirEnvironmentReadOnly(t *testing.T) {
 	if err := runMaintenanceConfig([]string{"--maintenance", "config", "show"}, &output); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), "server.port: 64571 (source: file:"+serverFile+")") || !strings.Contains(output.String(), "config.dir: "+configDir+" (source: environment:CONFIG_DIR)") {
+	if !strings.Contains(output.String(), "server.port: 64571 (source: file:"+serverFile+")") || !strings.Contains(output.String(), "environment.CONFIG_DIR: "+configDir+" (source: environment)") {
 		t.Fatalf("configuration output did not show effective config source: %q", output.String())
 	}
 	if _, err := os.Stat(serverFile); err != nil {

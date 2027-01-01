@@ -3,6 +3,7 @@ package database
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"os"
 	"path/filepath"
@@ -185,5 +186,67 @@ func TestAppSecretRejectsInvalidNamesAndInvalidBase64(t *testing.T) {
 	}
 	if _, _, found, err := store.GetAppSecretBytes(ctx, "test_key"); err == nil || !found {
 		t.Fatalf("invalid base64 decode = (found %t, err %v), want error", found, err)
+	}
+}
+
+func TestRemoteApplicationTableResetScopeAndDependencyOrder(t *testing.T) {
+	for _, name := range []string{"srv_server_state", "srv_api_tokens", "usr_system_sessions"} {
+		if !remoteApplicationTableName(name) {
+			t.Errorf("remote application table %q was rejected", name)
+		}
+	}
+	for _, name := range []string{"other_table", "srv_table;drop", "user_srv_table"} {
+		if remoteApplicationTableName(name) {
+			t.Errorf("non-application table %q was accepted", name)
+		}
+	}
+	if remoteTableDropRank("srv_api_tokens") >= remoteTableDropRank("srv_owners") {
+		t.Fatal("server owner table is ordered before its dependent token table")
+	}
+	if remoteTableDropRank("usr_system_sessions") >= remoteTableDropRank("usr_system_users") {
+		t.Fatal("system user table is ordered before its dependent session table")
+	}
+	if remoteTableDropRank("srv_server_state") <= remoteTableDropRank("srv_app_secrets") {
+		t.Fatal("server_state is not ordered last")
+	}
+}
+
+func TestDropRemoteApplicationTablesKeepsUnownedTables(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "remote.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec("PRAGMA foreign_keys = ON"); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		"CREATE TABLE srv_owners (id TEXT PRIMARY KEY)",
+		"CREATE TABLE srv_api_tokens (owner_id TEXT REFERENCES srv_owners(id))",
+		"CREATE TABLE usr_system_users (username TEXT PRIMARY KEY)",
+		"CREATE TABLE usr_system_sessions (username TEXT REFERENCES usr_system_users(username))",
+		"CREATE TABLE srv_app_secrets (name TEXT PRIMARY KEY)",
+		"CREATE TABLE srv_server_state (key TEXT PRIMARY KEY)",
+		"CREATE TABLE unrelated_data (value TEXT)",
+		"INSERT INTO srv_owners (id) VALUES ('owner')",
+		"INSERT INTO srv_api_tokens (owner_id) VALUES ('owner')",
+		"INSERT INTO usr_system_users (username) VALUES ('operator')",
+		"INSERT INTO usr_system_sessions (username) VALUES ('operator')",
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("execute setup statement %q: %v", statement, err)
+		}
+	}
+	if err := dropRemoteApplicationTables(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	var retained string
+	if err := db.QueryRow("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'unrelated_data'").Scan(&retained); err != nil || retained != "unrelated_data" {
+		t.Fatalf("unrelated table after reset = %q, %v", retained, err)
+	}
+	var appTableCount int
+	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND (name LIKE 'srv_%' OR name LIKE 'usr_%')").Scan(&appTableCount); err != nil || appTableCount != 0 {
+		t.Fatalf("application tables after reset = %d, %v; want none", appTableCount, err)
 	}
 }

@@ -48,6 +48,88 @@ func TestScheduledFailureNoticeLimitIsPerTaskAndResetsOnSuccess(t *testing.T) {
 	}
 }
 
+func TestScheduledFailureNoticeConsumesWindowBeforeFailedSend(t *testing.T) {
+	now := time.Date(2026, time.December, 28, 12, 0, 0, 0, time.UTC)
+	attempts := 0
+	runtime := &Runtime{options: RuntimeOptions{
+		Now: func() time.Time { return now },
+		Notify: func(context.Context, string, string, string) error {
+			attempts++
+			return errors.New("SMTP unavailable")
+		},
+	}}
+	failure := errors.New("backup failed")
+	if err := runtime.notifyScheduledFailure(context.Background(), "backup_daily", failure); err == nil {
+		t.Fatal("first failed notification attempt returned nil")
+	}
+	if err := runtime.notifyScheduledFailure(context.Background(), "backup_daily", failure); err != nil {
+		t.Fatalf("suppressed notification returned error: %v", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("notification attempts inside failure window = %d, want 1", attempts)
+	}
+	now = now.Add(24 * time.Hour)
+	if err := runtime.notifyScheduledFailure(context.Background(), "backup_daily", failure); err == nil {
+		t.Fatal("notification attempt after failure window returned nil")
+	}
+	if attempts != 2 {
+		t.Fatalf("notification attempts after window = %d, want 2", attempts)
+	}
+}
+
+func TestScheduledFailureNoticeDoesNotConsumeWindowWhenUnavailable(t *testing.T) {
+	runtime := &Runtime{}
+	if err := runtime.notifyScheduledFailure(context.Background(), "backup_daily", errors.New("backup failed")); err != nil {
+		t.Fatalf("unavailable notification returned error: %v", err)
+	}
+	if len(runtime.failureNotices) != 0 {
+		t.Fatalf("unavailable notification consumed failure window: %#v", runtime.failureNotices)
+	}
+}
+
+func TestBackupFailureNotificationWaitsForAuditRecord(t *testing.T) {
+	fixture := newRuntimeFixture(t)
+	notified := false
+	runtime := &Runtime{options: RuntimeOptions{
+		Store: fixture.store,
+		Notify: func(ctx context.Context, _, _, _ string) error {
+			notified = true
+			return fixture.store.Read(ctx, func(query database.ReadQuerier) error {
+				var count int
+				if err := query.QueryRowContext(ctx, "SELECT COUNT(*) FROM audit_log WHERE action = ?", "backup.failed").Scan(&count); err != nil {
+					return err
+				}
+				if count != 1 {
+					return errors.New("backup failure audit record was not visible before notification")
+				}
+				return nil
+			})
+		},
+	}}
+	if err := runtime.recordAndNotifyFailure(context.Background(), "", errors.New("backup failed"), "error=backup failed", false); err == nil {
+		t.Fatal("recordAndNotifyFailure() returned nil for a failed backup")
+	}
+	if !notified {
+		t.Fatal("backup failure was not notified after audit persistence")
+	}
+}
+
+func TestBackupAuditFailureSuppressesNotification(t *testing.T) {
+	notified := false
+	runtime := &Runtime{options: RuntimeOptions{
+		Notify: func(context.Context, string, string, string) error {
+			notified = true
+			return nil
+		},
+	}}
+	if err := runtime.recordAndNotifyFailure(context.Background(), "", errors.New("backup failed"), "error=backup failed", false); err == nil {
+		t.Fatal("recordAndNotifyFailure() returned nil without an audit store")
+	}
+	if notified {
+		t.Fatal("backup failure notification was sent before its audit record persisted")
+	}
+}
+
 func TestRuntimeCreatesScheduledAndManualArchivesAndReadManager(t *testing.T) {
 	fixture := newRuntimeFixture(t)
 	now := time.Date(2026, time.December, 28, 2, 0, 0, 0, time.UTC)
@@ -56,8 +138,10 @@ func TestRuntimeCreatesScheduledAndManualArchivesAndReadManager(t *testing.T) {
 		Primary: fixture.backup, ConfigDir: fixture.config, DataDir: fixture.data, CacheDir: fixture.cache,
 		Project: "casai", InternalName: "casai", AppVersion: "1.0.0", SourceDriver: "sqlite",
 		DatabasePath: fixture.dbPath, Store: fixture.store, Retention: RetentionPolicy{MaxBackups: 5},
-		Now:    func() time.Time { return now },
-		Notify: func(_ context.Context, event, _, _ string) error { notices = append(notices, event); return nil },
+		Values:      map[string]any{"restore": map[string]any{"max_archive_size": "2GB", "max_expanded_size": "3GB"}},
+		Now:         func() time.Time { return now },
+		VolumeStats: func(string) (int64, int64, error) { return 1 << 40, 1 << 39, nil },
+		Notify:      func(_ context.Context, event, _, _ string) error { notices = append(notices, event); return nil },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +160,9 @@ func TestRuntimeCreatesScheduledAndManualArchivesAndReadManager(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if manager.options.Limits.MaxArchiveSize != 2<<30 || manager.options.Limits.MaxExpandedSize != 3<<30 {
+		t.Fatalf("manager restore limits = %#v", manager.options.Limits)
+	}
 	archives, err := manager.List(context.Background())
 	if err != nil || len(archives) < 3 {
 		t.Fatalf("archives = %d, %v", len(archives), err)
@@ -85,6 +172,23 @@ func TestRuntimeCreatesScheduledAndManualArchivesAndReadManager(t *testing.T) {
 	}
 	if len(notices) != 3 {
 		t.Fatalf("backup notices = %v", notices)
+	}
+}
+
+func TestRuntimeSyncBackContextHonorsCancellation(t *testing.T) {
+	fixture := newRuntimeFixture(t)
+	runtime, err := NewRuntime(RuntimeOptions{
+		Primary: fixture.backup, ConfigDir: fixture.config, DataDir: fixture.data, CacheDir: fixture.cache,
+		Project: "casai", InternalName: "casai", AppVersion: "1.0.0", SourceDriver: "sqlite",
+		DatabasePath: fixture.dbPath, Store: fixture.store,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := runtime.SyncBackContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SyncBackContext() = %v, want context.Canceled", err)
 	}
 }
 
@@ -102,7 +206,7 @@ func TestRuntimeRejectsInvalidSettingsAndReportsComplianceFailures(t *testing.T)
 		CurrentValues: func() map[string]any {
 			return map[string]any{
 				"backup":     map[string]any{"retention": map[string]any{"max_backups": 0}},
-				"compliance": map[string]any{"gdpr": true},
+				"compliance": map[string]any{"standards": []any{"gdpr"}},
 			}
 		},
 		Now:    func() time.Time { return now },

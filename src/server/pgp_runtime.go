@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/casapps/casai/src/server/database"
 	"github.com/casapps/casai/src/server/security"
@@ -47,7 +48,43 @@ func newRuntimePGPManager(ctx context.Context, settings serverSettings, store *d
 		return nil, err
 	}
 	if err := lifecycle.Recover(ctx); err != nil {
-		return nil, err
+		previous, _, previousFound, previousErr := store.GetAppSecretBytes(ctx, "installation_secret_previous")
+		untilRecord, untilFound, untilErr := store.GetAppSecret(ctx, "installation_secret_previous_until")
+		if previousErr != nil || untilErr != nil || !previousFound || !untilFound || len(previous) != 32 {
+			return nil, err
+		}
+		until, parseErr := database.ParseSecretTimestamp(untilRecord.Value)
+		if parseErr != nil || !time.Now().UTC().Before(until) {
+			return nil, err
+		}
+		previousManager, managerErr := security.NewPGPManager(security.PGPOptions{
+			Directory: filepath.Join(settings.directories.Config, "security"), InstallationSecret: previous,
+			EncryptionKey: encryptionKey, IdentityName: identityName, IdentityEmail: identityEmail,
+		})
+		if managerErr != nil {
+			return nil, errors.Join(err, managerErr)
+		}
+		previousLifecycle, lifecycleErr := security.NewPGPLifecycle(previousManager, metadataStore)
+		if lifecycleErr == nil {
+			lifecycleErr = previousLifecycle.Recover(ctx)
+		}
+		if lifecycleErr != nil {
+			return nil, errors.Join(err, lifecycleErr)
+		}
+		privateKey, exportErr := previousManager.ExportPrivateKey()
+		if exportErr != nil {
+			return nil, errors.Join(err, exportErr)
+		}
+		_, importErr := manager.ImportPrivateKey(ctx, privateKey)
+		for index := range privateKey {
+			privateKey[index] = 0
+		}
+		if importErr != nil {
+			return nil, errors.Join(err, importErr)
+		}
+		if recoverErr := lifecycle.Recover(ctx); recoverErr != nil {
+			return nil, recoverErr
+		}
 	}
 	return manager, nil
 }

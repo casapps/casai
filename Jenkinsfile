@@ -285,19 +285,6 @@ pipeline {
             }
         }
 
-        stage('Build GUI build') {
-            when { expression { fileExists('src/ui/gui') } }
-            agent { label 'amd64' }
-            steps {
-                sh '''
-                    for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
-                        os=${t%/*}; arch=${t#*/}; ext=""; [ "$os" = windows ] && ext=".exe"
-                        docker run --rm -v ${WORKSPACE}:/app -v ${GO_CACHE}:/usr/local/share/go/pkg/mod -v ${GO_BUILD}:/usr/local/share/go/cache -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} -w /app -e GOFLAGS=-buildvcs=false -e GOMODCACHE=/usr/local/share/go/pkg/mod -e GOCACHE=/usr/local/share/go/cache -e CGO_ENABLED=0 -e GOOS=$os -e GOARCH=$arch casjaysdev/go:latest \
-                            go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-gui-${os}-${arch}${ext} ./src
-                    done
-                '''
-            }
-        }
 
         stage('Lint') {
             agent { label 'amd64' }
@@ -341,7 +328,7 @@ pipeline {
                         -e GOMODCACHE=/usr/local/share/go/pkg/mod \
                         -e GOCACHE=/usr/local/share/go/cache \
                         -e COVERAGE_MINIMUM=${COVERAGE_MINIMUM} \
-                        casjaysdev/go:latest sh -c 'mkdir -p /cov/data && TMPDIR=/cov go test -v -cover ./... -args -test.gocoverdir=/cov/data && go tool covdata textfmt -i=/cov/data -o=/cov/coverage.out && coverage=$(go tool cover -func=/cov/coverage.out | awk "/^total:/ {gsub(\"%\", \"\", \$3); print \$3}") && echo "Coverage: ${coverage}% (minimum ${COVERAGE_MINIMUM}%)" && awk -v actual="$coverage" -v minimum="$COVERAGE_MINIMUM" "BEGIN { if (actual < minimum) exit 1 }"'
+                        casjaysdev/go:latest sh -c 'linux_deps=$(GOOS=linux GOARCH=amd64 go list -deps ./src) && if printf "%s\n" "$linux_deps" | grep -Eq "(^|/)goffi$"; then echo "Linux GUI dependency graph must not contain goffi" >&2; exit 1; fi && mkdir -p /cov/data && TMPDIR=/cov go test -v -cover ./... -args -test.gocoverdir=/cov/data && go tool covdata textfmt -i=/cov/data -o=/cov/coverage.out && coverage=$(go tool cover -func=/cov/coverage.out | awk "/^total:/ {gsub(\"%\", \"\", \$3); print \$3}") && echo "Coverage: ${coverage}% (minimum ${COVERAGE_MINIMUM}%)" && awk -v actual="$coverage" -v minimum="$COVERAGE_MINIMUM" "BEGIN { if (actual < minimum) exit 1 }"'
                 '''
             }
         }
@@ -461,8 +448,27 @@ pipeline {
                         [ -f "$f" ] || continue
                         cp "$f" ${RELDIR}/
                     done
+                '''
+                sh '''
+                    docker run --rm \
+                        --name "${PROJECT_NAME}-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)" \
+                        -v ${WORKSPACE}:/app \
+                        -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                        -v ${GO_BUILD}:/usr/local/share/go/cache \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                        -e GOFLAGS=-buildvcs=false \
+                        -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                        -e GOCACHE=/usr/local/share/go/cache \
+                        -e PROJECT_TMP_DIR=${PROJECT_TMP_DIR} \
+                        -e PROJECT_NAME=${PROJECT_NAME} \
+                        -w /app \
+                        casjaysdev/go:latest \
+                        sh -c 'set -e; for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64 freebsd/amd64 freebsd/arm64; do GOOS=${platform%/*}; GOARCH=${platform#*/}; EXT=""; if [ "$GOOS" = windows ]; then EXT=.exe; fi; CASAI_RELEASE_GOOS="$GOOS" CASAI_RELEASE_GOARCH="$GOARCH" CASAI_RELEASE_BINARY="$PROJECT_TMP_DIR/go/release/$PROJECT_NAME-$GOOS-$GOARCH$EXT" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink; done'
+                '''
+                sh '''
 
                     tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
+                        --exclude='./src/server/server.db' --exclude='./src/server/server.db-wal' --exclude='./src/server/server.db-shm' \
                         --exclude='.forgejo' --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='releases' --exclude='binaries' \
                         --exclude='*.tar.gz' \
                         -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz .
@@ -507,8 +513,27 @@ pipeline {
                         [ -f "$f" ] || continue
                         cp "$f" ${RELDIR}/
                     done
+                '''
+                sh '''
+                    docker run --rm \
+                        --name "${PROJECT_NAME}-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)" \
+                        -v ${WORKSPACE}:/app \
+                        -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                        -v ${GO_BUILD}:/usr/local/share/go/cache \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                        -e GOFLAGS=-buildvcs=false \
+                        -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                        -e GOCACHE=/usr/local/share/go/cache \
+                        -e PROJECT_TMP_DIR=${PROJECT_TMP_DIR} \
+                        -e PROJECT_NAME=${PROJECT_NAME} \
+                        -w /app \
+                        casjaysdev/go:latest \
+                        sh -c 'set -e; for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64 freebsd/amd64 freebsd/arm64; do GOOS=${platform%/*}; GOARCH=${platform#*/}; EXT=""; if [ "$GOOS" = windows ]; then EXT=.exe; fi; CASAI_RELEASE_GOOS="$GOOS" CASAI_RELEASE_GOARCH="$GOARCH" CASAI_RELEASE_BINARY="$PROJECT_TMP_DIR/go/release/$PROJECT_NAME-$GOOS-$GOARCH$EXT" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink; done'
+                '''
+                sh '''
 
                     tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
+                        --exclude='./src/server/server.db' --exclude='./src/server/server.db-wal' --exclude='./src/server/server.db-shm' \
                         --exclude='.forgejo' --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='releases' --exclude='binaries' \
                         --exclude='*.tar.gz' \
                         -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz .
@@ -553,8 +578,27 @@ pipeline {
                         [ -f "$f" ] || continue
                         cp "$f" ${RELDIR}/
                     done
+                '''
+                sh '''
+                    docker run --rm \
+                        --name "${PROJECT_NAME}-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)" \
+                        -v ${WORKSPACE}:/app \
+                        -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                        -v ${GO_BUILD}:/usr/local/share/go/cache \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                        -e GOFLAGS=-buildvcs=false \
+                        -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                        -e GOCACHE=/usr/local/share/go/cache \
+                        -e PROJECT_TMP_DIR=${PROJECT_TMP_DIR} \
+                        -e PROJECT_NAME=${PROJECT_NAME} \
+                        -w /app \
+                        casjaysdev/go:latest \
+                        sh -c 'set -e; for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64 freebsd/amd64 freebsd/arm64; do GOOS=${platform%/*}; GOARCH=${platform#*/}; EXT=""; if [ "$GOOS" = windows ]; then EXT=.exe; fi; CASAI_RELEASE_GOOS="$GOOS" CASAI_RELEASE_GOARCH="$GOARCH" CASAI_RELEASE_BINARY="$PROJECT_TMP_DIR/go/release/$PROJECT_NAME-$GOOS-$GOARCH$EXT" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink; done'
+                '''
+                sh '''
 
                     tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
+                        --exclude='./src/server/server.db' --exclude='./src/server/server.db-wal' --exclude='./src/server/server.db-shm' \
                         --exclude='.forgejo' --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='releases' --exclude='binaries' \
                         --exclude='*.tar.gz' \
                         -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz .

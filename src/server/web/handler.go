@@ -2,15 +2,14 @@ package web
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
 	"html/template"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -19,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/casapps/casai/src/common/i18n"
 	"github.com/casapps/casai/src/common/license"
@@ -28,8 +28,13 @@ import (
 )
 
 type Options struct {
+	DatabaseSyncing             func() bool
+	CORSPolicy                  string
+	CORSConfigured              bool
+	CORSPolicyFor               func(*http.Request) string
 	DebugEndpointsEnabled       bool
 	OperatorAuthenticated       func(*http.Request) bool
+	DebugEndpointFor            func(*http.Request, string) (any, bool)
 	ReportsRateLimitPerMinute   int
 	ReportsRateLimitBurst       int
 	ReportsRateLimits           func() (int, int)
@@ -44,14 +49,20 @@ type Options struct {
 	AssetStamp                  string
 	BuildTime                   string
 	DefaultLanguage             string
+	TimeZone                    *time.Location
 	RepositoryURL               string
 	PlatformRepositoryURL       string
 	OfficialSite                string
 	ThemeColor                  string
 	DocsURL                     string
-	APIBaseURL                  string
-	OpenAPISpecFor              func(*http.Request) []byte
 	PublicURLs                  func(*http.Request) []string
+	BuildURL                    func(*http.Request, string) (string, bool)
+	RobotsFor                   func() ([]string, []string)
+	SitemapMaxURLsFor           func() int
+	FeedTitleFor                func() string
+	LLMSContactEmail            string
+	LLMSSecurityEmail           string
+	LLMSRoutes                  []api.Route
 	MCPOrigins                  []string
 	PageContent                 map[string]map[string]PageContent
 	PageContentFor              func(*http.Request, string, string) (PageContent, bool)
@@ -77,7 +88,11 @@ type Options struct {
 	MetricsGrafana              http.Handler
 	MetricsLoki                 http.Handler
 	MetricsMiddleware           func(http.Handler) http.Handler
+	AllowlistMiddleware         func(http.Handler) http.Handler
+	BlocklistMiddleware         func(http.Handler) http.Handler
+	RateLimitMiddleware         func(http.Handler) http.Handler
 	AuthenticationResult        func(string, string)
+	AuthenticationFailure       func(*http.Request, string)
 	SecurityReportStatusFor     func(*http.Request, bool) (SecurityReportStatusData, bool)
 	SecurityReportStatus        http.Handler
 	SecurityReportStatusHead    http.Handler
@@ -86,25 +101,51 @@ type Options struct {
 		Get(context.Context, string) ([]byte, error)
 		Set(context.Context, string, []byte, time.Duration) error
 	}
-	ContactEnabled               bool
-	ContactFields                []ContactField
-	ContactCaptcha               CaptchaData
-	ContactSubmit                http.Handler
-	ContactAPI                   http.Handler
-	AuthLoginSubmit              http.Handler
-	AuthLogoutSubmit             http.Handler
-	ContactPageFor               func(*http.Request, string, string) ContactPageData
-	IsAuthenticated              func(*http.Request) bool
-	AuthFor                      func(*http.Request, string) AuthPageData
-	InstanceAction               http.Handler
-	GeoIPMiddleware              func(http.Handler) http.Handler
-	AuthenticationAttempt        func(*http.Request, bool) (bool, int)
-	ConsentRequired              bool
-	ConsentShowUntilAcknowledged bool
-	ConsentCategories            []ConsentCategory
-	AnalyticsEnabled             bool
-	Tagline                      string
+	ContactEnabled                   bool
+	ContactEnabledFor                func() bool
+	ContactFields                    []ContactField
+	ContactCaptcha                   CaptchaData
+	ContactSubmit                    http.Handler
+	ContactAPI                       http.Handler
+	AuthLoginSubmit                  http.Handler
+	AuthLogoutSubmit                 http.Handler
+	ContactPageFor                   func(*http.Request, string, string) ContactPageData
+	IsAuthenticated                  func(*http.Request) bool
+	AuthFor                          func(*http.Request, string) AuthPageData
+	AgentIdentityFor                 func(*http.Request) (AgentIdentity, bool)
+	UserPreferencesFor               func(*http.Request) (map[string]string, bool)
+	SaveUserPreferencesFor           func(*http.Request, map[string]string) error
+	AgentService                     *AgentService
+	InstanceAction                   http.Handler
+	GeoIPMiddleware                  func(http.Handler) http.Handler
+	AuthenticationAttempt            func(*http.Request, bool) (bool, int)
+	ConsentRequired                  bool
+	ConsentShowUntilAcknowledged     bool
+	ConsentCategories                []ConsentCategory
+	ClearSiteDataOnConsentWithdrawal func() bool
+	AnalyticsEnabled                 bool
+	AnnouncementsFor                 func() []SiteAnnouncement
+	Tagline                          string
+	Description                      string
+	CSRFSecretFor                    func() ([]byte, error)
+	CSRFSecureFor                    func(*http.Request) bool
 }
+
+// PublicStaticAssetExists reports whether the embedded public handler can serve
+// the named static asset. It is shared with the server's route inventory.
+func PublicStaticAssetExists(assetPath string) bool {
+	if !strings.HasPrefix(assetPath, "/static/") {
+		return false
+	}
+	name := strings.TrimPrefix(assetPath, "/static/")
+	if name == "" || strings.Contains(name, "..") || strings.HasPrefix(name, "/") {
+		return false
+	}
+	_, err := webstatic.Files.ReadFile(path.Clean(name))
+	return err == nil
+}
+
+const CurrentInstanceCookieName = "casai_current_instance"
 
 type PageContent struct{ Title, Lead, Content, Format string }
 type Tool struct {
@@ -272,7 +313,9 @@ type Page struct {
 	Links                                                                       []Link
 	HomepageSections                                                            []HomepageSection
 	IsHome, IsHealth, IsSettings, IsError, IsMCP, IsContact, IsHelp, HasContent bool
+	IsPreferencesSync                                                           bool
 	IsLogin                                                                     bool
+	IsInstances                                                                 bool
 	CSRFToken, Version, BuildCommit, BuildStamp                                 string
 	Content                                                                     template.HTML
 	LicenseContent                                                              string
@@ -288,7 +331,11 @@ type Page struct {
 	Contact                                                                     ContactPageData
 	Auth                                                                        AuthPageData
 	IsAbout, IsPrivacy, IsTerms                                                 bool
-	IsSwagger, IsGraphQL                                                        bool
+	IsAgent                                                                     bool
+	AgentInstance, AgentWorkspace, AgentErrorKey, AgentProposalID               string
+	AgentProposalPath, AgentProposalBefore, AgentProposalAfter                  string
+	AgentMessages                                                               []AgentMessageView
+	AgentInstances                                                              []AgentInstanceView
 	IsSecurity, IsSecurityPolicy, IsSecurityThanks                              bool
 	IsSecurityReport                                                            bool
 	SecurityOverview                                                            SecurityOverviewData
@@ -298,15 +345,14 @@ type Page struct {
 	SecurityReport                                                              SecurityReportStatusData
 	SecurityReportDisclosureDate                                                string
 	SecurityReportStatusLabel, SecurityReportSeverityLabel                      string
-	OpenAPISpecURL, GraphQLEndpoint                                             string
 	TextBrowser                                                                 bool
-	OpenAPIOperations                                                           []APIOperation
 	ContactEnabled                                                              bool
 	ContactFields                                                               []ContactField
 	Captcha                                                                     CaptchaData
 	ConsentVisible, ConsentAccepted, ConsentRequired                            bool
 	ConsentCategories                                                           []ConsentCategory
 	RequestPath                                                                 string
+	ReturnPath                                                                  string
 	OfflineVariant                                                              string
 	AssetStamp                                                                  string
 	ThemeColor                                                                  string
@@ -318,10 +364,23 @@ type Page struct {
 	Text                                                                        func(string) string
 	TextFormat                                                                  func(string, string, string) string
 	FormatTime                                                                  func(time.Time) string
+	FormatDate                                                                  func(string) string
 	HealthTime                                                                  func(string) string
 	HealthDuration                                                              func(time.Duration) string
 	HealthStatus                                                                string
 	HealthStatusClass                                                           string
+	PreferenceURL, PreferenceCode                                               string
+	PreferenceCancelURL                                                         string
+	PreferenceNotice                                                            bool
+	PreferenceError                                                             bool
+	SiteAnnouncements                                                           []SiteAnnouncement
+}
+
+// SiteAnnouncement is one configured site-wide banner.
+type SiteAnnouncement struct {
+	ID, Type, Title, Message string
+	Start, End               time.Time
+	Dismissible              bool
 }
 
 type HomepageSection struct {
@@ -331,10 +390,6 @@ type HomepageSection struct {
 
 type HomepageCommand struct {
 	ID, Lang, Command string
-}
-
-type APIOperation struct {
-	Method, Path, Summary string
 }
 
 func (handler *Handler) privacyPageData(request *http.Request, language string, locale i18n.Locale) PrivacyPageData {
@@ -387,12 +442,14 @@ func privacyAnalyticsSuffix(sold bool) string {
 var templates embed.FS
 
 type Handler struct {
-	options  Options
-	template *template.Template
+	options            Options
+	template           *template.Template
+	csrfSecret         []byte
+	csrfTokenGenerator func([]byte) (string, error)
 }
 
 func PublicPageAPISlugs() []string {
-	return []string{"about", "help", "help/mcp", "privacy", "terms", "dpo", "security", "security/policy", "security/thanks", "docs/swagger", "docs/graphql"}
+	return []string{"about", "help", "help/mcp", "privacy", "terms", "dpo", "security", "security/policy", "security/thanks"}
 }
 
 // PublicPageRouteExists reports whether the public router recognizes a page path.
@@ -400,22 +457,140 @@ func PublicPageRouteExists(path string) bool {
 	if path == "/" {
 		return true
 	}
+	if path == "/server/instances" {
+		return true
+	}
+	if path == "/server/login" {
+		return false
+	}
 	if !strings.HasPrefix(path, "/server/") {
 		return false
 	}
-	_, exists := (&Handler{}).pageFor(strings.TrimPrefix(path, "/server/"))
+	slug := strings.TrimPrefix(path, "/server/")
+	if path == "/server/auth/login" {
+		slug = "login"
+	}
+	_, exists := (&Handler{}).pageFor(slug)
 	return exists
 }
 
+// PageRouteAuthContract describes the session and CSRF gates for one HTML route.
+type PageRouteAuthContract struct {
+	SystemUserSession bool
+	CSRF              bool
+}
+
+// PageRouteAuth returns the registered browser authentication contract for an HTML route.
+func PageRouteAuth(path, method string) (PageRouteAuthContract, bool) {
+	switch path {
+	case "/server/auth/login":
+		if method == http.MethodGet || method == http.MethodHead {
+			return PageRouteAuthContract{}, true
+		}
+		if method == http.MethodPost {
+			return PageRouteAuthContract{CSRF: true}, true
+		}
+	case "/server/auth/logout":
+		if method == http.MethodPost {
+			return PageRouteAuthContract{SystemUserSession: true, CSRF: true}, true
+		}
+	case "/server/instances", "/server/instances/stream", "/server/agent":
+		if method == http.MethodGet || method == http.MethodHead {
+			return PageRouteAuthContract{SystemUserSession: true}, true
+		}
+	case "/server/instances/create", "/server/instances/attach", "/server/instances/close", "/server/instances/detach", "/server/instances/input", "/server/instances/resize", "/server/agent/message", "/server/agent/approve", "/server/agent/reject":
+		if method == http.MethodPost {
+			return PageRouteAuthContract{SystemUserSession: true, CSRF: true}, true
+		}
+	case "/server/contact", "/server/preferences", "/server/preferences/sync":
+		if method == http.MethodPost {
+			return PageRouteAuthContract{CSRF: true}, true
+		}
+	}
+	return PageRouteAuthContract{}, false
+}
+
+// PublicRouteMethods returns the methods accepted by the public web handler
+// for one concrete path, including its implicit HEAD behavior.
+func PublicRouteMethods(routePath string, options Options) []string {
+	methods := make(map[string]struct{})
+	if routePath == "/" || routePath == "/server" || routePath == "/server/preferences/sync/import" || PublicPageRouteExists(routePath) {
+		methods[http.MethodGet] = struct{}{}
+		methods[http.MethodHead] = struct{}{}
+	}
+	if pagePostAllowed(routePath) {
+		methods[http.MethodPost] = struct{}{}
+	}
+	if isDebugEndpointPath(routePath) && options.DebugEndpointsEnabled {
+		methods[http.MethodGet] = struct{}{}
+		methods[http.MethodHead] = struct{}{}
+	}
+	if routePath == "/.well-known/security.txt" || routePath == "/.well-known/llms.txt" || routePath == "/llms.txt" || routePath == "/robots.txt" || routePath == "/sitemap.xml" || routePath == "/feed.xml" || routePath == "/rss.xml" || routePath == "/favicon.ico" || routePath == "/manifest.webmanifest" || routePath == "/manifest.json" || routePath == "/sw.js" || routePath == "/offline" || sitemapChildPattern.MatchString(routePath) {
+		methods[http.MethodGet] = struct{}{}
+		methods[http.MethodHead] = struct{}{}
+	}
+	if routePath == "/.well-known/pgp-key.asc" && options.SecurityPGPKey != nil {
+		methods[http.MethodGet] = struct{}{}
+		methods[http.MethodHead] = struct{}{}
+	}
+	if PublicStaticAssetExists(routePath) {
+		methods[http.MethodGet] = struct{}{}
+		methods[http.MethodHead] = struct{}{}
+	}
+	if (&Handler{options: options}).metricsHandler(routePath) != nil {
+		methods[http.MethodGet] = struct{}{}
+		methods[http.MethodHead] = struct{}{}
+	}
+	if options.InstanceAction != nil {
+		switch routePath {
+		case "/server/instances", "/server/instances/stream":
+			methods[http.MethodGet] = struct{}{}
+			methods[http.MethodHead] = struct{}{}
+		case "/server/instances/create", "/server/instances/attach", "/server/instances/close", "/server/instances/detach", "/server/instances/input", "/server/instances/resize":
+			methods[http.MethodPost] = struct{}{}
+		}
+	}
+	ordered := make([]string, 0, len(methods))
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		if _, exists := methods[method]; exists {
+			ordered = append(ordered, method)
+		}
+	}
+	return ordered
+}
+
+func pagePostAllowed(routePath string) bool {
+	switch routePath {
+	case "/server/preferences", "/server/preferences/sync", "/server/auth/login", "/server/auth/logout", "/server/contact", "/server/consent", "/server/ccpa", "/server/announcements/dismiss", "/server/agent/message", "/server/agent/approve", "/server/agent/reject":
+		return true
+	default:
+		return false
+	}
+}
+
 func NewHandler(options ...Options) http.Handler {
-	selected := Options{ProjectName: "casai", Version: "devel", BuildCommit: "N/A", DefaultLanguage: "en", APIBaseURL: "/api/v1", Health: HealthPageData{Status: "unknown"}}
+	selected := Options{ProjectName: "casai", Version: "devel", BuildCommit: "N/A", DefaultLanguage: "en", Health: HealthPageData{Status: "unknown"}}
 	if len(options) > 0 {
 		selected = mergeOptions(selected, options[0])
 	}
 	if selected.AssetStamp == "" {
 		selected.AssetStamp = selected.Version
 	}
+	var csrfSecret []byte
+	if selected.CSRFSecretFor == nil {
+		csrfSecret, _ = randomCSRFSecret()
+	}
 	base := template.New("public.tmpl").Funcs(template.FuncMap{
+		"asset": func(assetPath, stamp string) string {
+			parsed, err := url.Parse(assetPath)
+			if err != nil || parsed.IsAbs() || !strings.HasPrefix(parsed.Path, "/static/") || stamp == "" {
+				return ""
+			}
+			query := parsed.Query()
+			query.Set("v", stamp)
+			parsed.RawQuery = query.Encode()
+			return parsed.String()
+		},
 		"t": func(locale i18n.Locale, key string) string { return locale.Text(key) },
 		"tf": func(locale i18n.Locale, key, name, value string) string {
 			return i18n.TranslateFormat(locale, key, map[string]string{name: value})
@@ -423,12 +598,15 @@ func NewHandler(options ...Options) http.Handler {
 		"markdown": markdownHTML,
 		"rfc3339":  func(value time.Time) string { return value.UTC().Format(time.RFC3339) },
 	})
-	return &Handler{options: selected, template: template.Must(base.ParseFS(templates, "templates/*.tmpl"))}
+	return &Handler{options: selected, template: template.Must(base.ParseFS(templates, "templates/*.tmpl")), csrfSecret: csrfSecret, csrfTokenGenerator: newCSRFToken}
 }
 
 func (handler *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/debug/error500" {
-		handler.serveDebugError500(w, r)
+	if handler.options.TimeZone != nil {
+		r = r.WithContext(i18n.WithTimeZone(r.Context(), handler.options.TimeZone))
+	}
+	if isDebugEndpointPath(r.URL.Path) {
+		handler.serveDebugEndpoint(w, r)
 		return
 	}
 	if metricHandler := handler.metricsHandler(r.URL.Path); metricHandler != nil {
@@ -437,6 +615,10 @@ func (handler *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/.well-known/security.txt" {
 		handler.serveSecurityTXT(w, r)
+		return
+	}
+	if r.URL.Path == "/robots.txt" || r.URL.Path == "/sitemap.xml" || sitemapChildPattern.MatchString(r.URL.Path) || r.URL.Path == "/feed.xml" || r.URL.Path == "/rss.xml" || r.URL.Path == "/llms.txt" || r.URL.Path == "/.well-known/llms.txt" || r.URL.Path == "/favicon.ico" {
+		handler.serveSEOFile(w, r)
 		return
 	}
 	if r.URL.Path == "/.well-known/pgp-key.asc" {
@@ -496,8 +678,17 @@ func (handler *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		handler.serveOffline(w, r)
 		return
 	}
-	if isInstanceActionPath(r.URL.Path) && handler.options.InstanceAction != nil {
-		handler.options.InstanceAction.ServeHTTP(w, r)
+	if isInstanceActionPath(r.URL.Path) && handler.options.InstanceAction != nil && (r.URL.Path != "/server/instances" || r.Method != http.MethodGet && r.Method != http.MethodHead) {
+		authContract, _ := PageRouteAuth(r.URL.Path, r.Method)
+		if authContract.SystemUserSession && (handler.options.IsAuthenticated == nil || !handler.options.IsAuthenticated(r)) {
+			handler.renderError(w, r, http.StatusUnauthorized, "errors.unauthorized")
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !handler.validCSRF(r) {
+			handler.renderError(w, r, http.StatusForbidden, "errors.csrf")
+			return
+		}
+		handler.serveInstanceAction(w, r)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/static/") {
@@ -506,11 +697,19 @@ func (handler *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		handler.serveAsset(w, r, path.Clean(name), staticContentType(name), "public, max-age=3600")
+		handler.serveAsset(w, r, path.Clean(name), staticContentType(name))
 		return
 	}
 	if r.URL.Path == "/server" {
 		http.Redirect(w, r, "/server/about", http.StatusMovedPermanently)
+		return
+	}
+	if r.URL.Path == "/server/preferences/sync/import" {
+		handler.servePreferenceImport(w, r)
+		return
+	}
+	if r.URL.Path == "/api/v1/server/preferences" || r.URL.Path == "/api/v1/server/preferences/sync" || r.URL.Path == "/api/v1/server/preferences/sync/import" {
+		handler.servePreferencesAPI(w, r)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/v1/server/") && strings.HasSuffix(r.URL.Path, ".txt") {
@@ -566,6 +765,163 @@ func (handler *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	http.NotFound(w, r)
 }
 
+func (handler *Handler) serveInstanceAction(writer http.ResponseWriter, request *http.Request) {
+	if request.URL.Path == "/server/instances/stream" {
+		if _, ok := writer.(http.Flusher); !ok {
+			handler.renderError(writer, request, http.StatusInternalServerError, "errors.internal")
+			return
+		}
+		response := &streamingInstanceActionResponse{writer: writer}
+		handler.options.InstanceAction.ServeHTTP(response, request)
+		if response.status >= http.StatusBadRequest {
+			handler.renderError(writer, request, response.status, instanceActionErrorKey(response.status))
+		}
+		return
+	}
+	response := &bufferedInstanceActionResponse{header: make(http.Header)}
+	handler.options.InstanceAction.ServeHTTP(response, request)
+	if response.status >= http.StatusBadRequest {
+		handler.renderError(writer, request, response.status, instanceActionErrorKey(response.status))
+		return
+	}
+	if request.URL.Path == "/server/instances/close" && request.Method == http.MethodPost && handler.options.AgentService != nil {
+		if err := request.ParseForm(); err == nil {
+			handler.options.AgentService.DiscardInstance(request, request.Form.Get("instance"))
+		}
+	}
+	if request.Method == http.MethodPost {
+		selectedInstance := ""
+		switch request.URL.Path {
+		case "/server/instances/attach":
+			if request.ParseForm() == nil {
+				selectedInstance = request.Form.Get("instance")
+			}
+		case "/server/instances/create":
+			location, err := url.Parse(response.header.Get("Location"))
+			if err == nil {
+				selectedInstance = location.Query().Get("instance")
+			}
+		}
+		if instanceNamePattern.MatchString(selectedInstance) {
+			http.SetCookie(writer, &http.Cookie{Name: CurrentInstanceCookieName, Value: selectedInstance, Path: "/", MaxAge: 30 * 24 * 60 * 60, HttpOnly: true, Secure: handler.currentInstanceCookieSecure(request), SameSite: http.SameSiteStrictMode})
+		}
+		if request.URL.Path == "/server/instances/close" {
+			if err := request.ParseForm(); err == nil {
+				if cookie, cookieErr := request.Cookie(CurrentInstanceCookieName); cookieErr == nil && cookie.Value == request.Form.Get("instance") {
+					handler.expireCurrentInstanceCookie(writer, request)
+				}
+			}
+		}
+	}
+	response.writeTo(writer, request.Method == http.MethodHead)
+}
+
+func (handler *Handler) currentInstanceCookieSecure(request *http.Request) bool {
+	if handler.options.CSRFSecureFor != nil {
+		return handler.options.CSRFSecureFor(request)
+	}
+	return request != nil && request.TLS != nil
+}
+
+func (handler *Handler) expireCurrentInstanceCookie(writer http.ResponseWriter, request *http.Request) {
+	http.SetCookie(writer, &http.Cookie{Name: CurrentInstanceCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: handler.currentInstanceCookieSecure(request), SameSite: http.SameSiteStrictMode})
+}
+
+type bufferedInstanceActionResponse struct {
+	header http.Header
+	body   strings.Builder
+	status int
+}
+
+func (response *bufferedInstanceActionResponse) Header() http.Header { return response.header }
+
+func (response *bufferedInstanceActionResponse) WriteHeader(status int) {
+	if response.status == 0 {
+		response.status = status
+	}
+}
+
+func (response *bufferedInstanceActionResponse) Write(body []byte) (int, error) {
+	if response.status == 0 {
+		response.status = http.StatusOK
+	}
+	return response.body.Write(body)
+}
+
+func (response *bufferedInstanceActionResponse) writeTo(writer http.ResponseWriter, headOnly bool) {
+	status := response.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	for name, values := range response.header {
+		for _, value := range values {
+			writer.Header().Add(name, value)
+		}
+	}
+	writer.WriteHeader(status)
+	if !headOnly {
+		_, _ = writer.Write([]byte(response.body.String()))
+	}
+}
+
+type streamingInstanceActionResponse struct {
+	writer    http.ResponseWriter
+	status    int
+	committed bool
+}
+
+func (response *streamingInstanceActionResponse) Header() http.Header {
+	return response.writer.Header()
+}
+
+func (response *streamingInstanceActionResponse) WriteHeader(status int) {
+	if response.status != 0 {
+		return
+	}
+	response.status = status
+	if status < http.StatusBadRequest {
+		response.writer.WriteHeader(status)
+		response.committed = true
+	}
+}
+
+func (response *streamingInstanceActionResponse) Write(body []byte) (int, error) {
+	if response.status >= http.StatusBadRequest {
+		return len(body), nil
+	}
+	if !response.committed {
+		response.WriteHeader(http.StatusOK)
+	}
+	return response.writer.Write(body)
+}
+
+func (response *streamingInstanceActionResponse) Flush() {
+	if response.status >= http.StatusBadRequest {
+		return
+	}
+	if !response.committed {
+		response.WriteHeader(http.StatusOK)
+	}
+	response.writer.(http.Flusher).Flush()
+}
+
+func instanceActionErrorKey(status int) string {
+	switch status {
+	case http.StatusUnauthorized:
+		return "errors.unauthorized"
+	case http.StatusForbidden:
+		return "errors.csrf"
+	case http.StatusNotFound:
+		return "errors.not_found"
+	case http.StatusMethodNotAllowed:
+		return "errors.method_not_allowed"
+	case http.StatusBadRequest, http.StatusConflict, http.StatusUnprocessableEntity:
+		return "errors.invalid_request"
+	default:
+		return "errors.internal"
+	}
+}
+
 func (handler *Handler) metricsHandler(path string) http.Handler {
 	if !handler.options.MetricsEnabled {
 		return nil
@@ -595,9 +951,23 @@ func (handler *Handler) metricsHandler(path string) http.Handler {
 }
 
 func (handler *Handler) servePage(w http.ResponseWriter, r *http.Request) {
-	postAllowed := r.URL.Path == "/server/preferences" || r.URL.Path == "/server/login" || r.URL.Path == "/server/auth/login" || r.URL.Path == "/server/auth/logout" || r.URL.Path == "/server/contact" || r.URL.Path == "/server/consent" || r.URL.Path == "/server/privacy/consent" || r.URL.Path == "/server/ccpa"
+	if r.URL.Path == "/server/login" {
+		handler.renderError(w, r, http.StatusNotFound, "errors.not_found")
+		return
+	}
+	postAllowed := pagePostAllowed(r.URL.Path)
+	postOnly := r.URL.Path == "/server/agent/message" || r.URL.Path == "/server/agent/approve" || r.URL.Path == "/server/agent/reject" || r.URL.Path == "/server/auth/logout" || r.URL.Path == "/server/announcements/dismiss"
+	if postOnly && r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		handler.renderError(w, r, http.StatusMethodNotAllowed, "errors.method_not_allowed")
+		return
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead && (r.Method != http.MethodPost || !postAllowed) {
-		w.Header().Set("Allow", "GET, HEAD")
+		allowed := "GET, HEAD"
+		if postAllowed {
+			allowed += ", POST"
+		}
+		w.Header().Set("Allow", allowed)
 		handler.renderError(w, r, http.StatusMethodNotAllowed, "errors.method_not_allowed")
 		return
 	}
@@ -605,8 +975,36 @@ func (handler *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/server/auth/login" {
 		slug = "login"
 	}
+	if r.Method == http.MethodPost && slug == "preferences/sync" {
+		handler.savePreferenceSync(w, r)
+		return
+	}
 	if r.URL.Path == "/" {
 		slug = "home"
+	}
+	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/server/agent/") {
+		authContract, _ := PageRouteAuth(r.URL.Path, r.Method)
+		if !authContract.SystemUserSession || handler.options.AgentIdentityFor == nil {
+			handler.renderError(w, r, http.StatusUnauthorized, "errors.unauthorized")
+			return
+		}
+		if _, ok := handler.options.AgentIdentityFor(r); !ok {
+			handler.renderError(w, r, http.StatusUnauthorized, "errors.unauthorized")
+			return
+		}
+		if handler.options.AgentService == nil {
+			handler.renderError(w, r, http.StatusServiceUnavailable, "state.not_configured")
+			return
+		}
+		if !handler.validCSRF(r) {
+			handler.renderError(w, r, http.StatusForbidden, "errors.csrf")
+			return
+		}
+		if err := handler.options.AgentService.HandlePost(w, r); err != nil {
+			http.Redirect(w, r, "/server/agent?error=1", http.StatusSeeOther)
+			return
+		}
+		return
 	}
 	if r.Method == http.MethodPost && slug == "preferences" {
 		handler.savePreferences(w, r)
@@ -617,6 +1015,10 @@ func (handler *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 			handler.renderError(w, r, http.StatusServiceUnavailable, "state.not_configured")
 			return
 		}
+		if !handler.validCSRF(r) {
+			handler.renderError(w, r, http.StatusForbidden, "errors.csrf")
+			return
+		}
 		handler.options.AuthLoginSubmit.ServeHTTP(w, r)
 		return
 	}
@@ -625,10 +1027,18 @@ func (handler *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 			handler.renderError(w, r, http.StatusServiceUnavailable, "state.not_configured")
 			return
 		}
+		if !handler.validCSRF(r) {
+			handler.renderError(w, r, http.StatusForbidden, "errors.csrf")
+			return
+		}
+		if handler.options.AgentService != nil {
+			handler.options.AgentService.DiscardRequest(r)
+		}
+		handler.expireCurrentInstanceCookie(w, r)
 		handler.options.AuthLogoutSubmit.ServeHTTP(w, r)
 		return
 	}
-	if r.Method == http.MethodPost && (slug == "consent" || slug == "privacy/consent") {
+	if r.Method == http.MethodPost && slug == "consent" {
 		handler.saveConsent(w, r)
 		return
 	}
@@ -636,8 +1046,12 @@ func (handler *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 		handler.saveCCPA(w, r)
 		return
 	}
+	if r.Method == http.MethodPost && slug == "announcements/dismiss" {
+		handler.dismissAnnouncement(w, r)
+		return
+	}
 	if r.Method == http.MethodPost && slug == "contact" {
-		if !validCSRF(r) {
+		if !handler.validCSRF(r) {
 			handler.renderError(w, r, http.StatusForbidden, "errors.csrf")
 			return
 		}
@@ -666,7 +1080,21 @@ func (handler *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 		handler.renderError(w, r, http.StatusNotFound, "errors.not_found")
 		return
 	}
-	locale, lang := requestLocale(r, handler.options.DefaultLanguage)
+	page.PreferenceNotice = r.URL.Query().Get("consent_required") == "1"
+	authContract, _ := PageRouteAuth(r.URL.Path, r.Method)
+	if authContract.SystemUserSession && (handler.options.IsAuthenticated == nil || !handler.options.IsAuthenticated(r)) {
+		returnTo := "%2Fserver%2Fagent"
+		if page.IsInstances {
+			returnTo = "%2Fserver%2Finstances"
+		}
+		http.Redirect(w, r, "/server/auth/login?return_to="+returnTo, http.StatusSeeOther)
+		return
+	}
+	if page.IsAgent && (handler.options.AgentService == nil || handler.options.AgentIdentityFor == nil) {
+		handler.renderError(w, r, http.StatusServiceUnavailable, "state.not_configured")
+		return
+	}
+	locale, lang := handler.localeFor(r)
 	if page.IsAbout {
 		if content, err := license.Read(); err == nil {
 			page.LicenseContent = string(content)
@@ -694,11 +1122,46 @@ func (handler *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	}
+	csrfToken := ""
+	if r.Method == http.MethodHead {
+		if _, err := handler.currentCSRFSecret(); err != nil {
+			handler.csrfUnavailable(w, r)
+			return
+		}
+	} else {
+		var err error
+		csrfToken, err = handler.csrfToken(w, r)
+		if err != nil {
+			handler.csrfUnavailable(w, r)
+			return
+		}
+	}
 	page.Language, page.LanguageName, page.LanguageChoice, page.Direction = lang, locale.Meta.NativeName, languagePreference(r), locale.Meta.Direction
-	page.Theme, page.CSRFToken, page.Version, page.BuildCommit = requestedTheme(r), handler.csrfToken(w, r), handler.options.Version, handler.options.BuildCommit
+	page.Theme, page.CSRFToken, page.Version, page.BuildCommit = handler.preferenceSnapshot(r).Theme, csrfToken, handler.options.Version, handler.options.BuildCommit
+	if page.IsSettings {
+		snapshot := handler.preferenceSnapshot(r)
+		page.Theme, page.LanguageChoice = snapshot.Theme, handler.preferenceChoice(r, snapshot)
+		page.PreferenceError = r.URL.Query().Get("preference_error") == "1" || snapshot.ReadFailed
+		page.PreferenceCancelURL = handler.preferenceRedirect(r, "/")
+		page.Privacy = handler.privacyPageData(r, lang, locale)
+		page.Privacy.CCPAOptedOut = false
+		if cookie, err := r.Cookie("ccpa_opt_out"); err == nil && cookie.Value == "true" {
+			page.Privacy.CCPAOptedOut = true
+		}
+		page.Links = append(page.Links, Link{Label: "nav.preferences_sync", Href: "/server/preferences/sync"})
+	}
+	if page.IsPreferencesSync {
+		snapshot := handler.preferenceSnapshot(r)
+		export := handler.preferenceExportSnapshot(r, snapshot)
+		page.PreferenceURL, _ = export["url"].(string)
+		page.PreferenceCode, _ = export["code"].(string)
+		page.PreferenceError = r.URL.Query().Get("preference_error") == "1" || snapshot.ReadFailed
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	if page.IsSettings {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	page.ProjectName, page.RepositoryURL, page.PlatformRepositoryURL, page.OfficialSite, page.DocsURL, page.Tagline = handler.options.ProjectName, handler.options.RepositoryURL, handler.options.PlatformRepositoryURL, handler.options.OfficialSite, handler.options.DocsURL, handler.options.Tagline
-	page.OpenAPISpecURL = strings.TrimRight(handler.options.APIBaseURL, "/") + "/server/swagger"
-	page.GraphQLEndpoint = strings.TrimRight(handler.options.APIBaseURL, "/") + "/server/graphql"
 	page.TextBrowser = isTextBrowser(r)
 	if page.IsSecurity {
 		page.SecurityOverview = handler.securityOverviewFor(r, lang)
@@ -721,9 +1184,6 @@ func (handler *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 	if page.IsSecurityThanks && handler.options.SecurityThanksFor != nil {
 		page.SecurityThanks = normalizeSecurityThanks(handler.options.SecurityThanksFor(r, lang))
 	}
-	if page.IsSwagger && handler.options.OpenAPISpecFor != nil {
-		page.OpenAPIOperations = openAPIOperations(handler.options.OpenAPISpecFor(r))
-	}
 	page.ThemeColor = handler.options.ThemeColor
 	page.Languages, page.Text, page.ContactEnabled = i18n.Languages(), locale.Text, handler.options.ContactEnabled
 	page.TextFormat = func(key, name, value string) string {
@@ -734,14 +1194,20 @@ func (handler *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 	page.ConsentRequired, page.ConsentCategories = handler.options.ConsentRequired, handler.consentCategories(r)
 	page.ConsentVisible, page.ConsentAccepted = !consentCookieAccepted(r), consentCookieAccepted(r)
 	page.RequestPath = r.URL.RequestURI()
+	page.ReturnPath = r.URL.Path
 	if page.IsSecurityReport {
 		page.RequestPath = r.URL.Path
 	}
+	page.SiteAnnouncements = handler.activeAnnouncements(r)
 	page.AssetStamp = handler.options.AssetStamp
 	page.OfflineVariant = offlineVariant(page.Theme, page.Language, readConsent(r))
 	page.Title, page.Lead = localizedTitle(locale, slug, handler.options.ProjectName), localizedLead(locale, slug)
+	if page.IsAgent {
+		page.Title, page.Lead = locale.Text("agent.title"), locale.Text("agent.description")
+	}
 	page.BuildStamp = localizedBuildStamp(r, locale, handler.options.BuildTime)
 	page.FormatTime = func(value time.Time) string { return i18n.FormatTime(r, value, lang) }
+	page.FormatDate = func(value string) string { return handler.formatDate(r, value, lang) }
 	page.HealthTime = func(value string) string {
 		parsed, err := time.Parse(time.RFC3339, value)
 		if err != nil {
@@ -783,6 +1249,12 @@ func (handler *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 		if handler.options.HealthFor != nil {
 			page.Health = handler.options.HealthFor(r, lang)
 		}
+		if page.Health.Version == "" {
+			page.Health.Version = page.Version
+		}
+		if page.Health.BuildCommit == "" {
+			page.Health.BuildCommit = page.BuildCommit
+		}
 		page.HealthStatusClass = healthStatusClass(page.Health.Status)
 		page.HealthStatus = locale.Text("health.status." + page.Health.Status)
 		for index := range page.Health.Checks {
@@ -813,7 +1285,14 @@ func (handler *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 			handler.renderError(w, r, http.StatusServiceUnavailable, "state.not_configured")
 			return
 		}
-		page.Contact = handler.options.ContactPageFor(r, lang, r.URL.Query().Get("type"))
+		if r.Method == http.MethodHead {
+			page.Contact.Enabled = handler.options.ContactEnabled
+			if handler.options.ContactEnabledFor != nil {
+				page.Contact.Enabled = handler.options.ContactEnabledFor()
+			}
+		} else {
+			page.Contact = handler.options.ContactPageFor(r, lang, r.URL.Query().Get("type"))
+		}
 		page.ContactEnabled = page.Contact.Enabled
 		page.RequestPath = "/server/contact"
 		w.Header().Set("Cache-Control", "no-store")
@@ -858,6 +1337,34 @@ func (handler *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 	if handler.options.AuthFor != nil {
 		page.Auth = handler.options.AuthFor(r, lang)
 	}
+	if page.IsInstances {
+		page.Title = locale.Text("instance.label")
+		page.Lead = locale.Text("agent.no_instance.body")
+		if !page.Auth.Authenticated {
+			http.Redirect(w, r, "/server/auth/login?return_to=%2Fserver%2Finstances", http.StatusSeeOther)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	if page.IsInstances && !page.Auth.Authenticated {
+		http.Redirect(w, r, "/server/auth/login?return_to=%2Fserver%2Finstances", http.StatusSeeOther)
+		return
+	}
+	if page.IsAgent {
+		if r.Method == http.MethodHead {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		} else {
+			if err := handler.options.AgentService.Populate(r, &page, locale); err != nil {
+				page.AgentErrorKey = "agent.error"
+			}
+			if page.AgentErrorKey == "" && r.URL.Query().Get("error") == "1" {
+				page.AgentErrorKey = "agent.error"
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		}
+	}
 	if page.IsLogin {
 		if !page.Auth.LoginEnabled {
 			handler.renderError(w, r, http.StatusNotFound, "errors.not_found")
@@ -866,8 +1373,10 @@ func (handler *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 		page.Title = locale.Text("page.login.title")
 		page.Lead = locale.Text("page.login.lead")
 	}
-	if q, ok := r.URL.Query()["lang"]; ok && len(q) > 0 && i18n.Supported(q[0]) && preferencesAllowed(r) {
-		setPreferenceCookie(w, r, "lang", lang)
+	if r.Method == http.MethodGet {
+		if q, ok := r.URL.Query()["lang"]; ok && len(q) > 0 && i18n.Supported(q[0]) && preferencesAllowed(r) && !handler.signedInWebRequest(r) {
+			handler.setPreferenceCookie(w, r, "lang", lang)
+		}
 	}
 	mode := detectClientType(r)
 	if mode == "json" {
@@ -881,8 +1390,14 @@ func (handler *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Language", lang)
 	w.Header().Add("Vary", "Accept, User-Agent, Accept-Language")
+	handler.setHTMLCacheHeaders(w)
+	status := http.StatusOK
 	if page.IsHealth && handler.options.HealthStatusCodeFor != nil {
-		w.WriteHeader(handler.options.HealthStatusCodeFor())
+		status = handler.options.HealthStatusCodeFor()
+	}
+	handler.versionPurge(w, r, status)
+	if page.IsHealth && handler.options.HealthStatusCodeFor != nil {
+		w.WriteHeader(status)
 	}
 	if r.Method == http.MethodGet && slug != "preferences" && slug != "contact" && !page.IsSecurityReport && (handler.options.IsAuthenticated == nil || !handler.options.IsAuthenticated(r)) {
 		w.Header().Add("Vary", "Cookie")
@@ -895,33 +1410,45 @@ func (handler *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (handler *Handler) serveDebugError500(w http.ResponseWriter, r *http.Request) {
-	if !handler.options.DebugEndpointsEnabled {
-		handler.renderError(w, r, http.StatusNotFound, "errors.not_found")
-		return
+func (h *Handler) signedInWebRequest(request *http.Request) bool {
+	if h.options.AgentIdentityFor == nil || strings.HasPrefix(request.URL.Path, "/api/") {
+		return false
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		handler.renderError(w, r, http.StatusMethodNotAllowed, "errors.method_not_allowed")
-		return
-	}
-	if handler.options.OperatorAuthenticated == nil || !handler.options.OperatorAuthenticated(r) {
-		handler.renderError(w, r, http.StatusUnauthorized, "errors.unauthorized")
-		return
-	}
-	handler.renderError(w, r, http.StatusInternalServerError, "errors.internal")
+	_, authenticated := h.options.AgentIdentityFor(request)
+	return authenticated
 }
 
 func (handler *Handler) renderError(w http.ResponseWriter, r *http.Request, status int, key string) {
+	csrfToken := ""
+	if r.Method == http.MethodHead {
+		if _, err := handler.currentCSRFSecret(); err != nil {
+			handler.csrfUnavailable(w, r)
+			return
+		}
+	} else {
+		var err error
+		csrfToken, err = handler.csrfToken(w, r)
+		if err != nil {
+			handler.csrfUnavailable(w, r)
+			return
+		}
+	}
+	handler.renderErrorWithToken(w, r, status, key, csrfToken)
+}
+
+func (handler *Handler) renderErrorWithToken(w http.ResponseWriter, r *http.Request, status int, key, csrfToken string) {
 	locale, lang := requestLocale(r, handler.options.DefaultLanguage)
 	theme := requestedTheme(r)
 	title := "error.title"
 	if status >= http.StatusInternalServerError {
 		title = "error.internal_title"
 	}
-	page := Page{Title: locale.Text(title), Lead: locale.Text(key), Theme: theme, ThemeLabel: i18n.TranslateFormat(locale, "theme.current", map[string]string{"theme": locale.Text("theme." + theme)}), Language: lang, LanguageName: locale.Meta.NativeName, LanguageChoice: languagePreference(r), Direction: locale.Meta.Direction, Section: locale.Text("section.information"), IsError: true, CSRFToken: handler.csrfToken(w, r), Version: handler.options.Version, BuildCommit: handler.options.BuildCommit, BuildStamp: localizedBuildStamp(r, locale, handler.options.BuildTime), ProjectName: handler.options.ProjectName, RepositoryURL: handler.options.RepositoryURL, OfficialSite: handler.options.OfficialSite, Text: locale.Text, TextFormat: func(key, name, value string) string {
+	page := Page{Title: locale.Text(title), Lead: locale.Text(key), Theme: theme, ThemeLabel: i18n.TranslateFormat(locale, "theme.current", map[string]string{"theme": locale.Text("theme." + theme)}), Language: lang, LanguageName: locale.Meta.NativeName, LanguageChoice: languagePreference(r), Direction: locale.Meta.Direction, Section: locale.Text("section.information"), IsError: true, CSRFToken: csrfToken, Version: handler.options.Version, BuildCommit: handler.options.BuildCommit, BuildStamp: localizedBuildStamp(r, locale, handler.options.BuildTime), ProjectName: handler.options.ProjectName, RepositoryURL: handler.options.RepositoryURL, OfficialSite: handler.options.OfficialSite, Text: locale.Text, TextFormat: func(key, name, value string) string {
 		return i18n.TranslateFormat(locale, key, map[string]string{name: value})
-	}, ConsentVisible: !consentCookieAccepted(r), ConsentCategories: handler.consentCategories(r), FormatTime: func(value time.Time) string { return i18n.FormatTime(r, value, lang) }}
+	}, ConsentVisible: csrfToken != "" && !consentCookieAccepted(r), ConsentCategories: handler.consentCategories(r), FormatTime: func(value time.Time) string { return i18n.FormatTime(r, value, lang) }, FormatDate: func(value string) string { return handler.formatDate(r, value, lang) }}
+	page.RequestPath = r.URL.RequestURI()
+	page.ReturnPath = r.URL.Path
+	page.SiteAnnouncements = handler.activeAnnouncements(r)
 	page.ThemeColor, page.AssetStamp, page.DocsURL = handler.options.ThemeColor, handler.options.AssetStamp, handler.options.DocsURL
 	w.Header().Set("Content-Language", lang)
 	w.Header().Add("Vary", "Accept, User-Agent, Accept-Language")
@@ -929,7 +1456,11 @@ func (handler *Handler) renderError(w http.ResponseWriter, r *http.Request, stat
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(status)
 		if r.Method != http.MethodHead {
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": httpErrorCode(status), "message": page.Lead, "language": lang})
+			code := httpErrorCode(status)
+			if key == "errors.csrf" {
+				code = "CSRF_FAILED"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": code, "message": page.Lead, "language": lang})
 		}
 		return
 	} else if mode == "text" {
@@ -941,10 +1472,27 @@ func (handler *Handler) renderError(w http.ResponseWriter, r *http.Request, stat
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	handler.setHTMLCacheHeaders(w)
+	handler.versionPurge(w, r, status)
 	w.WriteHeader(status)
 	if r.Method != http.MethodHead {
 		_ = handler.template.ExecuteTemplate(w, "public.tmpl", page)
 	}
+}
+
+func (handler *Handler) formatDate(request *http.Request, value, language string) string {
+	zone := handler.options.TimeZone
+	if zone == nil {
+		zone, _ = time.LoadLocation("America/New_York")
+	}
+	if zone == nil {
+		zone = time.UTC
+	}
+	parsed, err := time.ParseInLocation(time.DateOnly, value, zone)
+	if err != nil {
+		return ""
+	}
+	return i18n.FormatDate(request, parsed, language)
 }
 
 func (handler *Handler) pageFor(slug string) (Page, bool) {
@@ -968,6 +1516,10 @@ func (handler *Handler) pageFor(slug string) (Page, bool) {
 	case "about":
 		p.IsAbout = true
 		p.Items = []string{"about.item.cli", "about.item.web", "about.item.models", "about.item.data", "about.item.compatibility", "about.item.agentic"}
+	case "agent":
+		p.IsAgent = true
+	case "instances":
+		p.IsInstances = true
 	case "help":
 		p.IsHelp = true
 		p.Items = []string{"help.item.start"}
@@ -992,14 +1544,14 @@ func (handler *Handler) pageFor(slug string) (Page, bool) {
 		p.IsSecurityPolicy = true
 	case "security/thanks":
 		p.IsSecurityThanks = true
-	case "docs/swagger":
-		p.IsSwagger = true
-	case "docs/graphql":
-		p.IsGraphQL = true
 	case "healthz":
 		p.IsHealth = true
 	case "preferences":
 		p.IsSettings = true
+	case "preferences/sync":
+		p.IsPreferencesSync = true
+		p.BreadcrumbHref = "/server/preferences"
+		p.BreadcrumbLabel = "nav.preferences"
 	case "login":
 		p.IsLogin = true
 	default:
@@ -1018,6 +1570,22 @@ func (handler *Handler) pageFor(slug string) (Page, bool) {
 }
 
 func mergeOptions(d, s Options) Options {
+	d.DatabaseSyncing = s.DatabaseSyncing
+	d.CORSPolicy, d.CORSConfigured, d.CORSPolicyFor = s.CORSPolicy, s.CORSConfigured, s.CORSPolicyFor
+	d.ReportsRateLimitPerMinute, d.ReportsRateLimitBurst, d.ReportsRateLimits = s.ReportsRateLimitPerMinute, s.ReportsRateLimitBurst, s.ReportsRateLimits
+	d.CSPReportsEnabled, d.CSPReportsSampleRate = s.CSPReportsEnabled, s.CSPReportsSampleRate
+	d.ReportingHeadersFor, d.SecurityHeadersFor = s.ReportingHeadersFor, s.SecurityHeadersFor
+	d.TimeZone = s.TimeZone
+	d.PublicURLs, d.BuildURL = s.PublicURLs, s.BuildURL
+	d.RobotsFor, d.SitemapMaxURLsFor, d.FeedTitleFor = s.RobotsFor, s.SitemapMaxURLsFor, s.FeedTitleFor
+	d.LLMSContactEmail, d.LLMSSecurityEmail = s.LLMSContactEmail, s.LLMSSecurityEmail
+	d.LLMSRoutes = append([]api.Route(nil), s.LLMSRoutes...)
+	d.MCPOrigins = append([]string(nil), s.MCPOrigins...)
+	d.AllowlistMiddleware, d.BlocklistMiddleware, d.RateLimitMiddleware = s.AllowlistMiddleware, s.BlocklistMiddleware, s.RateLimitMiddleware
+	d.GeoIPMiddleware, d.AuthenticationAttempt = s.GeoIPMiddleware, s.AuthenticationAttempt
+	d.ConsentShowUntilAcknowledged, d.AnnouncementsFor = s.ConsentShowUntilAcknowledged, s.AnnouncementsFor
+	d.Description = s.Description
+	d.ReportLog = s.ReportLog
 	if s.ProjectName != "" {
 		d.ProjectName = s.ProjectName
 	}
@@ -1047,13 +1615,14 @@ func mergeOptions(d, s Options) Options {
 	if s.RepositoryURL != "" {
 		d.RepositoryURL = s.RepositoryURL
 	}
+	if s.PlatformRepositoryURL != "" {
+		d.PlatformRepositoryURL = s.PlatformRepositoryURL
+	}
 	if s.OfficialSite != "" {
 		d.OfficialSite = s.OfficialSite
 	}
-	if s.APIBaseURL != "" {
-		d.APIBaseURL = s.APIBaseURL
-	}
-	d.OpenAPISpecFor = s.OpenAPISpecFor
+	d.CSRFSecretFor = s.CSRFSecretFor
+	d.CSRFSecureFor = s.CSRFSecureFor
 	if s.PageContent != nil {
 		d.PageContent = s.PageContent
 	}
@@ -1082,9 +1651,11 @@ func mergeOptions(d, s Options) Options {
 	d.MetricsPrometheus, d.MetricsGrafana, d.MetricsLoki = s.MetricsPrometheus, s.MetricsGrafana, s.MetricsLoki
 	d.MetricsMiddleware = s.MetricsMiddleware
 	d.AuthenticationResult = s.AuthenticationResult
+	d.AuthenticationFailure = s.AuthenticationFailure
 	d.SecurityLanguages = append([]string(nil), s.SecurityLanguages...)
 	d.APICache = s.APICache
 	d.ContactEnabled = s.ContactEnabled
+	d.ContactEnabledFor = s.ContactEnabledFor
 	d.ContactFields = append([]ContactField(nil), s.ContactFields...)
 	d.ContactCaptcha = s.ContactCaptcha
 	d.ContactSubmit = s.ContactSubmit
@@ -1092,13 +1663,19 @@ func mergeOptions(d, s Options) Options {
 	d.ContactPageFor = s.ContactPageFor
 	d.IsAuthenticated = s.IsAuthenticated
 	d.AuthFor = s.AuthFor
+	d.AgentIdentityFor = s.AgentIdentityFor
+	d.UserPreferencesFor = s.UserPreferencesFor
+	d.SaveUserPreferencesFor = s.SaveUserPreferencesFor
+	d.AgentService = s.AgentService
 	d.DebugEndpointsEnabled = s.DebugEndpointsEnabled
 	d.OperatorAuthenticated = s.OperatorAuthenticated
+	d.DebugEndpointFor = s.DebugEndpointFor
 	d.AuthLoginSubmit = s.AuthLoginSubmit
 	d.AuthLogoutSubmit = s.AuthLogoutSubmit
 	d.InstanceAction = s.InstanceAction
 	d.ConsentRequired = s.ConsentRequired
 	d.ConsentCategories = append([]ConsentCategory(nil), s.ConsentCategories...)
+	d.ClearSiteDataOnConsentWithdrawal = s.ClearSiteDataOnConsentWithdrawal
 	d.AnalyticsEnabled = s.AnalyticsEnabled
 	if s.Tagline != "" {
 		d.Tagline = s.Tagline
@@ -1271,6 +1848,24 @@ func requestLocale(r *http.Request, defaultLanguage string) (i18n.Locale, string
 	}
 	return l, lang
 }
+
+func (h *Handler) localeFor(request *http.Request) (i18n.Locale, string) {
+	if _, hasQueryLanguage := request.URL.Query()["lang"]; !hasQueryLanguage && !strings.HasPrefix(request.URL.Path, "/api/") && h.options.UserPreferencesFor != nil && h.options.AgentIdentityFor != nil {
+		if _, authenticated := h.options.AgentIdentityFor(request); authenticated {
+			if values, ok := h.options.UserPreferencesFor(request); ok {
+				language, valid := canonicalLanguage(values["lang"])
+				if valid && language != "auto" {
+					locale, err := i18n.Load(language)
+					if err == nil {
+						return locale, language
+					}
+				}
+			}
+		}
+	}
+	return requestLocale(request, h.options.DefaultLanguage)
+}
+
 func acceptLanguage(raw string) string {
 	best := ""
 	qBest := -1.0
@@ -1313,29 +1908,111 @@ func languagePreference(r *http.Request) string {
 }
 
 func (h *Handler) savePreferences(w http.ResponseWriter, r *http.Request) {
-	if e := r.ParseForm(); e != nil || !validCSRF(r) {
-		h.renderError(w, r, http.StatusForbidden, "errors.invalid_request")
+	w.Header().Set("Cache-Control", "no-store")
+	if !h.validCSRF(r) {
+		h.renderError(w, r, http.StatusForbidden, "errors.csrf")
 		return
 	}
-	theme := r.Form.Get("theme")
-	if theme != "dark" && theme != "light" && theme != "auto" {
-		theme = "dark"
+	if err := r.ParseForm(); err != nil {
+		writePreferenceRedirect(w, "/")
+		return
 	}
-	lang := r.Form.Get("lang")
-	if lang != "auto" && !i18n.Supported(lang) {
-		lang = "en"
-	}
-	if preferencesAllowed(r) {
-		setPreferenceCookie(w, r, "theme", theme)
-		if r.Form.Has("lang") {
-			if lang == "auto" {
-				expireCookie(w, r, "lang")
-			} else {
-				setPreferenceCookie(w, r, "lang", lang)
+	if r.Form.Get("action") == "reset" {
+		resetFailed := false
+		if h.signedInWebRequest(r) && h.options.SaveUserPreferencesFor != nil {
+			if err := h.options.SaveUserPreferencesFor(r, map[string]string{"theme": "dark", "lang": "auto"}); err != nil {
+				resetFailed = true
 			}
 		}
+		h.resetPreferenceCookies(w, r)
+		target := h.preferenceRedirect(r, "/")
+		if resetFailed {
+			target = addPreferenceQuery(target, "preference_error", "1")
+		}
+		writePreferenceRedirect(w, target)
+		return
 	}
-	http.Redirect(w, r, "/server/preferences", http.StatusSeeOther)
+	result := h.applyPreferenceInput(w, r, r.Form, true, false)
+	target := h.preferenceRedirect(r, "/")
+	if result.ConsentRequired {
+		parsed, err := url.Parse(target)
+		if err == nil {
+			query := parsed.Query()
+			query.Set("consent_required", "1")
+			parsed.RawQuery = query.Encode()
+			target = parsed.String()
+		}
+	}
+	if result.PersistenceFailed {
+		target = addPreferenceQuery(target, "preference_error", "1")
+	}
+	writePreferenceRedirect(w, target)
+}
+
+func (h *Handler) savePreferenceSync(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !h.validCSRF(r) {
+		h.renderError(w, r, http.StatusForbidden, "errors.csrf")
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		r.Form = make(url.Values)
+	}
+	result := h.applyPreferenceInput(w, r, r.Form, false, true)
+	target := h.preferenceRedirect(r, "/server/preferences/sync")
+	if result.ConsentRequired {
+		parsed, err := url.Parse(target)
+		if err == nil {
+			query := parsed.Query()
+			query.Set("consent_required", "1")
+			parsed.RawQuery = query.Encode()
+			target = parsed.String()
+		}
+	}
+	if result.PersistenceFailed {
+		target = addPreferenceQuery(target, "preference_error", "1")
+	}
+	writePreferenceRedirect(w, target)
+}
+
+func writePreferenceRedirect(w http.ResponseWriter, target string) {
+	w.Header().Set("Location", target)
+	w.WriteHeader(http.StatusSeeOther)
+}
+
+func addPreferenceQuery(target, key, value string) string {
+	parsed, err := url.Parse(target)
+	if err != nil {
+		return target
+	}
+	query := parsed.Query()
+	query.Set(key, value)
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
+}
+
+func (h *Handler) resetPreferenceCookies(w http.ResponseWriter, r *http.Request) {
+	names := map[string]struct{}{"theme": {}, "lang": {}, "cookie_consent": {}, "ccpa_opt_out": {}, "dismissed_announcements": {}, h.options.ProjectName + "_build": {}, CurrentInstanceCookieName: {}}
+	for _, cookie := range r.Cookies() {
+		if !credentialCookie(cookie.Name) {
+			names[cookie.Name] = struct{}{}
+		}
+	}
+	for name := range names {
+		if !credentialCookie(name) {
+			h.expirePreferenceCookie(w, r, name)
+		}
+	}
+	w.Header().Set("Clear-Site-Data", `"storage"`)
+}
+
+func credentialCookie(name string) bool {
+	switch name {
+	case csrfTokenCookieName, agentSessionCookieName, "owner_token", "casai_owner_token", "server_token", "user_token":
+		return true
+	default:
+		return strings.HasSuffix(name, "_token")
+	}
 }
 
 type consentState struct {
@@ -1361,12 +2038,18 @@ func readConsent(r *http.Request) consentState {
 	return state
 }
 func (h *Handler) saveConsent(w http.ResponseWriter, r *http.Request) {
-	if e := r.ParseForm(); e != nil || !validCSRF(r) {
-		h.renderError(w, r, http.StatusForbidden, "errors.invalid_request")
+	if e := r.ParseForm(); e != nil {
+		h.renderError(w, r, http.StatusBadRequest, "errors.invalid_request")
 		return
 	}
+	if !h.validCSRF(r) {
+		h.renderError(w, r, http.StatusForbidden, "errors.csrf")
+		return
+	}
+	previous := readConsent(r)
 	state := consentState{Essential: true, Timestamp: time.Now().Unix()}
-	switch r.Form.Get("choice") {
+	choice := r.Form.Get("choice")
+	switch choice {
 	case "accept":
 		state.Preferences = true
 		state.Analytics = h.options.AnalyticsEnabled
@@ -1389,14 +2072,28 @@ func (h *Handler) saveConsent(w http.ResponseWriter, r *http.Request) {
 		h.renderError(w, r, http.StatusBadRequest, "errors.invalid_request")
 		return
 	}
+	preferencesWithdrawn := choice == "decline" || (previous.Preferences && !state.Preferences)
+	consentWithdrawn := preferencesWithdrawn || (previous.Analytics && !state.Analytics)
+	if preferencesWithdrawn {
+		expireCookie(w, r, "theme")
+		expireCookie(w, r, "lang")
+		expireCookie(w, r, "dismissed_announcements")
+	}
+	if consentWithdrawn && (h.options.ClearSiteDataOnConsentWithdrawal == nil || h.options.ClearSiteDataOnConsentWithdrawal()) {
+		w.Header().Set("Clear-Site-Data", `"cache", "storage"`)
+	}
 	data, _ := json.Marshal(state)
 	http.SetCookie(w, &http.Cookie{Name: "cookie_consent", Value: url.PathEscape(string(data)), Path: "/", MaxAge: 31536000, SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil, HttpOnly: true})
 	http.Redirect(w, r, safeReturnTo(r.Form.Get("return_to")), http.StatusSeeOther)
 }
 
 func (h *Handler) saveCCPA(w http.ResponseWriter, r *http.Request) {
-	if r.ParseForm() != nil || !validCSRF(r) {
-		h.renderError(w, r, http.StatusForbidden, "errors.invalid_request")
+	if r.ParseForm() != nil {
+		h.renderError(w, r, http.StatusBadRequest, "errors.invalid_request")
+		return
+	}
+	if !h.validCSRF(r) {
+		h.renderError(w, r, http.StatusForbidden, "errors.csrf")
 		return
 	}
 	if h.options.PrivacyFor == nil {
@@ -1456,40 +2153,93 @@ func (h *Handler) consentCategories(r *http.Request) []ConsentCategory {
 }
 func consentCookieAccepted(r *http.Request) bool { return readConsent(r).Essential }
 func preferencesAllowed(r *http.Request) bool    { return readConsent(r).Preferences }
-func setPreferenceCookie(w http.ResponseWriter, r *http.Request, n, v string) {
-	http.SetCookie(w, &http.Cookie{Name: n, Value: v, Path: "/", MaxAge: 31536000, SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil, HttpOnly: true})
-}
 func expireCookie(w http.ResponseWriter, r *http.Request, n string) {
 	http.SetCookie(w, &http.Cookie{Name: n, Value: "", Path: "/", MaxAge: -1, SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil, HttpOnly: true})
 }
+
+func (h *Handler) setPreferenceCookie(w http.ResponseWriter, request *http.Request, name, value string) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: preferenceCookieMaxAge, SameSite: http.SameSiteLaxMode, Secure: h.csrfCookieSecure(request), HttpOnly: true})
+}
+
+func (h *Handler) expirePreferenceCookie(w http.ResponseWriter, request *http.Request, name string) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, SameSite: http.SameSiteLaxMode, Secure: h.csrfCookieSecure(request), HttpOnly: true})
+}
 func safeReturnTo(v string) string {
-	if v == "" || !strings.HasPrefix(v, "/") || strings.HasPrefix(v, "//") {
+	if v == "" || !strings.HasPrefix(v, "/") || strings.HasPrefix(v, "//") || strings.HasPrefix(v, "/\\") || strings.ContainsAny(v, "\r\n\\") {
 		return "/server/preferences"
 	}
 	return v
 }
 
-func (h *Handler) csrfToken(w http.ResponseWriter, r *http.Request) string {
-	if c, e := r.Cookie("csrf_token"); e == nil && len(c.Value) == 64 {
-		if _, e := hex.DecodeString(c.Value); e == nil {
-			return c.Value
+func (h *Handler) csrfToken(w http.ResponseWriter, r *http.Request) (string, error) {
+	secret, err := h.currentCSRFSecret()
+	if err != nil {
+		return "", err
+	}
+	if c, err := r.Cookie(csrfTokenCookieName); err == nil && validCSRFToken(c.Value, secret) {
+		return c.Value, nil
+	}
+	generator := h.csrfTokenGenerator
+	if generator == nil {
+		generator = newCSRFToken
+	}
+	return setCSRFTokenCookieWithGenerator(w, secret, h.csrfCookieSecure(r), generator)
+}
+
+func (h *Handler) csrfUnavailable(w http.ResponseWriter, r *http.Request) {
+	h.renderErrorWithToken(w, r, http.StatusServiceUnavailable, "state.not_configured", "")
+}
+
+func (h *Handler) csrfCookieSecure(request *http.Request) bool {
+	if h.options.CSRFSecureFor != nil {
+		return h.options.CSRFSecureFor(request)
+	}
+	return request.TLS != nil
+}
+
+func validCSRFToken(value string, secret []byte) bool {
+	request := &http.Request{Header: http.Header{"X-CSRF-Token": []string{value}}, Form: url.Values{}}
+	request.AddCookie(&http.Cookie{Name: csrfTokenCookieName, Value: value})
+	return validCSRF(request, secret)
+}
+
+func (h *Handler) currentCSRFSecret() ([]byte, error) {
+	if h.options.CSRFSecretFor != nil {
+		secret, err := h.options.CSRFSecretFor()
+		if err != nil || len(secret) != 32 {
+			return nil, ErrCSRFSecret
+		}
+		return secret, nil
+	}
+	if len(h.csrfSecret) != 32 {
+		return nil, ErrCSRFSecret
+	}
+	return h.csrfSecret, nil
+}
+
+func (h *Handler) validCSRF(request *http.Request) bool {
+	if request.Method != http.MethodGet && request.Method != http.MethodHead && request.Header.Get("X-CSRF-Token") == "" && request.Form == nil {
+		if err := request.ParseForm(); err != nil {
+			if h.options.ReportLog != nil {
+				h.options.ReportLog("security.csrf_failure", "ip", requestClientIP(request), "endpoint", request.URL.Path, "reason", "invalid_form")
+			}
+			return false
 		}
 	}
-	b := make([]byte, 32)
-	if _, e := rand.Read(b); e != nil {
-		return ""
+	secret, err := h.currentCSRFSecret()
+	valid := err == nil && validCSRF(request, secret)
+	if !valid && h.options.ReportLog != nil {
+		h.options.ReportLog("security.csrf_failure", "ip", requestClientIP(request), "endpoint", request.URL.Path, "reason", "missing_or_invalid_token")
 	}
-	token := hex.EncodeToString(b)
-	http.SetCookie(w, &http.Cookie{Name: "csrf_token", Value: token, Path: "/", SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil, HttpOnly: false})
-	return token
+	return valid
 }
-func validCSRF(r *http.Request) bool {
-	c, e := r.Cookie("csrf_token")
-	if e != nil {
-		return false
+
+func requestClientIP(request *http.Request) string {
+	ip, _, err := net.SplitHostPort(request.RemoteAddr)
+	if err == nil {
+		return ip
 	}
-	token := r.Form.Get("csrf_token")
-	return len(token) == len(c.Value) && subtle.ConstantTimeCompare([]byte(c.Value), []byte(token)) == 1
+	return request.RemoteAddr
 }
 
 func detectClientType(r *http.Request) string {
@@ -1530,40 +2280,6 @@ func isTextBrowser(r *http.Request) bool {
 	return false
 }
 
-func openAPIOperations(specification []byte) []APIOperation {
-	var document struct {
-		Paths map[string]map[string]struct {
-			Summary     string `json:"summary"`
-			OperationID string `json:"operationId"`
-		} `json:"paths"`
-	}
-	if len(specification) == 0 || json.Unmarshal(specification, &document) != nil {
-		return nil
-	}
-	operations := make([]APIOperation, 0)
-	for pathName, methods := range document.Paths {
-		for method, operation := range methods {
-			method = strings.ToUpper(method)
-			switch method {
-			case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions, http.MethodTrace:
-			default:
-				continue
-			}
-			summary := strings.TrimSpace(operation.Summary)
-			if summary == "" {
-				summary = operation.OperationID
-			}
-			operations = append(operations, APIOperation{Method: method, Path: pathName, Summary: summary})
-		}
-	}
-	sort.Slice(operations, func(i, j int) bool {
-		if operations[i].Path != operations[j].Path {
-			return operations[i].Path < operations[j].Path
-		}
-		return operations[i].Method < operations[j].Method
-	})
-	return operations
-}
 func acceptsExplicit(header, media string) bool {
 	for _, item := range strings.Split(header, ",") {
 		parts := strings.Split(strings.TrimSpace(item), ";")
@@ -1589,6 +2305,20 @@ func acceptsExplicit(header, media string) bool {
 func (h *Handler) writePageJSON(w http.ResponseWriter, r *http.Request, page Page, slug string, locale i18n.Locale) {
 	w.Header().Set("Content-Language", page.Language)
 	w.Header().Add("Vary", "Accept, User-Agent, Accept-Language")
+	if page.IsInstances {
+		h.writeAPIError(w, r, http.StatusNotAcceptable, "NOT_ACCEPTABLE", "errors.invalid_request", false)
+		return
+	}
+	if page.IsSettings {
+		w.Header().Set("Cache-Control", "no-store")
+		writePreferenceSuccess(w, http.StatusOK, h.preferenceSnapshot(r))
+		return
+	}
+	if page.IsPreferencesSync {
+		w.Header().Set("Cache-Control", "no-store")
+		writePreferenceSuccess(w, http.StatusOK, h.preferenceExport(r))
+		return
+	}
 	content := page.ContentSource
 	if content == "" {
 		var items []string
@@ -1604,6 +2334,15 @@ func (h *Handler) writePageJSON(w http.ResponseWriter, r *http.Request, page Pag
 	data := map[string]any{"title": page.Title, "content": content, "format": format, "language": page.Language}
 	if slug == "help" {
 		data["pages"] = []map[string]string{{"title": locale.Text("page.mcp.title"), "path": "/server/help/mcp"}}
+	}
+	if page.IsAgent {
+		data = map[string]any{"instance": page.AgentInstance, "workspace": page.AgentWorkspace, "messages": page.AgentMessages}
+		if page.AgentErrorKey != "" {
+			data["error"] = locale.Text(page.AgentErrorKey)
+		}
+		if page.AgentProposalID != "" {
+			data["proposal"] = map[string]string{"id": page.AgentProposalID, "path": page.AgentProposalPath, "before": page.AgentProposalBefore, "after": page.AgentProposalAfter}
+		}
 	}
 	if page.IsAbout {
 		data["licenses"] = page.LicenseContent
@@ -1667,12 +2406,6 @@ func (h *Handler) writePageJSON(w http.ResponseWriter, r *http.Request, page Pag
 				"user_opted_out": page.Privacy.CCPAOptedOut,
 			}
 		}
-	}
-	if slug == "docs/swagger" {
-		data["endpoint"], data["operations"] = page.OpenAPISpecURL, page.OpenAPIOperations
-	}
-	if slug == "docs/graphql" {
-		data["endpoint"], data["read_only"] = page.GraphQLEndpoint, true
 	}
 	if slug == "security" {
 		data = map[string]any{
@@ -1945,6 +2678,11 @@ func (h *Handler) writePageText(w http.ResponseWriter, p Page, l i18n.Locale) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Language", p.Language)
 	w.Header().Add("Vary", "Accept, User-Agent, Accept-Language")
+	if p.IsPreferencesSync {
+		w.Header().Set("Cache-Control", "no-store")
+		_ = api.WriteText(w, http.StatusOK, "URL: "+p.PreferenceURL+"\nCode: "+p.PreferenceCode)
+		return
+	}
 	_, _ = fmt.Fprintf(w, "%s\n\n%s\n", p.Title, p.Lead)
 	if p.IsAbout {
 		_, _ = fmt.Fprintf(w, "\n%s: %s\n%s: %s\n%s: %s\n\n%s\n", l.Text("about.version"), p.Version, l.Text("about.commit"), p.BuildCommit, l.Text("about.build_date"), p.BuildStamp, p.LicenseContent)
@@ -1954,6 +2692,38 @@ func (h *Handler) writePageText(w http.ResponseWriter, p Page, l i18n.Locale) {
 	}
 	if p.HasContent {
 		_, _ = fmt.Fprintf(w, "\n%s\n", string(p.Content))
+	}
+	if p.IsAgent {
+		if p.AgentInstance != "" {
+			_, _ = fmt.Fprintf(w, "\n%s: %s\n", l.Text("agent.selection.instance"), p.AgentInstance)
+		}
+		if p.AgentWorkspace != "" {
+			_, _ = fmt.Fprintf(w, "%s: %s\n", l.Text("agent.selection.workspace"), p.AgentWorkspace)
+		}
+		for _, message := range p.AgentMessages {
+			role := l.Text("agent.assistant")
+			if message.Role == "user" {
+				role = l.Text("agent.you")
+			}
+			_, _ = fmt.Fprintf(w, "\n%s\n%s\n", role, message.Content)
+		}
+		if p.AgentProposalID != "" {
+			_, _ = fmt.Fprintf(w, "\n%s: %s\n%s\n%s\n%s\n%s\n", l.Text("agent.proposal.title"), p.AgentProposalPath, l.Text("agent.proposal.before"), p.AgentProposalBefore, l.Text("agent.proposal.after"), p.AgentProposalAfter)
+		}
+	}
+	if p.IsInstances {
+		_, _ = fmt.Fprintf(w, "\n%s\n", l.Text("instance.label"))
+		if len(p.Auth.Instances) == 0 {
+			_, _ = fmt.Fprintf(w, "%s\n", l.Text("instance.empty"))
+		} else {
+			for _, instance := range p.Auth.Instances {
+				stateKey := "instance.live"
+				if instance.Stale {
+					stateKey = "instance.stale"
+				}
+				_, _ = fmt.Fprintf(w, "- %s (%s) — %s\n", instance.Title, instance.Surface, l.Text(stateKey))
+			}
+		}
 	}
 	if p.IsSecurity {
 		for _, contact := range p.SecurityOverview.Contacts {
@@ -2156,11 +2926,18 @@ func (h *Handler) serveAPI(w http.ResponseWriter, r *http.Request, forceText boo
 	}
 	p.ContactFields, p.Captcha = h.options.ContactFields, h.options.ContactCaptcha
 	p.ContactEnabled = h.options.ContactEnabled
-	if p.IsContact && h.options.ContactPageFor != nil {
-		data := h.options.ContactPageFor(r, lang, r.URL.Query().Get("type"))
-		p.Contact = data
-		p.ContactEnabled = data.Enabled
-		p.ContactFields, p.Captcha = data.Fields, data.Captcha
+	if p.IsContact {
+		if r.Method == http.MethodHead {
+			p.ContactEnabled = h.options.ContactEnabled
+			if h.options.ContactEnabledFor != nil {
+				p.ContactEnabled = h.options.ContactEnabledFor()
+			}
+		} else if h.options.ContactPageFor != nil {
+			data := h.options.ContactPageFor(r, lang, r.URL.Query().Get("type"))
+			p.Contact = data
+			p.ContactEnabled = data.Enabled
+			p.ContactFields, p.Captcha = data.Fields, data.Captcha
+		}
 	}
 	if p.IsPrivacy {
 		p.Privacy = h.privacyPageData(r, lang, l)
@@ -2196,7 +2973,7 @@ func (h *Handler) serveAPI(w http.ResponseWriter, r *http.Request, forceText boo
 	}
 }
 
-func (h *Handler) serveAsset(w http.ResponseWriter, r *http.Request, name, contentType, cache string) {
+func (h *Handler) serveAsset(w http.ResponseWriter, r *http.Request, name, contentType string) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -2208,11 +2985,75 @@ func (h *Handler) serveAsset(w http.ResponseWriter, r *http.Request, name, conte
 		return
 	}
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", cache)
+	stamp := h.options.AssetStamp
+	if stamp == "" {
+		stamp = h.options.Version
+	}
+	etag := `"` + stamp + `"`
+	w.Header().Set("ETag", etag)
+	if r.URL.Query().Get("v") == stamp {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(b)
 	}
 }
+
+func (h *Handler) versionPurge(w http.ResponseWriter, r *http.Request, status int) {
+	if r.Method == http.MethodHead || status < http.StatusOK || status >= http.StatusMultipleChoices || !isTopLevelHTMLNavigation(r) {
+		return
+	}
+	stamp := h.options.AssetStamp
+	if stamp == "" {
+		stamp = h.options.Version
+	}
+	if stamp == "" {
+		return
+	}
+	h.setHTMLCacheHeaders(w)
+	cookieName := h.options.ProjectName + "_build"
+	if cookie, err := r.Cookie(cookieName); err == nil && cookie.Value != stamp {
+		w.Header().Set("Clear-Site-Data", `"cache", "storage"`)
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     cookieName,
+		Value:    stamp,
+		Path:     "/",
+		MaxAge:   31536000,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (h *Handler) setHTMLCacheHeaders(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	stamp := h.options.AssetStamp
+	if stamp == "" {
+		stamp = h.options.Version
+	}
+	if stamp != "" {
+		w.Header().Set("ETag", `"`+stamp+`"`)
+	}
+}
+
+func isTopLevelHTMLNavigation(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	destination := strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest"))
+	mode := strings.TrimSpace(r.Header.Get("Sec-Fetch-Mode"))
+	if destination == "" && mode == "" {
+		return true
+	}
+	return strings.EqualFold(destination, "document") && strings.EqualFold(mode, "navigate")
+}
+
 func staticContentType(name string) string {
 	switch path.Ext(name) {
 	case ".css":
@@ -2250,11 +3091,30 @@ func (h *Handler) serveOffline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l, lang := requestLocale(r, h.options.DefaultLanguage)
-	p := Page{Title: l.Text("pwa.offline.title"), Lead: l.Text("pwa.offline.message"), Theme: requestedTheme(r), Language: lang, LanguageName: l.Meta.NativeName, LanguageChoice: languagePreference(r), Direction: l.Meta.Direction, ProjectName: h.options.ProjectName, Version: h.options.Version, IsError: true, Text: l.Text, CSRFToken: h.csrfToken(w, r), OfflineRetryPath: safeReturnTo(r.URL.Query().Get("return_to")), AssetStamp: h.options.AssetStamp, ThemeColor: h.options.ThemeColor, RepositoryURL: h.options.RepositoryURL, OfficialSite: h.options.OfficialSite, DocsURL: h.options.DocsURL}
+	csrfToken := ""
+	if r.Method == http.MethodHead {
+		if _, err := h.currentCSRFSecret(); err != nil {
+			h.csrfUnavailable(w, r)
+			return
+		}
+	} else {
+		var err error
+		csrfToken, err = h.csrfToken(w, r)
+		if err != nil {
+			h.csrfUnavailable(w, r)
+			return
+		}
+	}
+	p := Page{Title: l.Text("pwa.offline.title"), Lead: l.Text("pwa.offline.message"), Theme: requestedTheme(r), Language: lang, LanguageName: l.Meta.NativeName, LanguageChoice: languagePreference(r), Direction: l.Meta.Direction, ProjectName: h.options.ProjectName, Version: h.options.Version, IsError: true, Text: l.Text, CSRFToken: csrfToken, OfflineRetryPath: safeReturnTo(r.URL.Query().Get("return_to")), AssetStamp: h.options.AssetStamp, ThemeColor: h.options.ThemeColor, RepositoryURL: h.options.RepositoryURL, OfficialSite: h.options.OfficialSite, DocsURL: h.options.DocsURL, TextBrowser: isTextBrowser(r)}
+	p.RequestPath = r.URL.RequestURI()
+	p.ReturnPath = r.URL.Path
+	p.SiteAnnouncements = h.activeAnnouncements(r)
 	p.ThemeLabel = i18n.TranslateFormat(l, "theme.current", map[string]string{"theme": l.Text("theme." + p.Theme)})
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Language", lang)
-	w.Header().Set("Cache-Control", "no-store")
+	h.setHTMLCacheHeaders(w)
+	h.versionPurge(w, r, http.StatusOK)
+	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_ = h.template.ExecuteTemplate(w, "public.tmpl", p)
 	}
@@ -2440,18 +3300,17 @@ func (h *Handler) writeAPIError(w http.ResponseWriter, r *http.Request, status i
 }
 
 func (h *Handler) writeHealthText(w http.ResponseWriter, r *http.Request, health HealthPageData, locale i18n.Locale) {
+	if !strings.HasPrefix(r.URL.Path, "/api/") {
+		h.writeFrontendHealthText(w, r, health, locale)
+		return
+	}
 	w.Header().Set("Content-Language", locale.Meta.Code)
 	w.Header().Add("Vary", "Accept, User-Agent, Accept-Language")
 	var output strings.Builder
-	machine := strings.HasPrefix(r.URL.Path, "/api/")
 	fmt.Fprintf(&output, "project.name: %s\n", health.Project)
 	fmt.Fprintf(&output, "project.tagline: %s\n", health.Tagline)
 	fmt.Fprintf(&output, "project.description: %s\n", health.Description)
-	status := locale.Text("health.status." + health.Status)
-	if machine {
-		status = health.Status
-	}
-	fmt.Fprintf(&output, "status: %s\n", status)
+	fmt.Fprintf(&output, "status: %s\n", health.Status)
 	if health.PendingRestart {
 		fmt.Fprintf(&output, "pending_restart: %t\n", health.PendingRestart)
 	}
@@ -2459,41 +3318,12 @@ func (h *Handler) writeHealthText(w http.ResponseWriter, r *http.Request, health
 		fmt.Fprintf(&output, "restart_reason: %s\n", reason)
 	}
 	for _, reason := range health.DegradedReasons {
-		value := reason
-		if !machine {
-			value = locale.Text("health.reason." + reason)
-		}
-		fmt.Fprintf(&output, "degraded_reason: %s\n", value)
+		fmt.Fprintf(&output, "degraded_reason: %s\n", reason)
 	}
 	if health.Maintenance != nil {
-		reason := health.Maintenance.Reason
-		if !machine {
-			reason = locale.Text("health.reason." + reason)
-		}
-		since := health.Maintenance.Since
-		if !machine {
-			if parsed, err := time.Parse(time.RFC3339, since); err == nil {
-				since = i18n.FormatTime(r, parsed, locale.Meta.Code)
-			}
-		}
-		fmt.Fprintf(&output, "maintenance.reason: %s\nmaintenance.message: %s\nmaintenance.since: %s\n", reason, health.Maintenance.Message, since)
-		if machine {
-			fmt.Fprintf(&output, "maintenance.self_healing.enabled: %t\nmaintenance.self_healing.exhausted: %t\n", health.Maintenance.SelfHealing.Enabled, health.Maintenance.SelfHealing.Exhausted)
-		} else {
-			enabled, exhausted := locale.Text("health.disabled"), locale.Text("health.no")
-			if health.Maintenance.SelfHealing.Enabled {
-				enabled = locale.Text("health.enabled")
-			}
-			if health.Maintenance.SelfHealing.Exhausted {
-				exhausted = locale.Text("health.yes")
-			}
-			fmt.Fprintf(&output, "maintenance.self_healing.enabled: %s\nmaintenance.self_healing.exhausted: %s\n", enabled, exhausted)
-		}
-		attempts := strconv.Itoa(health.Maintenance.SelfHealing.Attempts)
-		if !machine {
-			attempts = i18n.FormatNumber(float64(health.Maintenance.SelfHealing.Attempts), locale.Meta.Code)
-		}
-		fmt.Fprintf(&output, "maintenance.self_healing.attempts: %s\n", attempts)
+		fmt.Fprintf(&output, "maintenance.reason: %s\nmaintenance.message: %s\nmaintenance.since: %s\n", health.Maintenance.Reason, health.Maintenance.Message, health.Maintenance.Since)
+		fmt.Fprintf(&output, "maintenance.self_healing.enabled: %t\nmaintenance.self_healing.exhausted: %t\n", health.Maintenance.SelfHealing.Enabled, health.Maintenance.SelfHealing.Exhausted)
+		fmt.Fprintf(&output, "maintenance.self_healing.attempts: %d\n", health.Maintenance.SelfHealing.Attempts)
 		lastAttempt, nextAttempt := "null", "null"
 		if health.Maintenance.SelfHealing.LastAttempt != nil {
 			lastAttempt = *health.Maintenance.SelfHealing.LastAttempt
@@ -2501,59 +3331,25 @@ func (h *Handler) writeHealthText(w http.ResponseWriter, r *http.Request, health
 		if health.Maintenance.SelfHealing.NextAttempt != nil {
 			nextAttempt = *health.Maintenance.SelfHealing.NextAttempt
 		}
-		if !machine {
-			if parsed, err := time.Parse(time.RFC3339, lastAttempt); err == nil {
-				lastAttempt = i18n.FormatTime(r, parsed, locale.Meta.Code)
-			}
-			if parsed, err := time.Parse(time.RFC3339, nextAttempt); err == nil {
-				nextAttempt = i18n.FormatTime(r, parsed, locale.Meta.Code)
-			}
-		}
 		fmt.Fprintf(&output, "maintenance.self_healing.last_attempt: %s\nmaintenance.self_healing.next_attempt: %s\n", lastAttempt, nextAttempt)
 	}
-	buildDate := health.BuildDate
-	if !machine {
-		if parsed, err := time.Parse(time.RFC3339, buildDate); err == nil {
-			buildDate = i18n.FormatTime(r, parsed, locale.Meta.Code)
-		} else {
-			buildDate = locale.Text("footer.build_unavailable")
-		}
-	}
-	fmt.Fprintf(&output, "version: %s\ngo_version: %s\nbuild.commit: %s\nbuild.date: %s\n", health.Version, health.GoVersion, health.BuildCommit, buildDate)
-	if machine {
-		fmt.Fprintf(&output, "uptime: %s\nmode: %s\ntimestamp: %s\n", health.UptimeText, health.Mode, health.Timestamp.UTC().Format(time.RFC3339))
-	} else {
-		fmt.Fprintf(&output, "uptime: %s\nmode: %s\ntimestamp: %s\n", i18n.FormatDuration(health.Uptime, locale.Meta.Code), health.Mode, i18n.FormatTime(r, health.Timestamp, locale.Meta.Code))
-	}
+	fmt.Fprintf(&output, "version: %s\ngo_version: %s\nbuild.commit: %s\nbuild.date: %s\n", health.Version, health.GoVersion, health.BuildCommit, health.BuildDate)
+	fmt.Fprintf(&output, "uptime: %s\nmode: %s\ntimestamp: %s\n", health.UptimeText, health.Mode, health.Timestamp.UTC().Format(time.RFC3339))
 	for _, feature := range health.Features {
-		if machine {
-			key := "features." + feature.Key
-			if feature.Key == "cache_fallback" {
-				key = "features.cache.fallback"
-			}
-			value := feature.Value
-			if feature.Key == "cache_fallback" {
-				value = strconv.FormatBool(health.CacheFallback)
-			}
-			fmt.Fprintf(&output, "%s: %s\n", key, value)
-		} else {
-			fmt.Fprintf(&output, "%s: %s\n", locale.Text("health.feature."+feature.Key), locale.Text("health.feature_value."+feature.Value))
+		key := "features." + feature.Key
+		if feature.Key == "cache_fallback" {
+			key = "features.cache.fallback"
 		}
+		value := feature.Value
+		if feature.Key == "cache_fallback" {
+			value = strconv.FormatBool(health.CacheFallback)
+		}
+		fmt.Fprintf(&output, "%s: %s\n", key, value)
 	}
 	for _, check := range health.Checks {
-		value := check.Status
-		if !machine {
-			value = locale.Text("health.status." + check.Status)
-		}
-		fmt.Fprintf(&output, "check.%s: %s\n", check.Key, value)
+		fmt.Fprintf(&output, "checks.%s: %s\n", check.Key, check.Status)
 	}
-	if machine {
-		fmt.Fprintf(&output, "stats.requests_total: %d\nstats.requests_24h: %d\nstats.active_connections: %d\n", health.RequestsTotal, health.Requests24h, health.ActiveConnections)
-	} else {
-		for _, statistic := range health.Statistics {
-			fmt.Fprintf(&output, "stats.%s: %s\n", statistic.Key, statistic.Value)
-		}
-	}
+	fmt.Fprintf(&output, "stats.requests_total: %d\nstats.requests_24h: %d\nstats.active_connections: %d\n", health.RequestsTotal, health.Requests24h, health.ActiveConnections)
 	httpStatus := http.StatusOK
 	if h.options.HealthStatusCodeFor != nil {
 		httpStatus = h.options.HealthStatusCodeFor()
@@ -2563,6 +3359,115 @@ func (h *Handler) writeHealthText(w http.ResponseWriter, r *http.Request, health
 	} else {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(httpStatus)
+	}
+}
+
+func (h *Handler) writeFrontendHealthText(w http.ResponseWriter, r *http.Request, health HealthPageData, locale i18n.Locale) {
+	w.Header().Set("Content-Language", locale.Meta.Code)
+	w.Header().Add("Vary", "Accept, User-Agent, Accept-Language")
+	var output strings.Builder
+	if health.Tagline != "" {
+		fmt.Fprintf(&output, "%s - %s\n", health.Project, health.Tagline)
+	} else {
+		fmt.Fprintln(&output, health.Project)
+	}
+	if health.Description != "" {
+		fmt.Fprintf(&output, "%s\n", health.Description)
+	}
+	output.WriteByte('\n')
+
+	buildDate := locale.Text("footer.build_unavailable")
+	if parsed, err := time.Parse(time.RFC3339, health.BuildDate); err == nil {
+		buildDate = i18n.FormatTime(r, parsed, locale.Meta.Code)
+	}
+	build := health.BuildCommit
+	if buildDate != locale.Text("footer.build_unavailable") {
+		build += " (" + buildDate + ")"
+	}
+	pairs := [][2]string{
+		{locale.Text("health.status_label"), healthTextStatus(locale, health.Status)},
+		{locale.Text("health.version"), health.Version},
+		{locale.Text("health.build"), build},
+		{locale.Text("health.text.go"), health.GoVersion},
+		{locale.Text("health.uptime"), i18n.FormatDuration(health.Uptime, locale.Meta.Code)},
+		{locale.Text("health.mode"), health.Mode},
+		{locale.Text("health.checked_at"), i18n.FormatTime(r, health.Timestamp, locale.Meta.Code)},
+	}
+	writeAlignedHealthPairs(&output, pairs)
+	if health.PendingRestart {
+		fmt.Fprintf(&output, "%s: %s\n", locale.Text("health.pending_restart"), locale.Text("health.yes"))
+	}
+	if len(health.RestartReason) > 0 {
+		fmt.Fprintf(&output, "%s: %s\n", locale.Text("health.restart_reason"), strings.Join(health.RestartReason, ", "))
+	}
+	if len(health.DegradedReasons) > 0 {
+		reasons := make([]string, 0, len(health.DegradedReasons))
+		for _, reason := range health.DegradedReasons {
+			reasons = append(reasons, locale.Text("health.reason."+reason))
+		}
+		fmt.Fprintf(&output, "%s: %s\n", locale.Text("health.degraded_reasons"), strings.Join(reasons, ", "))
+	}
+	if len(health.Features) > 0 {
+		fmt.Fprintf(&output, "\n%s\n", locale.Text("health.features"))
+		features := make([][2]string, 0, len(health.Features))
+		for _, feature := range health.Features {
+			features = append(features, [2]string{"  " + locale.Text("health.feature."+feature.Key), feature.Value})
+		}
+		writeAlignedHealthPairs(&output, features)
+	}
+	if health.Maintenance != nil {
+		fmt.Fprintf(&output, "\n%s\n", locale.Text("health.maintenance"))
+		fmt.Fprintf(&output, "  %s: %s\n", locale.Text("health.maintenance.reason"), locale.Text("health.reason."+health.Maintenance.Reason))
+		fmt.Fprintf(&output, "  %s: %s\n", locale.Text("health.maintenance.message"), health.Maintenance.Message)
+		if parsed, err := time.Parse(time.RFC3339, health.Maintenance.Since); err == nil {
+			fmt.Fprintf(&output, "  %s: %s\n", locale.Text("health.maintenance.since"), i18n.FormatTime(r, parsed, locale.Meta.Code))
+		}
+	}
+	if len(health.Checks) > 0 {
+		fmt.Fprintf(&output, "\n%s\n", locale.Text("health.checks"))
+		checks := make([][2]string, 0, len(health.Checks))
+		for _, check := range health.Checks {
+			checks = append(checks, [2]string{"  " + check.Label, check.Status})
+		}
+		writeAlignedHealthPairs(&output, checks)
+	}
+	if len(health.Statistics) > 0 {
+		fmt.Fprintf(&output, "\n%s\n", locale.Text("health.stats"))
+		statistics := make([][2]string, 0, len(health.Statistics))
+		for _, statistic := range health.Statistics {
+			statistics = append(statistics, [2]string{"  " + locale.Text("health.stat."+statistic.Key), statistic.Value})
+		}
+		writeAlignedHealthPairs(&output, statistics)
+	}
+	status := http.StatusOK
+	if h.options.HealthStatusCodeFor != nil {
+		status = h.options.HealthStatusCodeFor()
+	}
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(status)
+		return
+	}
+	_ = api.WriteText(w, status, strings.TrimSuffix(output.String(), "\n"))
+}
+
+func healthTextStatus(locale i18n.Locale, status string) string {
+	value := locale.Text("health.status." + status)
+	for _, marker := range []string{"✅ ", "⚠️ ", "❌ ", "🚧 ", "🛑 ", "🔄 "} {
+		value = strings.TrimPrefix(value, marker)
+	}
+	return value
+}
+
+func writeAlignedHealthPairs(output *strings.Builder, pairs [][2]string) {
+	width := 0
+	for _, pair := range pairs {
+		if length := utf8.RuneCountInString(pair[0]); length > width {
+			width = length
+		}
+	}
+	for _, pair := range pairs {
+		fmt.Fprintf(output, "%-*s  %s\n", width+1, pair[0]+":", pair[1])
 	}
 }
 

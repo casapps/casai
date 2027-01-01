@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -82,6 +83,10 @@ func TestManagerCreatesListsTestsAndPreparesRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = pathRestore.Close() }()
+	manager.options.Limits = VerifyLimits{MaxArchiveSize: 1, MaxExpandedSize: 1}
+	if limited, err := manager.PrepareRestore(context.Background(), created.Filename, nil); err == nil || limited != nil || !strings.Contains(err.Error(), "ERR_RESTORE_LIMIT") {
+		t.Fatalf("restore with configured limits = (%#v, %v), want limit rejection", limited, err)
+	}
 }
 
 func TestManagerRejectsArchivePathTraversal(t *testing.T) {
@@ -111,6 +116,57 @@ func TestManagerRejectsArchivePathTraversal(t *testing.T) {
 	}
 	if _, err := manager.PrepareRestore(context.Background(), "../outside.tar.gz", nil); err == nil {
 		t.Fatal("path traversal restore name was accepted")
+	}
+}
+
+func TestManagerDeleteRejectsIncrementalBase(t *testing.T) {
+	root := t.TempDir()
+	backupPath := filepath.Join(root, "backup")
+	stagePath := filepath.Join(root, "cache", "tmp")
+	if err := os.MkdirAll(backupPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(stagePath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(root, "server.yml")
+	if err := os.WriteFile(source, []byte("before"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	directory, err := OpenDirectory(backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := NewManager(ManagerOptions{
+		Directory: directory, StagingDir: stagePath, Project: "casai",
+		AppVersion: "1.0.0", SourceDriver: "sqlite",
+		Now: func() time.Time { return time.Date(2026, time.December, 27, 1, 2, 3, 0, time.UTC) },
+		Snapshot: func(context.Context, time.Time) ([]FileSource, error) {
+			return []FileSource{{Path: source, Name: "server.yml"}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := manager.Create(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := os.ReadFile(filepath.Join(backupPath, full.Filename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, []byte("after"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateIncremental(directory, "casai-daily.tar.gz", "1.0.0", "sqlite", time.Now(), full.Filename, base, []FileSource{{Path: source, Name: "server.yml"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Delete(context.Background(), full.Filename, nil); err == nil || !strings.Contains(err.Error(), "BACKUP_BASE_IN_USE") {
+		t.Fatalf("Delete(full base) = %v, want BACKUP_BASE_IN_USE", err)
+	}
+	if _, err := os.Stat(filepath.Join(backupPath, full.Filename)); err != nil {
+		t.Fatalf("protected base was removed: %v", err)
 	}
 }
 

@@ -61,6 +61,35 @@ func TestConfiguredSecretValuesFindsNestedCredentials(t *testing.T) {
 	}
 }
 
+func TestOperatorNotificationWebhookEventsMatchAuditEvents(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		want    string
+		resolve func(string) (string, bool)
+	}{
+		{"lifecycle startup", "startup", "server.started", lifecycleWebhookEvent},
+		{"lifecycle shutdown", "shutdown", "server.stopped", lifecycleWebhookEvent},
+		{"maintenance entered", "maintenance_entered", "server.maintenance_entered", maintenanceWebhookEvent},
+		{"maintenance recovered", "maintenance_recovered", "server.maintenance_exited", maintenanceWebhookEvent},
+		{"self healing exhausted", "self_healing_exhausted", "server.self_healing_exhausted", maintenanceWebhookEvent},
+		{"configured IP block", "IP blocked", "security.ip_blocked", securityWebhookEvent},
+		{"request flood", "Request flood", "abuse.request_flood", securityWebhookEvent},
+		{"API abuse", "API abuse", "abuse.api_abuse", securityWebhookEvent},
+		{"certificate expiring", "ssl_expiring", "ssl.expiring", sslWebhookEvent},
+		{"certificate renewed", "ssl_renewed", "ssl.renewed", sslWebhookEvent},
+		{"certificate renewal failed", "ssl_renewal_failed", "ssl.renewal_failed", sslWebhookEvent},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, ok := test.resolve(test.input)
+			if !ok || got != test.want {
+				t.Fatalf("webhook event = (%q, %t), want (%q, true)", got, ok, test.want)
+			}
+		})
+	}
+}
+
 func TestSyslogTLSFilesStayInsideConfigSSLDirectory(t *testing.T) {
 	configDirectory := t.TempDir()
 	sslDirectory := filepath.Join(configDirectory, "ssl")
@@ -79,22 +108,18 @@ func TestSyslogTLSFilesStayInsideConfigSSLDirectory(t *testing.T) {
 	}
 }
 
-func TestConfiguredLokiURLRequiresEndpointOnlyWhenEnabled(t *testing.T) {
+func TestConfiguredLokiURLUsesCanonicalOptionalEndpoint(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		values  map[string]any
 		wantURL string
-		wantErr bool
 	}{
-		{name: "disabled", values: map[string]any{"metrics": map[string]any{"loki": map[string]any{"enabled": false}}}},
-		{name: "enabled without url", values: map[string]any{"metrics": map[string]any{"loki": map[string]any{"enabled": true}}}, wantErr: true},
-		{name: "enabled with url", values: map[string]any{"metrics": map[string]any{"loki": map[string]any{"enabled": true, "url": " https://logs.example.test/loki/api/v1/push "}}}, wantURL: "https://logs.example.test/loki/api/v1/push"},
+		{name: "empty", values: map[string]any{"metric": map[string]any{"loki": map[string]any{"url": ""}}}},
+		{name: "unset", values: map[string]any{}},
+		{name: "configured", values: map[string]any{"metric": map[string]any{"loki": map[string]any{"url": " https://logs.example.test/loki/api/v1/push "}}}, wantURL: "https://logs.example.test/loki/api/v1/push"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := configuredLokiURL(test.values)
-			if (err != nil) != test.wantErr {
-				t.Fatalf("configuredLokiURL() error = %v, wantErr %t", err, test.wantErr)
-			}
+			got := configuredLokiURL(test.values)
 			if got != test.wantURL {
 				t.Fatalf("configuredLokiURL() = %q, want %q", got, test.wantURL)
 			}
@@ -148,7 +173,7 @@ func TestRenderBackupEmailTemplateLoadsOverrideAndUsesLocalizedFallback(t *testi
 	defaultSubject := "Translated default subject"
 	defaultBody := "Translated default body"
 	subject, body, err := renderBackupEmailTemplate(configDirectory, "backup_complete", defaultSubject, defaultBody, variables)
-	if err != nil || subject != defaultSubject || body != defaultBody {
+	if err != nil || subject != defaultSubject || body != defaultBody+"\n" {
 		t.Fatalf("missing override fallback = (%q, %q, %v)", subject, body, err)
 	}
 	templateDirectory := filepath.Join(configDirectory, "template", "email")
@@ -165,6 +190,12 @@ func TestRenderBackupEmailTemplateLoadsOverrideAndUsesLocalizedFallback(t *testi
 	}
 	if subject != "casai: daily.tar.gz" || body != "Custom body for daily.tar.gz.\n" {
 		t.Fatalf("rendered override = (%q, %q)", subject, body)
+	}
+}
+
+func TestRenderBackupEmailTemplateRejectsUnconfiguredServerAdminTemplate(t *testing.T) {
+	if _, _, err := renderBackupEmailTemplate(t.TempDir(), "admin_welcome", "subject", "body", nil); err == nil {
+		t.Fatal("server-admin template rendered without the optional server-admin feature")
 	}
 }
 
@@ -189,12 +220,12 @@ func TestPrivacyPageDataUsesConfiguredValues(t *testing.T) {
 				"period": "30 days", "export_available": true, "deletion_available": false,
 			},
 			"cookies": map[string]any{"preferences_enabled": false, "analytics_enabled": true},
-			"consent": map[string]any{"message": "not sold", "message_if_sold": "may be sold"},
+			"consent": map[string]any{"message": "not sold", "message_sold": "may be sold"},
 			"third_party": map[string]any{"services": []any{map[string]any{
 				"name": "Metrics", "purpose": "analytics", "data_sent": "page views", "policy_url": "https://example.test/privacy",
 			}}},
 		},
-		"tracking": map[string]any{"type": "plausible"},
+		"analytics": map[string]any{"provider": "plausible"},
 		"contact": map[string]any{
 			"dpo":     map[string]any{"name": "Privacy Team", "email": ""},
 			"general": map[string]any{"email": "privacy@example.test"},
@@ -324,14 +355,14 @@ func TestResolveSettingsDefaultsAndInvalidEnvironment(t *testing.T) {
 
 func TestResolveSettingsReadsRootHealthAlias(t *testing.T) {
 	configDir := t.TempDir()
-	writeServerConfig(t, filepath.Join(configDir, "server.yml"), "healthz:\n  root:\n    enabled: true\n")
+	writeServerConfig(t, filepath.Join(configDir, "server.yml"), "healthz:\n  root_alias: true\n")
 
 	settings, err := resolveSettings(startupOverrides{configDir: configDir}, "", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !settings.rootHealthAlias {
-		t.Fatal("healthz.root.enabled = true did not enable the root alias")
+		t.Fatal("healthz.root_alias = true did not enable the root alias")
 	}
 
 	settings, err = resolveSettings(startupOverrides{configDir: t.TempDir()}, "", "", false)
@@ -339,7 +370,7 @@ func TestResolveSettingsReadsRootHealthAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 	if settings.rootHealthAlias {
-		t.Fatal("default healthz.root.enabled unexpectedly enabled the root alias")
+		t.Fatal("default healthz.root_alias unexpectedly enabled the root alias")
 	}
 }
 
@@ -386,22 +417,6 @@ func TestReadConfigSettingsAppliesOrderedDropIns(t *testing.T) {
 	}
 }
 
-func TestReadConfigSettingsMigratesLegacyBaseFile(t *testing.T) {
-	configDir := t.TempDir()
-	legacy := filepath.Join(configDir, "server.yaml")
-	writeServerConfig(t, legacy, "server:\n  port: 64016\n")
-	_, ports, set, err := readConfigSettings(configDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !set || !reflect.DeepEqual(ports, []int{64016}) {
-		t.Fatalf("ports = %v (set %t), want migrated server.yaml setting", ports, set)
-	}
-	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
-		t.Fatalf("legacy base file remains after startup load: %v", err)
-	}
-}
-
 func TestConfiguredPublicURLsExcludesLoopbackAndIgnoresServerFQDN(t *testing.T) {
 	t.Setenv("DOMAIN", "")
 	settings := serverSettings{
@@ -444,25 +459,25 @@ func TestAuditMirrorCutoffUsesConfiguredRetentionRules(t *testing.T) {
 }
 
 func TestStartupValueAndCacheSettingsHelpers(t *testing.T) {
-	values := map[string]any{"cache": map[string]any{"type": "redis", "port": "6380", "timeout": "3s", "ttl": "2m"}}
-	if integerValueAtPath(values, "cache.port", 6379) != 6380 || integerValueAtPath(values, "cache.missing", 7) != 7 {
+	values := map[string]any{"db": map[string]any{"cache": map[string]any{"type": "redis", "port": "6380", "timeout": "3s"}}}
+	if integerValueAtPath(values, "db.cache.port", 6379) != 6380 || integerValueAtPath(values, "db.cache.missing", 7) != 7 {
 		t.Fatal("integer configuration parsing returned an unexpected value")
 	}
-	if durationValueAtPath(values, "cache.timeout", time.Second) != 3*time.Second || durationValueAtPath(values, "cache.invalid", time.Second) != time.Second {
+	if durationValueAtPath(values, "db.cache.timeout", time.Second) != 3*time.Second || durationValueAtPath(values, "db.cache.invalid", time.Second) != time.Second {
 		t.Fatal("duration configuration parsing returned an unexpected value")
 	}
-	if !configuredExternalCache(values) || configuredExternalCache(map[string]any{"cache": map[string]any{"type": "memory"}}) {
+	if !configuredExternalCache(values) || configuredExternalCache(map[string]any{"db": map[string]any{"cache": map[string]any{"type": "memory"}}}) {
 		t.Fatal("external cache detection returned an unexpected value")
 	}
 	settings, err := cacheSettingsFrom(values, "/etc/casapps/casai")
-	if err != nil || settings.Port != 6380 || settings.Timeout != 3*time.Second || settings.TTL != 2*time.Minute {
+	if err != nil || settings.Port != 6380 || settings.Timeout != 3*time.Second || settings.TTL != time.Hour {
 		t.Fatalf("cache settings = %+v, %v", settings, err)
 	}
-	unsafe := map[string]any{"cache": map[string]any{"tls_ca": "../../outside.pem"}}
+	unsafe := map[string]any{"db": map[string]any{"cache": map[string]any{"tls": map[string]any{"ca": "../../outside.pem"}}}}
 	if _, err := cacheSettingsFrom(unsafe, "/etc/casapps/casai"); err == nil {
 		t.Fatal("cache TLS path traversal was accepted")
 	}
-	if !originLearningSettingsChanged([]string{"server.port", "url_detection.learning"}) || originLearningSettingsChanged([]string{"server.port", "cache.type"}) {
+	if !originLearningSettingsChanged([]string{"server.port", "url_detection.learning"}) || originLearningSettingsChanged([]string{"server.port", "db.cache.type"}) {
 		t.Fatal("URL learning reload detection returned an unexpected value")
 	}
 }
@@ -481,13 +496,13 @@ func TestStartupBlocklistAndRateLimitConfiguration(t *testing.T) {
 	}
 
 	limits := configuredRateLimits(map[string]any{
-		"limit": map[string]any{
-			"read":  map[string]any{"requests": 17, "window": 120},
-			"write": map[string]any{"requests": 0, "window": 90000},
-		},
+		"limit": map[string]any{"rate": map[string]any{
+			"read":  map[string]any{"requests": 17},
+			"write": map[string]any{"requests": 0},
+		}},
 	})
 	defaults := security.DefaultLimits()
-	if limits.ReadRequests != 17 || limits.ReadWindow != 2*time.Minute || limits.WriteRequests != defaults.WriteRequests || limits.WriteWindow != defaults.WriteWindow {
+	if limits.ReadRequests != 17 || limits.ReadWindow != defaults.ReadWindow || limits.WriteRequests != defaults.WriteRequests || limits.WriteWindow != defaults.WriteWindow {
 		t.Fatalf("configured limits = %+v", limits)
 	}
 }
@@ -1012,7 +1027,7 @@ func TestEnsureMetricsTokensPersistsIndependentServiceCredentials(t *testing.T) 
 		t.Fatal(err)
 	}
 	seen := make(map[string]bool)
-	for _, key := range []string{"metrics.prometheus.token", "metrics.grafana.token", "metrics.loki.token.pull"} {
+	for _, key := range []string{"metric.prometheus.token", "metric.grafana.token", "metric.loki.status_token"} {
 		token := stringValueAtPath(settings.values, key, "")
 		kind, _, err := auth.ParseToken(token)
 		if err != nil || kind != auth.KindMetrics {
@@ -1028,9 +1043,9 @@ func TestEnsureMetricsTokensPersistsIndependentServiceCredentials(t *testing.T) 
 		t.Fatal(err)
 	}
 	for _, token := range []string{
-		stringValueAtPath(settings.values, "metrics.prometheus.token", ""),
-		stringValueAtPath(settings.values, "metrics.grafana.token", ""),
-		stringValueAtPath(settings.values, "metrics.loki.token.pull", ""),
+		stringValueAtPath(settings.values, "metric.prometheus.token", ""),
+		stringValueAtPath(settings.values, "metric.grafana.token", ""),
+		stringValueAtPath(settings.values, "metric.loki.status_token", ""),
 	} {
 		if !strings.Contains(string(contents), token) {
 			t.Fatal("generated metrics token was not persisted in secrets.yml")
@@ -1045,5 +1060,22 @@ func TestStartupHelpTextUsesRuntimeBinaryName(t *testing.T) {
 	}
 	if got := StartupHelpText(""); !strings.HasPrefix(got, "Usage: casai --server ") {
 		t.Fatalf("StartupHelpText() fallback = %q", got)
+	}
+}
+
+func TestResolveServerTimeZoneUsesProcessTZAndSafeFallback(t *testing.T) {
+	zone := resolveServerTimeZone(func(key string) string {
+		if key == "TZ" {
+			return "Pacific/Honolulu"
+		}
+		return ""
+	}, nil)
+	if zone.String() != "Pacific/Honolulu" {
+		t.Fatalf("server timezone = %q, want Pacific/Honolulu", zone)
+	}
+	warnings := 0
+	zone = resolveServerTimeZone(func(string) string { return "invalid-zone" }, func(string) { warnings++ })
+	if zone.String() != "America/New_York" || warnings != 1 {
+		t.Fatalf("invalid TZ result = %q with %d warnings", zone, warnings)
 	}
 }

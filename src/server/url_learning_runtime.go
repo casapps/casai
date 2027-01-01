@@ -63,7 +63,7 @@ func observeTrustedOriginRequest(request *http.Request, resolver *urlResolver) {
 	host := ""
 	for _, header := range []string{"X-Forwarded-Host", "X-Real-Host", "X-Original-Host"} {
 		if candidate := firstHeaderValue(request.Header.Get(header)); candidate != "" {
-			if _, _, ok := normalizeURLHost(candidate); ok {
+			if normalized, _, ok := normalizeURLHost(candidate); ok && validInputHostname(normalized, resolver.mode) {
 				host = candidate
 				break
 			}

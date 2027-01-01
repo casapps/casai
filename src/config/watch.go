@@ -35,7 +35,7 @@ func WatchFiles(ctx context.Context, configDir, dataDir string, defaults map[str
 	if err != nil {
 		return err
 	}
-	initialValues, _, err := LoadEffectiveWithSourcesStrict(configDir, defaults, explicitEmpty, environmentOverrides, flagOverrides, warn)
+	initialValues, _, err := LoadEffectiveWithSourcesStrictForReload(configDir, defaults, explicitEmpty, environmentOverrides, flagOverrides, warn)
 	if err != nil {
 		return err
 	}
@@ -56,7 +56,7 @@ func WatchFiles(ctx context.Context, configDir, dataDir string, defaults map[str
 			if len(changed) == 0 {
 				continue
 			}
-			values, sources, loadErr := LoadEffectiveWithSourcesStrict(configDir, defaults, explicitEmpty, environmentOverrides, flagOverrides, warn)
+			values, sources, loadErr := LoadEffectiveWithSourcesStrictForReload(configDir, defaults, explicitEmpty, environmentOverrides, flagOverrides, warn)
 			if loadErr != nil {
 				reload(ReloadEvent{Changed: changed}, loadErr)
 			} else {
@@ -77,15 +77,13 @@ func WatchFiles(ctx context.Context, configDir, dataDir string, defaults map[str
 
 func configurationFingerprint(configDir, assetsDir string) (map[string][32]byte, error) {
 	result := make(map[string][32]byte)
-	for _, filePath := range []string{filepath.Join(configDir, "server.yml"), filepath.Join(configDir, "server.yaml"), filepath.Join(configDir, "secrets.yml")} {
+	for _, filePath := range []string{filepath.Join(configDir, "server.yml"), filepath.Join(configDir, "secrets.yml")} {
 		if err := fingerprintFile(result, filePath); err != nil {
 			return nil, err
 		}
 	}
 	dropInDir := filepath.Join(configDir, "server.d")
-	if _, err := os.Lstat(dropInDir); os.IsNotExist(err) {
-		dropInDir = filepath.Join(configDir, "yaml.d")
-	} else if err != nil {
+	if _, err := os.Lstat(dropInDir); err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("checking configuration drop-in directory: %w", err)
 	}
 	if err := fingerprintTree(result, dropInDir); err != nil {
@@ -98,6 +96,21 @@ func configurationFingerprint(configDir, assetsDir string) (map[string][32]byte,
 }
 
 func fingerprintTree(result map[string][32]byte, root string) error {
+	if err := fingerprintFile(result, root); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(root); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		resolved, resolveErr := filepath.EvalSymlinks(root)
+		if resolveErr == nil {
+			if target, statErr := os.Stat(resolved); statErr == nil && target.IsDir() {
+				root = resolved
+			} else if statErr != nil && !os.IsNotExist(statErr) {
+				return fmt.Errorf("checking linked configuration watch path %q: %w", root, statErr)
+			}
+		}
+	} else if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("checking configuration watch path %q: %w", root, err)
+	}
 	err := filepath.WalkDir(root, func(filePath string, entry fs.DirEntry, walkErr error) error {
 		if os.IsNotExist(walkErr) {
 			return nil
@@ -132,6 +145,26 @@ func fingerprintFile(result map[string][32]byte, filePath string) error {
 			return fmt.Errorf("reading configuration watch path %q: %w", filePath, err)
 		}
 		_, _ = hash.Write(contents)
+	} else if info.Mode()&os.ModeSymlink != 0 {
+		linkTarget, err := os.Readlink(filePath)
+		if err != nil {
+			return fmt.Errorf("reading configuration watch link %q: %w", filePath, err)
+		}
+		_, _ = hash.Write([]byte(linkTarget))
+		if resolved, resolveErr := filepath.EvalSymlinks(filePath); resolveErr == nil {
+			if target, statErr := os.Stat(resolved); statErr == nil {
+				_, _ = fmt.Fprintf(hash, ":%o:%o:", target.Mode().Type(), target.Mode().Perm())
+				if target.Mode().IsRegular() {
+					contents, readErr := os.ReadFile(resolved)
+					if readErr != nil {
+						return fmt.Errorf("reading linked configuration watch path %q: %w", filePath, readErr)
+					}
+					_, _ = hash.Write(contents)
+				}
+			} else if !os.IsNotExist(statErr) {
+				return fmt.Errorf("checking linked configuration watch path %q: %w", filePath, statErr)
+			}
+		}
 	}
 	var digest [32]byte
 	copy(digest[:], hash.Sum(nil))

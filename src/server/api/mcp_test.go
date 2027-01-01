@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -136,15 +137,15 @@ func TestMCPAliasesMatchCanonicalResponse(t *testing.T) {
 		request.Header.Set("Authorization", "Bearer valid")
 		request.Header.Set("MCP-Protocol-Version", MCPProtocolVersion)
 		request.Header.Set("Mcp-Method", "tools/list")
-		request.Header.Set("X-Request-ID", "mcp-alias-parity")
+		request.Header.Set("X-Request-ID", "00000000-0000-4000-8000-000000000001")
 		recorder := httptest.NewRecorder()
 		registry.Handler().ServeHTTP(recorder, request)
 		if canonical == nil {
 			canonical = recorder
 			continue
 		}
-		if recorder.Code != canonical.Code || recorder.Body.String() != canonical.Body.String() {
-			t.Errorf("alias %s differs from canonical: status=%d body=%s", path, recorder.Code, recorder.Body.String())
+		if recorder.Code != canonical.Code || !reflect.DeepEqual(recorder.Header(), canonical.Header()) || recorder.Body.String() != canonical.Body.String() {
+			t.Errorf("alias %s differs from canonical: status=%d headers=%#v body=%s", path, recorder.Code, recorder.Header(), recorder.Body.String())
 		}
 	}
 }

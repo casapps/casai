@@ -196,6 +196,14 @@ func matchesFullOrUnclassifiedBackup(name, project string, fullNames *regexp.Reg
 
 func backupNameDate(name, prefix string) time.Time {
 	value := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".enc"), ".tar.gz")
+	if separator := strings.LastIndexByte(value, '_'); separator >= 0 {
+		suffix := value[separator+1:]
+		if len(suffix) == 2 {
+			if _, err := strconv.Atoi(suffix); err == nil {
+				value = value[:separator]
+			}
+		}
+	}
 	for _, layout := range []string{"2006-01-02_150405", "2006-01-02"} {
 		if parsed, err := time.ParseInLocation(layout, value, time.UTC); err == nil {
 			return parsed

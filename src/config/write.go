@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -13,13 +14,22 @@ import (
 
 // WriteConfigValue atomically changes one YAML setting while retaining other nodes and comments.
 func WriteConfigValue(filePath, dottedKey string, value any, newFileHeader string) error {
-	segments := strings.Split(dottedKey, ".")
-	if dottedKey == "" || len(segments) > 4 {
-		return errors.New("invalid configuration key")
+	return WriteConfigValues(filePath, map[string]any{dottedKey: value}, newFileHeader)
+}
+
+// WriteConfigValues atomically changes multiple YAML settings while retaining other nodes and comments.
+func WriteConfigValues(filePath string, values map[string]any, newFileHeader string) error {
+	if len(values) == 0 {
+		return errors.New("configuration values are required")
 	}
-	for _, segment := range segments {
-		if segment == "" || strings.ContainsAny(segment, " \t\r\n") {
-			return errors.New("invalid configuration key")
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if err := validateConfigDottedKey(key); err != nil {
+			return err
 		}
 	}
 	if err := validateConfigWriteTarget(filePath); err != nil {
@@ -39,23 +49,28 @@ func WriteConfigValue(filePath, dottedKey string, value any, newFileHeader strin
 	} else if err := yaml.Unmarshal(contents, document); err != nil {
 		return fmt.Errorf("parsing configuration file: %w", err)
 	}
+	if len(document.Content) == 0 {
+		document.Content = []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map", HeadComment: document.HeadComment}}
+		document.HeadComment = ""
+	}
 	if len(document.Content) != 1 || document.Content[0].Kind != yaml.MappingNode {
 		return errors.New("configuration document must contain a YAML mapping")
 	}
-
-	valueBytes, err := yaml.Marshal(value)
-	if err != nil {
-		return fmt.Errorf("encoding configuration value: %w", err)
-	}
-	var encodedValue yaml.Node
-	if err := yaml.Unmarshal(valueBytes, &encodedValue); err != nil {
-		return fmt.Errorf("decoding configuration value: %w", err)
-	}
-	if len(encodedValue.Content) != 1 {
-		return errors.New("configuration value did not encode as one YAML node")
-	}
-	if err := setYAMLNode(document.Content[0], segments, encodedValue.Content[0]); err != nil {
-		return err
+	for _, key := range keys {
+		valueBytes, err := yaml.Marshal(values[key])
+		if err != nil {
+			return fmt.Errorf("encoding configuration value: %w", err)
+		}
+		var encodedValue yaml.Node
+		if err := yaml.Unmarshal(valueBytes, &encodedValue); err != nil {
+			return fmt.Errorf("decoding configuration value: %w", err)
+		}
+		if len(encodedValue.Content) != 1 {
+			return errors.New("configuration value did not encode as one YAML node")
+		}
+		if err := setYAMLNode(document.Content[0], strings.Split(key, "."), encodedValue.Content[0]); err != nil {
+			return err
+		}
 	}
 
 	var output bytes.Buffer
@@ -70,14 +85,50 @@ func WriteConfigValue(filePath, dottedKey string, value any, newFileHeader strin
 	return atomicWritePrivate(filePath, output.Bytes())
 }
 
+// ReplaceConfigValues atomically replaces a file with only the supplied dotted
+// settings, which is used when an installation reset keeps connection values.
+func ReplaceConfigValues(filePath string, values map[string]any) error {
+	if err := validateConfigWriteTarget(filePath); err != nil {
+		return err
+	}
+	nested := make(map[string]any)
+	for key, value := range values {
+		if err := validateConfigDottedKey(key); err != nil {
+			return err
+		}
+		setDefaultValue(nested, strings.Split(key, "."), value)
+	}
+	contents, err := yaml.Marshal(nested)
+	if err != nil {
+		return fmt.Errorf("encoding replacement configuration: %w", err)
+	}
+	return atomicWritePrivate(filePath, contents)
+}
+
+func validateConfigDottedKey(dottedKey string) error {
+	segments := strings.Split(dottedKey, ".")
+	if !validConfigKeyDepth(dottedKey, len(segments)) {
+		return errors.New("invalid configuration key")
+	}
+	for _, segment := range segments {
+		if segment == "" || strings.ContainsAny(segment, " \t\r\n") {
+			return errors.New("invalid configuration key")
+		}
+	}
+	return nil
+}
+
 // WriteEffectiveConfigValue updates the file that supplies a key, with credentials in secrets.yml.
 func WriteEffectiveConfigValue(configDir, dottedKey string, value any, source ConfigSource) error {
+	if dottedKey == "server.spec_version" {
+		return errors.New("server.spec_version is recorded state and cannot be edited as a setting")
+	}
 	if isDNSCredentialSetting(dottedKey) && dnsCredentialValueChanges(configDir, dottedKey, value) {
 		if err := invalidateDNSCredentialValidation(); err != nil {
 			return fmt.Errorf("clearing DNS credential validation before configuration change: %w", err)
 		}
 	}
-	if strings.HasPrefix(dottedKey, "ssl.letsencrypt.dns_credentials.") && !strings.HasSuffix(dottedKey, ".DNSUPDATE_TSIG_FILE") {
+	if strings.HasPrefix(dottedKey, "ssl.letsencrypt.dns.credentials.") && !strings.HasSuffix(dottedKey, ".DNSUPDATE_TSIG_FILE") {
 		if raw, ok := value.(string); ok && !strings.HasPrefix(raw, encryptedValuePrefix) {
 			values, err := LoadFiles(configDir, DefaultValues(), ExplicitEmptyKeys(), nil)
 			if err != nil {
@@ -89,7 +140,7 @@ func WriteEffectiveConfigValue(configDir, dottedKey string, value any, source Co
 			}
 			encoded, err := encryptConfigSecret(key, raw)
 			if err != nil {
-				return fmt.Errorf("encrypting DNS credential %s failed", strings.TrimPrefix(dottedKey, "ssl.letsencrypt.dns_credentials."))
+				return fmt.Errorf("encrypting DNS credential %s failed", strings.TrimPrefix(dottedKey, "ssl.letsencrypt.dns.credentials."))
 			}
 			value = encryptedValuePrefix + encoded
 		}
@@ -109,7 +160,11 @@ func writeEffectiveConfigValue(configDir, dottedKey string, value any, source Co
 	}
 	secret := isConfigCredential(dottedKey, value)
 	if secret && source.Kind == "secrets" {
-		return WriteConfigValue(filepath.Join(configDir, "secrets.yml"), dottedKey, value, "")
+		path := filepath.Join(configDir, "secrets.yml")
+		if err := WriteConfigValue(path, dottedKey, value, ""); err != nil {
+			return fmt.Errorf("writing configuration source %q: %w", path, err)
+		}
+		return nil
 	}
 	if secret && source.Kind == "file" {
 		if source.Name == "" {
@@ -118,9 +173,12 @@ func writeEffectiveConfigValue(configDir, dottedKey string, value any, source Co
 		if err := preflightConfigSourceWrite(source.Name); err != nil {
 			return fmt.Errorf("configuration source %q is not writable: %w", source.Name, err)
 		}
+		if err := ensureConfigBackup(source.Name); err != nil {
+			return fmt.Errorf("backing up credential source %q: %w", source.Name, err)
+		}
 		secretPath := filepath.Join(configDir, "secrets.yml")
 		if err := WriteConfigValue(secretPath, dottedKey, value, ""); err != nil {
-			return err
+			return fmt.Errorf("writing credential to %q: %w", secretPath, err)
 		}
 		if err := RemoveConfigValue(source.Name, dottedKey); err != nil {
 			return fmt.Errorf("credential saved in secrets.yml but could not be removed from %q: %w", source.Name, err)
@@ -131,7 +189,11 @@ func writeEffectiveConfigValue(configDir, dottedKey string, value any, source Co
 		if source.Kind != "default" {
 			return fmt.Errorf("cannot write credential %q from source %q", dottedKey, source.Kind)
 		}
-		return WriteConfigValue(filepath.Join(configDir, "secrets.yml"), dottedKey, value, "")
+		secretPath := filepath.Join(configDir, "secrets.yml")
+		if err := WriteConfigValue(secretPath, dottedKey, value, ""); err != nil {
+			return fmt.Errorf("writing credential to %q: %w", secretPath, err)
+		}
+		return nil
 	}
 	if source.Kind == "secrets" {
 		return fmt.Errorf("cannot write non-credential key %q to secrets.yml", dottedKey)
@@ -140,11 +202,18 @@ func writeEffectiveConfigValue(configDir, dottedKey string, value any, source Co
 		if source.Name == "" {
 			return fmt.Errorf("configuration source for %q has no file path", dottedKey)
 		}
-		return WriteConfigValue(source.Name, dottedKey, value, "")
+		if err := WriteConfigValue(source.Name, dottedKey, value, ""); err != nil {
+			return fmt.Errorf("writing configuration source %q: %w", source.Name, err)
+		}
+		return nil
 	}
 	if source.Kind == "default" {
 		const header = "# Base configuration. Files in server.d/ override it, credentials are in secrets.yml; see docs/configuration.md."
-		return WriteConfigValue(filepath.Join(configDir, "server.yml"), dottedKey, value, header)
+		path := filepath.Join(configDir, "server.yml")
+		if err := WriteConfigValue(path, dottedKey, value, header); err != nil {
+			return fmt.Errorf("writing configuration source %q: %w", path, err)
+		}
+		return nil
 	}
 	return fmt.Errorf("cannot write configuration key %q from source %q", dottedKey, source.Kind)
 }
@@ -241,6 +310,13 @@ func preflightConfigSourceWrite(filePath string) error {
 	if _, err := os.Stat(filePath); err != nil {
 		return err
 	}
+	return preflightConfigDestinationWrite(filePath)
+}
+
+func preflightConfigDestinationWrite(filePath string) error {
+	if err := validateConfigWriteTarget(filePath); err != nil {
+		return err
+	}
 	temporary, err := os.CreateTemp(filepath.Dir(filePath), ".casai-config-check-*")
 	if err != nil {
 		return err
@@ -263,7 +339,7 @@ func preflightConfigSourceWrite(filePath string) error {
 
 func validateWritableConfigKey(dottedKey string) error {
 	segments := strings.Split(dottedKey, ".")
-	if dottedKey == "" || len(segments) > 4 {
+	if !validConfigKeyDepth(dottedKey, len(segments)) {
 		return errors.New("invalid configuration key")
 	}
 	for _, segment := range segments {
@@ -274,14 +350,18 @@ func validateWritableConfigKey(dottedKey string) error {
 	return nil
 }
 
+func validConfigKeyDepth(dottedKey string, depth int) bool {
+	return dottedKey != "" && (depth <= 4 || dottedKey == "notify.email.smtp.tls.mode" || strings.HasPrefix(dottedKey, "ssl.letsencrypt.dns.credentials."))
+}
+
 func isConfigCredential(dottedKey string, value any) bool {
 	if strings.HasSuffix(dottedKey, ".DNSUPDATE_TSIG_FILE") || dottedKey == "DNSUPDATE_TSIG_FILE" {
 		return false
 	}
-	if strings.HasPrefix(dottedKey, "ssl.letsencrypt.dns_credentials.") {
+	if strings.HasPrefix(dottedKey, "ssl.letsencrypt.dns.credentials.") {
 		return true
 	}
-	if dottedKey == "ssl.letsencrypt.dns_credentials" {
+	if dottedKey == "ssl.letsencrypt.dns.credentials" {
 		return false
 	}
 	return isSecretConfigKey(dottedKey, value)
@@ -379,4 +459,41 @@ func atomicWritePrivate(filePath string, contents []byte) (returnErr error) {
 		return fmt.Errorf("closing configuration directory: %w", err)
 	}
 	return nil
+}
+
+func ensureConfigBackup(filePath string) error {
+	info, err := os.Lstat(filePath)
+	if err != nil {
+		return fmt.Errorf("checking configuration backup source: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return errors.New("configuration backup source is not a regular file")
+	}
+	contents, err := os.ReadFile(filePath)
+	if err != nil {
+		return fmt.Errorf("reading configuration backup source: %w", err)
+	}
+	if err := atomicWritePrivate(filePath+".bak", contents); err != nil {
+		return fmt.Errorf("writing configuration backup: %w", err)
+	}
+	return nil
+}
+
+func persistUnknownConfigCleanup(filePath string, root *yaml.Node) error {
+	if err := validateConfigWriteTarget(filePath); err != nil {
+		return err
+	}
+	var output bytes.Buffer
+	encoder := yaml.NewEncoder(&output)
+	encoder.SetIndent(2)
+	if err := encoder.Encode(root); err != nil {
+		return fmt.Errorf("encoding cleaned configuration: %w", err)
+	}
+	if err := encoder.Close(); err != nil {
+		return fmt.Errorf("finishing cleaned configuration: %w", err)
+	}
+	if err := ensureConfigBackup(filePath); err != nil {
+		return err
+	}
+	return atomicWritePrivate(filePath, output.Bytes())
 }

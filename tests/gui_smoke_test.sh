@@ -7,8 +7,8 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 __test_require_docker
 __test_init
 
-gui_binary="${__project_tmp_dir}/go/bin/${__project_name}-gui-linux-amd64"
-__test_build_binary "${gui_binary}" ./src gui release
+gui_binary="${__project_tmp_dir}/go/bin/${__project_name}-linux-amd64"
+__test_build_binary "${gui_binary}" ./src "" release
 image="${__project_name}-gui-smoke-$(__test_name | cut -d- -f2)"
 image_built=0
 __cleanup_gui_image() {

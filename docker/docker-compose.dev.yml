@@ -1,6 +1,6 @@
 # Human development only — uses the :devel image (docker/Dockerfile.dev).
-# AI prefers `make dev` / `make test`, never this file directly.
-name: casai-dev
+# AI assistants must never use this compose file.
+name: casai
 
 x-logging: &default-logging
   driver: json-file
@@ -11,16 +11,21 @@ x-logging: &default-logging
 services:
   casai:
     image: ghcr.io/casapps/casai:devel
-    container_name: casai-dev
+    pull_policy: always
+    container_name: casai-app
     hostname: casai
+    restart: always
     logging: *default-logging
     environment:
-      DEBUG: 1
-      MODE: dev
+      PORT: 80
+      DEBUG: true
+      MODE: development
       TZ: ${TZ:-America/New_York}
     volumes:
       - ./volumes/config:/config:z
       - ./volumes/data:/data:z
+    ports:
+      - "64580:80"
     healthcheck:
       test: ["CMD", "/usr/local/bin/casai", "--version"]
       interval: 10s
@@ -28,9 +33,9 @@ services:
       retries: 3
       start_period: 30s
     networks:
-      - casai-dev
+      - casai
 
 networks:
-  casai-dev:
-    name: casai-dev
+  casai:
+    name: casai
     external: false

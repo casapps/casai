@@ -1,4 +1,15 @@
 (() => {
+  const syncCSRFFields = () => {
+    const token = (document.cookie.match(/(?:^|; )csrf_token=([^;]*)/) || [])[1] || '';
+    if (!token) return;
+    document.querySelectorAll('input[type="hidden"][name="csrf_token"]').forEach((input) => {
+      input.value = token;
+    });
+  };
+  syncCSRFFields();
+  window.addEventListener('pageshow', syncCSRFFields);
+  document.addEventListener('submit', syncCSRFFields, true);
+
   const networkBanner = document.querySelector('[data-js-network]');
   const updateNetworkState = () => {
     if (!networkBanner) return;
@@ -31,25 +42,37 @@
   let refreshTimer;
   let refreshCountdown = 30;
   if (refreshLine && pauseRefresh) {
+    const countdown = refreshLine.querySelector('#countdown');
+    let refreshPaused = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     refreshLine.hidden = false;
     pauseRefresh.hidden = false;
-    const updateCountdown = () => {
-      refreshLine.textContent = refreshLine.dataset.message.replace('{seconds}', String(refreshCountdown));
+    const message = refreshLine.dataset.message || '';
+    const [before, after = ''] = message.split('{seconds}');
+    refreshLine.replaceChildren(document.createTextNode(before), countdown, document.createTextNode(after));
+    const renderRefreshState = () => {
+      countdown.textContent = String(refreshCountdown);
+      pauseRefresh.setAttribute('aria-pressed', String(refreshPaused));
+      pauseRefresh.textContent = refreshPaused ? pauseRefresh.dataset.labelResume : pauseRefresh.dataset.labelPause;
     };
-    updateCountdown();
-    refreshTimer = window.setInterval(() => {
-      refreshCountdown -= 1;
-      if (refreshCountdown <= 0) window.location.reload();
-      else updateCountdown();
-    }, 1000);
-    pauseRefresh.addEventListener('click', () => {
+    const startRefreshTimer = () => {
       window.clearInterval(refreshTimer);
-      refreshLine.hidden = true;
-      pauseRefresh.hidden = true;
+      refreshTimer = window.setInterval(() => {
+        refreshCountdown -= 1;
+        if (refreshCountdown <= 0) window.location.reload();
+        else renderRefreshState();
+      }, 1000);
+    };
+    renderRefreshState();
+    if (!refreshPaused) startRefreshTimer();
+    pauseRefresh.addEventListener('click', () => {
+      refreshPaused = !refreshPaused;
+      if (refreshPaused) window.clearInterval(refreshTimer);
+      else startRefreshTimer();
+      renderRefreshState();
     });
   }
 
-  const installButton = document.querySelector('[data-js-install]');
+  const installButton = document.querySelector('[data-install-action]');
   let installPrompt;
   window.addEventListener('beforeinstallprompt', (event) => {
     if (!installButton) return;
@@ -62,6 +85,10 @@
     await installPrompt.prompt();
     installPrompt = undefined;
     installButton.hidden = true;
+  });
+  window.addEventListener('appinstalled', () => {
+    installPrompt = undefined;
+    if (installButton) installButton.hidden = true;
   });
 
   if ('serviceWorker' in navigator) {
@@ -125,4 +152,17 @@
       }
     });
   }
+
+  document.querySelectorAll('[data-copy-target]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const field = document.getElementById(button.dataset.copyTarget || '');
+      if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return;
+      try {
+        await navigator.clipboard.writeText(field.value);
+      } catch {
+        field.focus();
+        field.select();
+      }
+    });
+  });
 })();

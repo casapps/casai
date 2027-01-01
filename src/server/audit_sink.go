@@ -7,16 +7,39 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/casapps/casai/src/server/database"
 	"github.com/casapps/casai/src/server/logrotation"
 	servermetrics "github.com/casapps/casai/src/server/metrics"
+	"github.com/casapps/casai/src/support"
 )
 
 const auditRemoteStartupQueueLimit = 256
 
 type auditRemoteSink interface {
 	Write(servermetrics.LokiEvent) bool
+}
+
+type auditOutputOptions struct {
+	format           string
+	includeUserAgent bool
+	pciDSS           bool
+}
+
+func auditOutputOptionsFor(values map[string]any) auditOutputOptions {
+	options := auditOutputOptions{
+		format:           stringValueAtPath(values, "logging.audit_log.format", "ocsf"),
+		includeUserAgent: boolValueAtPath(values, "logging.audit_log.include_user_agent", true),
+	}
+	for _, standard := range enabledComplianceStandards(values) {
+		if standard == "pci_dss" {
+			options.pciDSS = true
+			break
+		}
+	}
+	return options
 }
 
 type auditRemotePublisher struct {
@@ -74,9 +97,23 @@ func (publisher *auditRemotePublisher) send(event servermetrics.LokiEvent) {
 	}
 }
 
-func appendDatabaseAudit(path string, entry database.AuditEntry, secrets []string, remote *auditRemotePublisher) (string, error) {
-	event := databaseAuditEvent(entry, secrets)
-	line, auditID, err := logrotation.AppendAuditRecord(path, event)
+func appendDatabaseAudit(path string, entry database.AuditEntry, secrets []string, remote *auditRemotePublisher, configured ...auditOutputOptions) (string, error) {
+	options := auditOutputOptions{format: "ocsf", includeUserAgent: true}
+	if len(configured) != 0 {
+		options = configured[0]
+		if options.format == "" {
+			options.format = "ocsf"
+		}
+	}
+	event := databaseAuditEvent(entry, secrets, options.pciDSS)
+	event["product"] = auditProductMetadata()
+	if options.includeUserAgent && entry.UserAgent != "" {
+		actor, _ := event["actor"].(map[string]any)
+		if actorType, _ := actor["type"].(string); actorType != "system" {
+			event["http_request"] = map[string]any{"user_agent": sanitizeAuditUserAgent(entry.UserAgent)}
+		}
+	}
+	line, auditID, err := logrotation.AppendAuditRecordFormat(path, event, options.format)
 	if err != nil {
 		return "", err
 	}
@@ -86,10 +123,31 @@ func appendDatabaseAudit(path string, entry database.AuditEntry, secrets []strin
 	return auditID, nil
 }
 
-func databaseAuditEvent(entry database.AuditEntry, secrets []string) map[string]any {
+func sanitizeAuditUserAgent(value string) string {
+	cleaned := strings.Map(func(character rune) rune {
+		if unicode.IsControl(character) {
+			return -1
+		}
+		return character
+	}, value)
+	if len(cleaned) <= 256 {
+		return cleaned
+	}
+	cleaned = cleaned[:256]
+	for !utf8.ValidString(cleaned) {
+		cleaned = cleaned[:len(cleaned)-1]
+	}
+	return cleaned
+}
+
+func auditProductMetadata() map[string]any {
+	return map[string]any{"name": "casai", "vendor_name": "casapps", "version": support.Version}
+}
+
+func databaseAuditEvent(entry database.AuditEntry, secrets []string, includeOrigin ...bool) map[string]any {
 	actor := map[string]any{"type": "system"}
 	if entry.ActorIP != "" {
-		actor = map[string]any{"type": "anonymous", "ip": redactConfiguredText(entry.ActorIP, secrets)}
+		actor = map[string]any{"type": "anonymous"}
 	}
 	event := map[string]any{
 		"event": redactConfiguredText(entry.Action, secrets), "category": redactConfiguredText(entry.Category, secrets), "severity": redactConfiguredText(entry.Level, secrets),
@@ -97,6 +155,16 @@ func databaseAuditEvent(entry database.AuditEntry, secrets []string) map[string]
 	}
 	if entry.Success {
 		event["result"] = "success"
+	}
+	source := entry.Source
+	if source == "" && strings.HasPrefix(entry.Action, "scheduler.") {
+		source = "scheduler"
+	}
+	if source != "" {
+		event["source"] = source
+	}
+	if entry.ActorIP != "" && len(includeOrigin) != 0 && includeOrigin[0] && source != "" {
+		event["src_endpoint"] = map[string]any{"ip": redactConfiguredText(entry.ActorIP, secrets)}
 	}
 	if entry.TargetType != "" || entry.TargetID != "" {
 		target := make(map[string]any, 2)

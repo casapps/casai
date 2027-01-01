@@ -46,6 +46,20 @@ type Manager struct {
 	mu      sync.Mutex
 }
 
+var backupDirectoryLocks sync.Map
+
+func (manager *Manager) lockDirectory() func() {
+	manager.mu.Lock()
+	path := filepath.Clean(manager.options.Directory.Path())
+	lockValue, _ := backupDirectoryLocks.LoadOrStore(path, &sync.Mutex{})
+	directoryLock := lockValue.(*sync.Mutex)
+	directoryLock.Lock()
+	return func() {
+		directoryLock.Unlock()
+		manager.mu.Unlock()
+	}
+}
+
 type ArchiveInfo struct {
 	Filename  string    `json:"filename"`
 	SizeBytes int64     `json:"size_bytes"`
@@ -160,8 +174,8 @@ func (manager *Manager) Create(ctx context.Context, password []byte) (ArchiveInf
 	if manager == nil {
 		return ArchiveInfo{}, errors.New("backup manager is nil")
 	}
-	manager.mu.Lock()
-	defer manager.mu.Unlock()
+	unlock := manager.lockDirectory()
+	defer unlock()
 	now := manager.options.Now().UTC()
 	files, err := manager.options.Snapshot(ctx, now)
 	if err != nil {
@@ -377,9 +391,14 @@ func (manager *Manager) forArchivePath(path string) (*Manager, string, error) {
 }
 
 func (manager *Manager) Delete(ctx context.Context, name string, password []byte) error {
-	if manager == nil || !manager.archiveName(name) || filepath.Base(name) != name {
+	if manager == nil {
+		return errors.New("backup manager is nil")
+	}
+	if !manager.archiveName(name) || filepath.Base(name) != name {
 		return errors.New("invalid backup filename")
 	}
+	unlock := manager.lockDirectory()
+	defer unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -426,8 +445,8 @@ func (manager *Manager) CreateDaily(ctx context.Context, password []byte, retent
 	if manager == nil {
 		return DailyResult{}, errors.New("backup manager is nil")
 	}
-	manager.mu.Lock()
-	defer manager.mu.Unlock()
+	unlock := manager.lockDirectory()
+	defer unlock()
 	now := manager.options.Now().UTC()
 	files, err := manager.options.Snapshot(ctx, now)
 	if err != nil {
@@ -485,8 +504,8 @@ func (manager *Manager) CreateHourly(ctx context.Context, password []byte, reten
 	if manager == nil {
 		return ArchiveInfo{}, errors.New("backup manager is nil")
 	}
-	manager.mu.Lock()
-	defer manager.mu.Unlock()
+	unlock := manager.lockDirectory()
+	defer unlock()
 	now := manager.options.Now().UTC()
 	files, err := manager.options.Snapshot(ctx, now)
 	if err != nil {

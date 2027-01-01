@@ -97,6 +97,15 @@ func TestSecurityMaintenanceRuntimeUsesMetadataAndEncryptedExport(t *testing.T) 
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("export mode = %v, error = %v", info, err)
 	}
+	var auditAction, auditTarget, auditDetails string
+	if err := store.Read(ctx, func(query database.ReadQuerier) error {
+		return query.QueryRowContext(ctx, "SELECT action, target_id, details FROM audit_log WHERE action = 'security.report_exported' ORDER BY id DESC LIMIT 1").Scan(&auditAction, &auditTarget, &auditDetails)
+	}); err != nil {
+		t.Fatalf("read security report export audit: %v", err)
+	}
+	if auditAction != "security.report_exported" || auditTarget != trackingID || strings.Contains(auditDetails, "encrypted-report-body") {
+		t.Fatalf("security report export audit leaked content or missed target: action=%q target=%q details=%q", auditAction, auditTarget, auditDetails)
+	}
 	var notified bool
 	runtime.SendStatusNotice = func(_ context.Context, gotID, status, cve string) (bool, error) {
 		notified = gotID == trackingID && status == "triaged" && cve == "CVE-2026-1234"
@@ -177,5 +186,8 @@ func TestRunMaintenanceRoutesHelpAndRejectsInvalidUsage(t *testing.T) {
 	}
 	if err := RunMaintenance([]string{"--maintenance", "test"}); err == nil {
 		t.Fatal("RunMaintenance accepted backup test without backup")
+	}
+	if err := RunMaintenance([]string{"--maintenance", "unknown-command"}); err == nil || ExitCode(err) != 2 {
+		t.Fatalf("RunMaintenance unknown command error = %v, exit = %d; want usage exit 2", err, ExitCode(err))
 	}
 }

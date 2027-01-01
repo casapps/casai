@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -71,30 +72,34 @@ var blockedResearcherKeyPrefixes = []netip.Prefix{
 
 // Options configures the public report form and its delivery path.
 type Options struct {
-	Enabled                 bool
-	EnabledFor              func() bool
-	CurrentValues           func() map[string]any
-	SuccessMessage          string
-	CaptchaProvider         string
-	CaptchaSiteKey          string
-	CaptchaSecret           string
-	TemplateDirectory       string
-	InstallationSecret      []byte
-	EncryptionKey           []byte
-	EncryptSecurityReport   func(context.Context, []byte, string) ([]byte, string, error)
-	LogBlocked              func(string, string)
-	LogWarning              func(string)
-	Values                  map[string]any
-	Store                   *database.Store
-	ResolveHost             func(*http.Request) string
-	BuildURL                func(*http.Request, string) (string, bool)
-	RouteExists             func(*http.Request, string) bool
-	LogSecurityReport       func(string, bool, string, string)
-	LogSecurityReportUpdate func(string, string, string)
-	LogInvalidSecurityID    func(string, string, string)
-	AppVersion              string
-	CommitHash              string
-	Send                    func(context.Context, string, string, string, string, string) error
+	Enabled                         bool
+	EnabledFor                      func() bool
+	CurrentValues                   func() map[string]any
+	SMTPRuntime                     *SMTPRuntime
+	SuccessMessage                  string
+	CaptchaProvider                 string
+	CaptchaSiteKey                  string
+	CaptchaSecret                   string
+	TemplateDirectory               string
+	InstallationSecret              []byte
+	PreviousInstallationSecret      []byte
+	PreviousInstallationSecretUntil time.Time
+	EncryptionKey                   []byte
+	EncryptSecurityReport           func(context.Context, []byte, string) ([]byte, string, error)
+	LogBlocked                      func(string, string)
+	LogWarning                      func(string)
+	Values                          map[string]any
+	Store                           *database.Store
+	ResolveHost                     func(*http.Request) string
+	AllowedHosts                    func() []string
+	BuildURL                        func(*http.Request, string) (string, bool)
+	RouteExists                     func(*http.Request, string) bool
+	LogSecurityReport               func(string, bool, string, string)
+	LogSecurityReportUpdate         func(string, string, string)
+	LogInvalidSecurityID            func(string, string, string)
+	AppVersion                      string
+	CommitHash                      string
+	Send                            func(context.Context, string, string, string, string, string) error
 }
 
 // Service implements the HTML and JSON contact form endpoints.
@@ -451,6 +456,11 @@ func (service *Service) API(writer http.ResponseWriter, request *http.Request) {
 		_ = api.WriteError(writer, http.StatusNotFound, "NOT_FOUND", "Resource not found", nil)
 		return
 	}
+	if request.Method == http.MethodHead {
+		writer.Header().Set("Content-Type", "application/json; charset=utf-8")
+		writer.WriteHeader(http.StatusOK)
+		return
+	}
 	if request.Method == http.MethodGet || request.Method == http.MethodHead {
 		page := service.PageFor(request, "en", request.URL.Query().Get("type"))
 		if page.FormToken == "" {
@@ -466,10 +476,6 @@ func (service *Service) API(writer http.ResponseWriter, request *http.Request) {
 			types = append(types, "security")
 		}
 		data := map[string]any{"fields": fields, "captcha": captchaJSON(page.Captcha), "form_token": page.FormToken, "types": types, "security_url": page.SecurityURL, "abuse_email": page.AbuseEmail}
-		if request.Method == http.MethodHead {
-			writer.WriteHeader(http.StatusOK)
-			return
-		}
 		_ = api.WriteSuccess(writer, http.StatusOK, data)
 		return
 	}
@@ -497,6 +503,11 @@ func (service *Service) API(writer http.ResponseWriter, request *http.Request) {
 		_ = api.WriteError(writer, http.StatusBadRequest, "INVALID_JSON", "Request body must contain one JSON object", nil)
 		return
 	}
+	if _, includesWebsite := values["website"]; includesWebsite {
+		service.logBlocked(request, "shape")
+		_ = api.WriteError(writer, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Your message could not be sent", map[string]any{"field": "website"})
+		return
+	}
 	if values["security_id"] != "" && !service.validSecurityID(values["security_id"]) {
 		service.logInvalidSecurityID(request, values["security_id"])
 	}
@@ -514,9 +525,6 @@ func (service *Service) API(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	flag := ""
-	if values["website"] != "" {
-		flag = "d"
-	}
 	fields := normalizedFields(values)
 	if values["step"] != "confirm" {
 		if retry, reason := service.rateCheck(request, values["email"], false); retry > 0 {
@@ -667,10 +675,10 @@ func (service *Service) warnMissingCaptchaKeys() {
 		secret = configured
 	}
 	if strings.TrimSpace(siteKey) == "" {
-		service.options.LogWarning("page.contact.captcha_site_key")
+		service.options.LogWarning("page.contact.captcha.site_key")
 	}
 	if strings.TrimSpace(secret) == "" {
-		service.options.LogWarning("page.contact.captcha_secret_key")
+		service.options.LogWarning("page.contact.captcha.secret_key")
 	}
 }
 
@@ -783,6 +791,15 @@ func (service *Service) deliver(ctx context.Context, request *http.Request, repo
 	if reportType == "privacy" {
 		role = "dpo"
 	}
+	webhookRole := role
+	if role == "dpo" {
+		webhookRole = "general"
+	}
+	webhookSettings := service.values()
+	webhookConfigured := len(resolveWebhookURLs(webhookSettings, webhookRole)) > 0
+	webhookErr := sendConfiguredWebhooks(ctx, webhookSettings, webhookEvent{
+		Role: webhookRole, Event: "contact.report_received", Subject: "Contact form received", Severity: "info", Timestamp: time.Now().UTC(),
+	})
 	recipient := service.resolveEmail(role, service.host(request))
 	if recipient == "" {
 		recipient = service.resolveEmail("general", service.host(request))
@@ -791,14 +808,28 @@ func (service *Service) deliver(ctx context.Context, request *http.Request, repo
 		recipient = service.resolveEmail("admin", service.host(request))
 	}
 	if recipient == "" {
+		if webhookConfigured && webhookErr == nil {
+			return nil
+		}
+		if webhookErr != nil {
+			return webhookErr
+		}
 		return errors.New("contact recipient is unavailable")
 	}
 	if service.options.Send == nil {
-		return service.sendSMTP(ctx, recipient, values["email"], "[casai contact] "+values["subject"], values, reportType)
+		emailErr := service.sendSMTP(ctx, recipient, values["email"], "[casai contact] "+values["subject"], values, reportType)
+		if webhookConfigured && webhookErr == nil {
+			return nil
+		}
+		return errors.Join(webhookErr, emailErr)
 	}
 	subject := "[casai contact] " + strings.ReplaceAll(strings.ReplaceAll(values["subject"], "\r", " "), "\n", " ")
 	body := fmt.Sprintf("Type: %s\nName: %s\nEmail: %s\nReported URL: %s\nReason: %s\nCopyrighted work: %s\nGood-faith statement: %s\nAccuracy statement: %s\nSignature: %s\nRequest kind: %s\nSubject: %s\n\n%s\n", reportType, values["name"], values["email"], values["reported_url"], values["reason"], values["copyrighted_work"], values["good_faith"], values["accuracy"], values["signature"], values["request_kind"], values["subject"], values["message"])
-	return service.options.Send(ctx, recipient, values["email"], subject, body, reportType)
+	emailErr := service.options.Send(ctx, recipient, values["email"], subject, body, reportType)
+	if webhookConfigured && webhookErr == nil {
+		return nil
+	}
+	return errors.Join(webhookErr, emailErr)
 }
 
 func (service *Service) enabled() bool {
@@ -846,28 +877,75 @@ func (service *Service) SendAdminNotice(ctx context.Context, subject, body strin
 }
 
 // AdminNotifier sends operational notices without requiring a database-backed contact service.
-type AdminNotifier struct{ currentValues func() map[string]any }
+type AdminNotifier struct {
+	currentValues func() map[string]any
+	runtime       *SMTPRuntime
+	sendWebhooks  func(context.Context, map[string]any, webhookEvent) error
+}
+
+// Available reports whether the configured or detected SMTP endpoint passed its handshake.
+func (notifier *AdminNotifier) Available(values map[string]any) bool {
+	return notifier != nil && notifier.runtime != nil && notifier.runtime.SMTPAvailability(values)
+}
 
 // NewAdminNotifier creates a notifier that reads current SMTP and recipient settings per send.
-func NewAdminNotifier(currentValues func() map[string]any) *AdminNotifier {
-	return &AdminNotifier{currentValues: currentValues}
+func NewAdminNotifier(currentValues func() map[string]any, runtime ...*SMTPRuntime) *AdminNotifier {
+	notifier := &AdminNotifier{currentValues: currentValues}
+	if len(runtime) > 0 {
+		notifier.runtime = runtime[0]
+	}
+	return notifier
 }
 
 // SendAdminNotice sends a translated, plain-text notice to the configured admin role.
 func (notifier *AdminNotifier) SendAdminNotice(ctx context.Context, subject, body string) error {
+	return notifier.SendAdminEvent(ctx, "server.notice", subject, body)
+}
+
+// SendAdminEvent sends a notice with its originating event identity to configured transports.
+func (notifier *AdminNotifier) SendAdminEvent(ctx context.Context, event, subject, body string) error {
 	if notifier == nil || notifier.currentValues == nil {
 		return errors.New("admin notification settings are unavailable")
 	}
+	if strings.TrimSpace(event) == "" {
+		return errors.New("admin notification event is unavailable")
+	}
 	settings := notifier.currentValues()
+	webhookConfigured := len(resolveWebhookURLs(settings, "admin")) > 0
+	webhookEvent := webhookEvent{
+		Role: "admin", Event: event, Subject: subject, Severity: webhookNoticeSeverity(subject + " " + body), Timestamp: time.Now().UTC(),
+	}
+	var webhookErr error
+	if notifier.sendWebhooks != nil {
+		webhookErr = notifier.sendWebhooks(ctx, settings, webhookEvent)
+	} else {
+		webhookErr = sendConfiguredWebhooks(ctx, settings, webhookEvent)
+	}
 	recipient, _ := nestedValue(settings, "contact", "admin", "email").(string)
 	recipient = strings.TrimSpace(recipient)
 	if recipient == "" {
+		if webhookConfigured && webhookErr == nil {
+			return nil
+		}
+		if webhookErr != nil {
+			return webhookErr
+		}
 		return errors.New("admin notification recipient is unavailable")
 	}
 	if parsed, err := mail.ParseAddress(recipient); err != nil || parsed.Address != recipient {
+		if webhookConfigured && webhookErr == nil {
+			return nil
+		}
+		if webhookErr != nil {
+			return webhookErr
+		}
 		return errors.New("admin notification recipient is invalid")
 	}
-	return sendSMTPText(settings, ctx, recipient, "", subject, body)
+	emailErr := sendSMTPTextWithRuntime(settings, ctx, recipient, "", subject, body, notifier.runtime)
+	if webhookConfigured && webhookErr == nil {
+		return nil
+	}
+	return errors.Join(webhookErr, emailErr)
 }
 
 func (service *Service) logBlocked(request *http.Request, reason string) {
@@ -889,6 +967,12 @@ func (service *Service) BlockedTotal(reason string) uint64 {
 
 func (service *Service) validSecurityID(candidate string) bool {
 	_, valid := security.ValidateSecurityID(service.options.InstallationSecret, candidate, time.Now())
+	if valid {
+		return true
+	}
+	if len(service.options.PreviousInstallationSecret) == 32 && time.Now().Before(service.options.PreviousInstallationSecretUntil) {
+		_, valid = security.ValidateSecurityID(service.options.PreviousInstallationSecret, candidate, time.Now())
+	}
 	return valid
 }
 
@@ -979,6 +1063,16 @@ func (service *Service) storeSecurityReport(ctx context.Context, request *http.R
 	}
 	securityRecipient := service.resolveEmail("security", service.host(request))
 	notified := false
+	webhookSettings := service.values()
+	webhooksConfigured := len(resolveWebhookURLs(webhookSettings, "security")) > 0
+	webhookErr := sendConfiguredWebhooks(ctx, webhookSettings, webhookEvent{
+		Role: "security", Event: "security.report_received", Subject: "Security report received",
+		Severity: securityReportWebhookSeverity(values["severity"]), TrackingID: trackingID,
+		Component: sanitizeComponent(service.reportComponent(values)), Timestamp: time.Now().UTC(),
+	})
+	if webhooksConfigured && webhookErr == nil {
+		notified = true
+	}
 	if securityRecipient != "" {
 		if sendErr := service.sendEncryptedSecurityReport(ctx, securityRecipient, trackingID, values["vulnerability_summary"], bodyAlgorithm, bodyEncrypted, message); sendErr == nil {
 			notified = true
@@ -1002,6 +1096,17 @@ func (service *Service) storeSecurityReport(ctx context.Context, request *http.R
 	return trackingID, acknowledged, nil
 }
 
+func securityReportWebhookSeverity(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "critical", "high", "error":
+		return "critical"
+	case "medium", "warning":
+		return "warning"
+	default:
+		return "info"
+	}
+}
+
 func (service *Service) sendEncryptedSecurityReport(ctx context.Context, recipient, trackingID, summary, algorithm string, encrypted []byte, notice string) error {
 	subject := "[casai security] " + sanitizeComponent(summary) + " (" + trackingID + ")"
 	if service.options.Send != nil {
@@ -1012,14 +1117,14 @@ func (service *Service) sendEncryptedSecurityReport(ctx context.Context, recipie
 	if algorithm == "aes-256-gcm" {
 		filename = "security-report.enc"
 	}
-	return sendSMTPAttachment(service.values(), ctx, recipient, subject, notice, filename, encrypted)
+	return sendSMTPAttachmentWithRuntime(service.values(), ctx, recipient, subject, notice, filename, encrypted, service.options.SMTPRuntime)
 }
 
 func (service *Service) sendEncryptedResearcherNotice(ctx context.Context, recipient, subject, ciphertext string) bool {
 	if service.options.Send != nil {
 		return service.options.Send(ctx, recipient, recipient, subject, ciphertext, "security_report_status") == nil
 	}
-	return sendSMTPAttachment(service.values(), ctx, recipient, subject, "An encrypted security report update is attached.", "security-report-status.asc", []byte(ciphertext)) == nil
+	return sendSMTPAttachmentWithRuntime(service.values(), ctx, recipient, subject, "An encrypted security report update is attached.", "security-report-status.asc", []byte(ciphertext), service.options.SMTPRuntime) == nil
 }
 
 // UpdateSecurityReport validates and commits an operator's report workflow update.
@@ -1195,11 +1300,22 @@ func (service *Service) SendSecurityReportStatusNotice(ctx context.Context, trac
 	if err != nil {
 		return false, err
 	}
+	webhookSettings := service.values()
+	if len(resolveWebhookURLs(webhookSettings, "security")) > 0 {
+		eventName := "security.report_status_updated"
+		if cveID != "" {
+			eventName = "security.cve_assigned"
+		}
+		_ = sendConfiguredWebhooks(ctx, webhookSettings, webhookEvent{
+			Role: "security", Event: eventName, Subject: "Security report status: " + status,
+			Severity: webhookNoticeSeverity(status), TrackingID: trackingID, Component: "security report", Timestamp: time.Now().UTC(),
+		})
+	}
 	if len(encryptedContact) == 0 {
 		return false, nil
 	}
 	if service.options.Send == nil {
-		smtpHost, _ := nestedValue(service.values(), "notify", "email", "smtp_host").(string)
+		smtpHost, _ := nestedValue(service.values(), "notify", "email", "smtp", "host").(string)
 		if strings.TrimSpace(smtpHost) == "" {
 			return false, nil
 		}
@@ -1999,8 +2115,7 @@ func (service *Service) contentFailureField(request *http.Request, reportType st
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || (host != "" && !strings.EqualFold(parsed.Hostname(), host)) {
 			return key
 		}
-		adminPath, _ := nestedValue(service.values(), "server", "admin_path").(string)
-		if parsed.Path == "" || parsed.Path == "/" || parsed.Path == "/server/contact" || strings.HasPrefix(parsed.Path, "/api/") || (adminPath != "" && (parsed.Path == "/server/"+adminPath || strings.HasPrefix(parsed.Path, "/server/"+adminPath+"/"))) {
+		if parsed.Path == "" || parsed.Path == "/" || parsed.Path == "/server/contact" || strings.HasPrefix(parsed.Path, "/api/") {
 			return key
 		}
 		if reportType == "abuse" || reportType == "dmca" {
@@ -2032,9 +2147,11 @@ func (service *Service) hostAllowed(candidate, requestHost string) bool {
 	if requestHost != "" && strings.EqualFold(strings.TrimSuffix(candidate, "."), strings.TrimSuffix(requestHost, ".")) {
 		return true
 	}
-	for _, configured := range strings.Split(os.Getenv("DOMAIN"), ",") {
-		if strings.EqualFold(strings.TrimSpace(configured), candidate) {
-			return true
+	if service.options.AllowedHosts != nil {
+		for _, configured := range service.options.AllowedHosts() {
+			if strings.EqualFold(strings.TrimSpace(configured), candidate) {
+				return true
+			}
 		}
 	}
 	return false
@@ -2345,60 +2462,80 @@ func (service *Service) sendSMTP(ctx context.Context, recipient, replyTo, subjec
 }
 
 func (service *Service) sendSMTPText(ctx context.Context, recipient, replyTo, subject, body string) error {
-	return sendSMTPText(service.values(), ctx, recipient, replyTo, subject, body)
+	return sendSMTPTextWithRuntime(service.values(), ctx, recipient, replyTo, subject, body, service.options.SMTPRuntime)
 }
 
 func sendSMTPText(settings map[string]any, ctx context.Context, recipient, replyTo, subject, body string) error {
-	host, _ := nestedValue(settings, "notify", "email", "smtp_host").(string)
-	port := "587"
-	if configured := nestedValue(settings, "notify", "email", "smtp_port"); configured != nil && fmt.Sprint(configured) != "" {
-		port = fmt.Sprint(configured)
+	return sendSMTPTextWithRuntime(settings, ctx, recipient, replyTo, subject, body, nil)
+}
+
+// SendTestNotice delivers a synchronous test message to the requested address.
+func SendTestNotice(ctx context.Context, settings map[string]any, recipient, subject, body string, runtime *SMTPRuntime) error {
+	replyTo, _ := nestedValue(settings, "notify", "email", "reply_to").(string)
+	return sendSMTPTextWithRuntime(settings, ctx, recipient, strings.TrimSpace(replyTo), subject, body, runtime)
+}
+
+func sendSMTPTextWithRuntime(settings map[string]any, ctx context.Context, recipient, replyTo, subject, body string, runtime *SMTPRuntime) error {
+	if runtime != nil && !runtime.AvailableFor(settings) {
+		return errors.New("SMTP transport is unavailable")
 	}
-	from, _ := nestedValue(settings, "notify", "email", "from_email").(string)
-	fromName, _ := nestedValue(settings, "notify", "email", "from_name").(string)
-	username, _ := nestedValue(settings, "notify", "email", "smtp_username").(string)
-	password, _ := nestedValue(settings, "notify", "email", "smtp_password").(string)
+	host, port := smtpEndpoint(settings, runtime)
+	from, _ := nestedValue(settings, "notify", "email", "from", "address").(string)
+	fromName, _ := nestedValue(settings, "notify", "email", "from", "name").(string)
+	username, _ := nestedValue(settings, "notify", "email", "smtp", "user").(string)
+	password, _ := nestedValue(settings, "notify", "email", "smtp", "password").(string)
 	if strings.TrimSpace(host) == "" || strings.TrimSpace(from) == "" || strings.ContainsAny(fromName, "\r\n") {
 		return errors.New("SMTP sender is not configured")
 	}
-	if _, err := mail.ParseAddress(from); err != nil {
+	fromAddress, err := mail.ParseAddress(strings.TrimSpace(from))
+	if err != nil || fromAddress.Address != strings.TrimSpace(from) {
 		return errors.New("SMTP sender is invalid")
 	}
-	if _, err := mail.ParseAddress(recipient); err != nil {
+	recipientAddress, err := mail.ParseAddress(recipient)
+	if err != nil || recipientAddress.Address != recipient || strings.ContainsAny(recipient, "\r\n") {
 		return errors.New("contact recipient is invalid")
 	}
 	if replyTo != "" {
-		if _, err := mail.ParseAddress(replyTo); err != nil {
+		replyAddress, err := mail.ParseAddress(replyTo)
+		if err != nil || replyAddress.Address != replyTo || strings.ContainsAny(replyTo, "\r\n") {
 			return errors.New("contact reply address is invalid")
 		}
+	}
+	if strings.TrimSpace(subject) == "" || strings.ContainsAny(subject, "\r\n") || strings.TrimSpace(body) == "" {
+		return errors.New("contact mail subject and plain-text body are required")
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	formattedFrom := from
-	if strings.TrimSpace(fromName) != "" {
-		formattedFrom = (&mail.Address{Name: fromName, Address: from}).String()
+	message, err := buildSMTPMessage(settings, recipient, replyTo, subject, body, "", nil, from, fromName)
+	if err != nil {
+		return err
 	}
-	replyHeader := ""
-	if replyTo != "" {
-		replyHeader = "Reply-To: " + replyTo + "\r\n"
-	}
-	message := []byte("From: " + formattedFrom + "\r\n" + replyHeader + "To: " + recipient + "\r\nSubject: " + strings.ReplaceAll(strings.ReplaceAll(subject, "\r", " "), "\n", " ") + "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + body)
 	return sendSMTPMessage(settings, ctx, recipient, from, host, port, username, password, message)
 }
 
-func sendSMTPAttachment(settings map[string]any, ctx context.Context, recipient, subject, notice, filename string, attachment []byte) error {
+func sendSMTPAttachmentWithRuntime(settings map[string]any, ctx context.Context, recipient, subject, notice, filename string, attachment []byte, runtime *SMTPRuntime) error {
+	if runtime != nil && !runtime.AvailableFor(settings) {
+		return errors.New("SMTP transport is unavailable")
+	}
+	if strings.TrimSpace(notice) == "" || strings.ContainsAny(subject, "\r\n") || strings.TrimSpace(subject) == "" {
+		return errors.New("contact mail subject and plain-text body are required")
+	}
+	alternativeBoundary, alternativeBody, err := buildSMTPAlternativeBody(notice)
+	if err != nil {
+		return err
+	}
 	boundary := "casai-" + strconv.FormatInt(time.Now().UnixNano(), 16)
 	var body strings.Builder
 	writer := multipart.NewWriter(&body)
 	if err := writer.SetBoundary(boundary); err != nil {
 		return err
 	}
-	part, err := writer.CreatePart(map[string][]string{"Content-Type": {"text/plain; charset=UTF-8"}})
+	part, err := writer.CreatePart(map[string][]string{"Content-Type": {"multipart/alternative; boundary=\"" + alternativeBoundary + "\""}})
 	if err != nil {
 		return err
 	}
-	if _, err := io.WriteString(part, notice); err != nil {
+	if _, err := io.WriteString(part, alternativeBody); err != nil {
 		return err
 	}
 	part, err = writer.CreatePart(map[string][]string{"Content-Type": {"application/octet-stream"}, "Content-Disposition": {"attachment; filename=\"" + filename + "\""}, "Content-Transfer-Encoding": {"base64"}})
@@ -2415,30 +2552,200 @@ func sendSMTPAttachment(settings map[string]any, ctx context.Context, recipient,
 	if err := writer.Close(); err != nil {
 		return err
 	}
-	host, _ := nestedValue(settings, "notify", "email", "smtp_host").(string)
-	port := "587"
-	if configured := nestedValue(settings, "notify", "email", "smtp_port"); configured != nil && fmt.Sprint(configured) != "" {
-		port = fmt.Sprint(configured)
-	}
-	from, _ := nestedValue(settings, "notify", "email", "from_email").(string)
-	fromName, _ := nestedValue(settings, "notify", "email", "from_name").(string)
-	username, _ := nestedValue(settings, "notify", "email", "smtp_username").(string)
-	password, _ := nestedValue(settings, "notify", "email", "smtp_password").(string)
+	host, port := smtpEndpoint(settings, runtime)
+	from, _ := nestedValue(settings, "notify", "email", "from", "address").(string)
+	fromName, _ := nestedValue(settings, "notify", "email", "from", "name").(string)
+	username, _ := nestedValue(settings, "notify", "email", "smtp", "user").(string)
+	password, _ := nestedValue(settings, "notify", "email", "smtp", "password").(string)
 	if strings.TrimSpace(host) == "" || strings.TrimSpace(from) == "" || strings.ContainsAny(fromName, "\r\n") {
 		return errors.New("SMTP sender is not configured")
 	}
-	if _, err := mail.ParseAddress(from); err != nil {
+	fromAddress, err := mail.ParseAddress(strings.TrimSpace(from))
+	if err != nil || fromAddress.Address != strings.TrimSpace(from) {
 		return errors.New("SMTP sender is invalid")
 	}
-	if _, err := mail.ParseAddress(recipient); err != nil {
+	recipientAddress, err := mail.ParseAddress(recipient)
+	if err != nil || recipientAddress.Address != recipient || strings.ContainsAny(recipient, "\r\n") {
 		return errors.New("contact recipient is invalid")
 	}
-	formattedFrom := from
-	if strings.TrimSpace(fromName) != "" {
-		formattedFrom = (&mail.Address{Name: fromName, Address: from}).String()
+	message, err := buildSMTPMessage(settings, recipient, "", subject, notice, "multipart/mixed; boundary=\""+boundary+"\"", []byte(body.String()), from, fromName)
+	if err != nil {
+		return err
 	}
-	message := []byte("From: " + formattedFrom + "\r\nTo: " + recipient + "\r\nSubject: " + strings.ReplaceAll(strings.ReplaceAll(subject, "\r", " "), "\n", " ") + "\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"" + boundary + "\"\r\n\r\n" + body.String())
 	return sendSMTPMessage(settings, ctx, recipient, from, host, port, username, password, message)
+}
+
+func buildSMTPMessage(settings map[string]any, recipient, replyTo, subject, plainBody, contentType string, body []byte, from, fromName string) ([]byte, error) {
+	if strings.TrimSpace(subject) == "" || strings.ContainsAny(subject, "\r\n") || strings.TrimSpace(plainBody) == "" || strings.ContainsAny(fromName, "\r\n") {
+		return nil, errors.New("SMTP message headers and plain-text body are required")
+	}
+	fromAddress, err := mail.ParseAddress(strings.TrimSpace(from))
+	if err != nil || fromAddress.Address != strings.TrimSpace(from) {
+		return nil, errors.New("SMTP sender is invalid")
+	}
+	toAddress, err := mail.ParseAddress(recipient)
+	if err != nil || toAddress.Address != recipient || strings.ContainsAny(recipient, "\r\n") {
+		return nil, errors.New("SMTP recipient is invalid")
+	}
+	formattedFrom := (&mail.Address{Name: fromName, Address: from}).String()
+	replyHeader := ""
+	if replyTo != "" {
+		address, parseErr := mail.ParseAddress(replyTo)
+		if parseErr != nil || address.Address != replyTo || strings.ContainsAny(replyTo, "\r\n") {
+			return nil, errors.New("SMTP reply address is invalid")
+		}
+		replyHeader = "Reply-To: " + address.String() + "\r\n"
+	}
+	fqdn := fromAddress.Address[strings.LastIndex(fromAddress.Address, "@")+1:]
+	if !validSMTPDomain(fqdn) {
+		return nil, errors.New("SMTP message FQDN is invalid")
+	}
+	var messageID [16]byte
+	if _, err := rand.Read(messageID[:]); err != nil {
+		return nil, errors.New("could not create SMTP message ID")
+	}
+	encodedSubject := encodeRFC2047Subject(subject)
+	for _, header := range []string{formattedFrom, recipient, encodedSubject, fqdn} {
+		if strings.ContainsAny(header, "\r\n") || len(header) > 900 {
+			return nil, errors.New("SMTP message header is invalid or too long")
+		}
+	}
+	if contentType == "" {
+		boundary, alternativeBody, err := buildSMTPAlternativeBody(plainBody)
+		if err != nil {
+			return nil, err
+		}
+		contentType = "multipart/alternative; boundary=\"" + boundary + "\""
+		body = []byte(alternativeBody)
+	}
+	if len(body) == 0 {
+		return nil, errors.New("SMTP message body is empty")
+	}
+	date := time.Now().Format("Mon, 02 Jan 2006 15:04:05 -0700")
+	var message strings.Builder
+	message.WriteString("From: " + formattedFrom + "\r\n")
+	message.WriteString("To: " + recipient + "\r\n")
+	message.WriteString(replyHeader)
+	message.WriteString(foldSMTPHeader("Subject", encodedSubject))
+	message.WriteString("Date: " + date + "\r\n")
+	message.WriteString("Message-ID: <" + hex.EncodeToString(messageID[:]) + "@" + fqdn + ">\r\n")
+	message.WriteString("MIME-Version: 1.0\r\nAuto-Submitted: auto-generated\r\nContent-Type: " + contentType + "\r\n\r\n")
+	message.Write(body)
+	return []byte(message.String()), nil
+}
+
+func buildSMTPAlternativeBody(plainBody string) (string, string, error) {
+	if strings.TrimSpace(plainBody) == "" {
+		return "", "", errors.New("SMTP plain-text body is empty")
+	}
+	var randomBoundary [12]byte
+	if _, err := rand.Read(randomBoundary[:]); err != nil {
+		return "", "", errors.New("could not create SMTP MIME boundary")
+	}
+	boundary := "casai-alt-" + hex.EncodeToString(randomBoundary[:])
+	var body strings.Builder
+	writer := multipart.NewWriter(&body)
+	if err := writer.SetBoundary(boundary); err != nil {
+		return "", "", err
+	}
+	for _, part := range []struct {
+		contentType string
+		content     string
+	}{
+		{"text/plain; charset=UTF-8", plainBody},
+		{"text/html; charset=UTF-8", "<!doctype html><html><body><pre>" + html.EscapeString(plainBody) + "</pre></body></html>"},
+	} {
+		encoded, err := writer.CreatePart(map[string][]string{"Content-Type": {part.contentType}, "Content-Transfer-Encoding": {"base64"}})
+		if err != nil {
+			return "", "", err
+		}
+		payload := base64.StdEncoding.EncodeToString([]byte(part.content))
+		for start := 0; start < len(payload); start += 76 {
+			end := min(start+76, len(payload))
+			if _, err := io.WriteString(encoded, payload[start:end]+"\r\n"); err != nil {
+				return "", "", err
+			}
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return "", "", err
+	}
+	return boundary, body.String(), nil
+}
+
+func validSMTPDomain(domain string) bool {
+	if len(domain) < 1 || len(domain) > 253 || strings.ContainsAny(domain, " \t\r\n") {
+		return false
+	}
+	for _, label := range strings.Split(domain, ".") {
+		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return false
+		}
+		for _, char := range label {
+			validCharacter := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '-'
+			if !validCharacter {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func encodeRFC2047Subject(subject string) string {
+	if isASCII(subject) {
+		return subject
+	}
+	var chunks []string
+	var current strings.Builder
+	for _, character := range subject {
+		if current.Len()+len(string(character)) > 24 {
+			chunks = append(chunks, mime.QEncoding.Encode("UTF-8", current.String()))
+			current.Reset()
+		}
+		current.WriteRune(character)
+	}
+	if current.Len() > 0 {
+		chunks = append(chunks, mime.QEncoding.Encode("UTF-8", current.String()))
+	}
+	return strings.Join(chunks, " ")
+}
+
+func isASCII(value string) bool {
+	for _, character := range value {
+		if character > 0x7e || character < 0x20 {
+			return false
+		}
+	}
+	return true
+}
+
+func foldSMTPHeader(name, value string) string {
+	const lineLimit = 78
+	var header strings.Builder
+	line := name + ":"
+	for _, word := range strings.Fields(value) {
+		separator := " "
+		if len(line)+len(separator)+len(word) > lineLimit && line != name+":" {
+			header.WriteString(line + "\r\n")
+			line = " " + word
+			continue
+		}
+		line += separator + word
+	}
+	header.WriteString(line + "\r\n")
+	return header.String()
+}
+
+func smtpEndpoint(settings map[string]any, runtime *SMTPRuntime) (string, string) {
+	if runtime != nil {
+		return runtime.endpoint(settings)
+	}
+	host, _ := nestedValue(settings, "notify", "email", "smtp", "host").(string)
+	port := "587"
+	if configured := nestedValue(settings, "notify", "email", "smtp", "port"); configured != nil && fmt.Sprint(configured) != "" {
+		port = fmt.Sprint(configured)
+	}
+	return host, port
 }
 
 func sendSMTPMessage(settings map[string]any, ctx context.Context, recipient, from, host, port, username, password string, message []byte) error {
@@ -2447,36 +2754,56 @@ func sendSMTPMessage(settings map[string]any, ctx context.Context, recipient, fr
 		auth = smtp.PlainAuth("", username, password, host)
 	}
 	address := net.JoinHostPort(host, port)
-	mode, _ := nestedValue(settings, "notify", "email", "smtp_tls").(string)
+	mode, _ := nestedValue(settings, "notify", "email", "smtp", "tls", "mode").(string)
 	mode = strings.ToLower(strings.TrimSpace(mode))
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	var connection net.Conn
-	var err error
-	if mode == "tls" {
-		connection, err = tls.DialWithDialer(dialer, "tcp", address, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
-	} else {
-		connection, err = dialer.DialContext(ctx, "tcp", address)
+	configuredHost, _ := nestedValue(settings, "notify", "email", "smtp", "host").(string)
+	configuredPrivateIP := strings.TrimSpace(configuredHost) != "" && strings.TrimSpace(configuredHost) == host
+	if ctx == nil {
+		return errors.New("contact mail context is required")
 	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	connection, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
 		return errors.New("could not connect to contact mail server")
 	}
 	defer func() { _ = connection.Close() }()
-	_ = connection.SetDeadline(time.Now().Add(10 * time.Second))
+	deadline := time.Now().Add(10 * time.Second)
+	if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
+		deadline = contextDeadline
+	}
+	if err := connection.SetDeadline(deadline); err != nil {
+		return errors.New("could not set contact mail session deadline")
+	}
+	stopOnCancel := context.AfterFunc(ctx, func() { _ = connection.Close() })
+	defer stopOnCancel()
+	implicitTLS := mode == "tls" || mode == "auto" && port == "465"
+	if implicitTLS {
+		tlsConnection := tls.Client(connection, smtpTLSConfig(host, configuredPrivateIP))
+		if err := tlsConnection.HandshakeContext(ctx); err != nil {
+			return errors.New("contact mail TLS negotiation failed")
+		}
+		connection = tlsConnection
+	}
 	client, err := smtp.NewClient(connection, host)
 	if err != nil {
 		return errors.New("could not start contact mail session")
 	}
 	defer func() { _ = client.Close() }()
-	if mode == "starttls" || mode == "auto" {
+	tlsEstablished := implicitTLS
+	if mode == "starttls" || mode == "auto" && port != "465" {
 		if ok, _ := client.Extension("STARTTLS"); ok {
-			if err := client.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}); err != nil {
+			if err := client.StartTLS(smtpTLSConfig(host, configuredPrivateIP)); err != nil {
 				return errors.New("contact mail TLS negotiation failed")
 			}
+			tlsEstablished = true
 		} else if mode == "starttls" {
 			return errors.New("contact mail server does not support required TLS")
 		}
 	}
 	if auth != nil {
+		if mode == "auto" && !tlsEstablished {
+			return errors.New("contact mail authentication requires TLS")
+		}
 		if ok, _ := client.Extension("AUTH"); !ok {
 			return errors.New("contact mail server does not support configured authentication")
 		}

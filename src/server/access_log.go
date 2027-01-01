@@ -95,6 +95,21 @@ func redactConfiguredText(value string, secrets []string) string {
 	return value
 }
 
+func safeDatabaseError(err error, values map[string]any) string {
+	return safeOperatorError(err, values, "database health probe failed")
+}
+
+func safeOperatorError(err error, values map[string]any, fallback string) string {
+	if err == nil {
+		return fallback
+	}
+	message := strings.TrimSpace(redactConfiguredText(err.Error(), configuredSecretValues(values)))
+	if message == "" {
+		return fallback
+	}
+	return message
+}
+
 func safeLogFileName(name, fallback string) string {
 	if name == "" {
 		return fallback

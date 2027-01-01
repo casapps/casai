@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/casapps/casai/src/server/auth"
 )
@@ -135,37 +136,6 @@ func TestRegistryPathMethodHelpers(t *testing.T) {
 	}
 }
 
-func TestGraphQLTypesForJSONSchemas(t *testing.T) {
-	tests := []struct {
-		name   string
-		schema DataSchema
-		want   string
-	}{
-		{"string", DataSchema{Type: "string"}, "String"},
-		{"boolean", DataSchema{Type: "boolean"}, "Boolean"},
-		{"integer", DataSchema{Type: "integer"}, "Int"},
-		{"signed integer", DataSchema{Type: "integer", Format: "int64"}, "Int64"},
-		{"unsigned integer", DataSchema{Type: "integer", Format: "uint64"}, "UInt64"},
-		{"number", DataSchema{Type: "number"}, "Float"},
-		{"array", DataSchema{Type: "array", Items: &DataSchema{Type: "string"}}, "[String]"},
-		{"invalid array", DataSchema{Type: "array"}, ""},
-		{"unsupported", DataSchema{Type: "unknown"}, ""},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if got := graphQLType(test.schema).Expression; got != test.want {
-				t.Fatalf("graphQLType() = %q, want %q", got, test.want)
-			}
-		})
-	}
-	if got := schemaTypeSuffix(DataSchema{}); got != "Document" {
-		t.Fatalf("empty schema suffix = %q", got)
-	}
-	if got := schemaTypeSuffix(DataSchema{Type: "integer", Format: "int64"}); got != "Integerint64" {
-		t.Fatalf("formatted schema suffix = %q", got)
-	}
-}
-
 func TestWriteNegotiatedErrorUsesCanonicalEnvelope(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/status.txt", nil)
 	response := httptest.NewRecorder()
@@ -226,7 +196,14 @@ func (fake *fakeAuthenticator) AuthenticateBearer(header string) (auth.Actor, er
 
 func TestRegistryGETHEADAndBearerRules(t *testing.T) {
 	credential := &fakeAuthenticator{actor: auth.Actor{Kind: auth.KindOperator, Subject: "operator"}}
-	registry := NewRegistry(Options{ProjectName: "casai", Authenticator: credential})
+	var failureReason string
+	registry := NewRegistry(Options{
+		ProjectName:   "casai",
+		Authenticator: credential,
+		AuthenticationFailure: func(request *http.Request, reason string) {
+			failureReason = reason + " " + request.URL.Path
+		},
+	})
 	var calls int
 	get := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -268,6 +245,9 @@ func TestRegistryGETHEADAndBearerRules(t *testing.T) {
 	if recorder.Code != http.StatusUnauthorized || recorder.Header().Get("WWW-Authenticate") != `Bearer realm="casai", error="invalid_token"` || strings.Contains(recorder.Body.String(), "Bearer invalid") {
 		t.Fatalf("invalid auth result: status=%d header=%q body=%q", recorder.Code, recorder.Header().Get("WWW-Authenticate"), recorder.Body.String())
 	}
+	if failureReason != "invalid_or_unrecognized_credential /api/v1/server/tokens" {
+		t.Fatalf("credential-free auth failure log context = %q", failureReason)
+	}
 }
 
 func TestRegistryAppliesAuthenticationRateLimitToBearerFailure(t *testing.T) {
@@ -293,6 +273,48 @@ func TestRegistryAppliesAuthenticationRateLimitToBearerFailure(t *testing.T) {
 	}
 	if !reflect.DeepEqual(attempts, []bool{false, true}) {
 		t.Fatalf("authentication callbacks = %#v", attempts)
+	}
+}
+
+func TestRegistryPadsBearerSuccessAndFailureToResponseFloor(t *testing.T) {
+	var elapsed []time.Duration
+	for _, scenario := range []struct {
+		name       string
+		credential *fakeAuthenticator
+		wantStatus int
+	}{
+		{name: "failure", credential: &fakeAuthenticator{err: auth.ErrInvalidCredential}, wantStatus: http.StatusUnauthorized},
+		{name: "success", credential: &fakeAuthenticator{actor: auth.Actor{Kind: auth.KindOperator, Subject: "operator"}}, wantStatus: http.StatusOK},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			registry := NewRegistry(Options{Authenticator: scenario.credential})
+			fakeNow := time.Date(2026, time.December, 30, 12, 0, 0, 0, time.UTC)
+			registry.now = func() time.Time { return fakeNow }
+			registry.sleep = func(duration time.Duration) { fakeNow = fakeNow.Add(duration) }
+			if err := registry.Register(Route{
+				Path: "/api/v1/private", Method: http.MethodGet, Auth: AuthBearer,
+				Handler:     http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) { writer.WriteHeader(http.StatusOK) }),
+				HeadHandler: http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) { writer.WriteHeader(http.StatusOK) }),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/private", nil)
+			request.Header.Set("Authorization", "Bearer token")
+			response := httptest.NewRecorder()
+			started := fakeNow
+			registry.Handler().ServeHTTP(response, request)
+			responseElapsed := fakeNow.Sub(started)
+			if responseElapsed < 100*time.Millisecond {
+				t.Fatalf("%s bearer response took %s, want the 100ms floor", scenario.name, responseElapsed)
+			}
+			elapsed = append(elapsed, responseElapsed)
+			if response.Code != scenario.wantStatus {
+				t.Fatalf("%s bearer response status = %d, want %d", scenario.name, response.Code, scenario.wantStatus)
+			}
+		})
+	}
+	if len(elapsed) != 2 || elapsed[0]-elapsed[1] > 25*time.Millisecond || elapsed[1]-elapsed[0] > 25*time.Millisecond {
+		t.Fatalf("same-endpoint authentication outcomes differ by more than 25ms: %#v", elapsed)
 	}
 }
 
@@ -395,105 +417,6 @@ func TestRegisterHealthRoutesFormatsAndAlias(t *testing.T) {
 		if recorder.Code != http.StatusOK || recorder.Header().Get("Content-Type") != test.wantType || recorder.Body.String() != test.wantBody {
 			t.Fatalf("%s got status=%d content-type=%q body=%q", test.path, recorder.Code, recorder.Header().Get("Content-Type"), recorder.Body.String())
 		}
-	}
-}
-
-func TestGeneratedOpenAPIAndGraphQLProjection(t *testing.T) {
-	registry := NewRegistry(Options{ProjectName: "casai", Version: "1.2.3", APIVersion: "v1"})
-	if err := registry.RegisterTemplateRoutes(); err != nil {
-		t.Fatal(err)
-	}
-	if err := registry.RegisterHealthRoutes(fakeHealthProvider{data: map[string]string{"status": "healthy"}, text: "status: healthy"}); err != nil {
-		t.Fatal(err)
-	}
-	routes := registry.Routes()
-	openAPI, err := BuildOpenAPI(routes, OpenAPIOptions{Title: "casai", Version: "1.2.3", ServerURL: "https://example.test", APIVersion: "v1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var document map[string]any
-	if err := json.Unmarshal(openAPI, &document); err != nil {
-		t.Fatal(err)
-	}
-	paths := document["paths"].(map[string]any)
-	if paths["/api/v1/server/healthz"] == nil || paths["/api/healthz"] == nil || paths["/api/v1/server/healthz.txt"] == nil {
-		t.Fatalf("generated OpenAPI missing template paths: %#v", paths)
-	}
-	fields, err := BuildGraphQLFields(routes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fieldNames := make([]string, 0, len(fields))
-	for _, field := range fields {
-		fieldNames = append(fieldNames, field.Name)
-	}
-	if !reflect.DeepEqual(fieldNames, []string{"apiRoot", "autodiscover", "health"}) {
-		t.Fatalf("GraphQL fields = %#v", fieldNames)
-	}
-	schema, err := RenderGraphQLSchema(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(schema, "health: Health") || !strings.Contains(schema, "type DiscoveryData") || strings.Contains(schema, "healthText") {
-		t.Fatalf("unexpected generated GraphQL schema: %s", schema)
-	}
-}
-
-func TestGraphQLNestedObjectNamesAreContextualAndCollisionsFail(t *testing.T) {
-	data := DataSchema{Type: "object", Title: "SampleData", Properties: map[string]DataSchema{
-		"first":  {Type: "object", Properties: map[string]DataSchema{"detail": {Type: "object", Properties: map[string]DataSchema{"value": {Type: "string"}}}}},
-		"second": {Type: "object", Properties: map[string]DataSchema{"detail": {Type: "object", Properties: map[string]DataSchema{"active": {Type: "boolean"}}}}},
-	}}
-	route := Route{Path: "/api/v1/sample", Method: http.MethodGet, Handler: http.NotFoundHandler(), HeadHandler: http.NotFoundHandler(), Contract: APIContract{
-		OperationID: "getSample",
-		Responses:   map[string]ResponseContract{"200": {Schema: DataSchema{Type: "object", Properties: map[string]DataSchema{"data": data}}}},
-	}}
-	fields, err := BuildGraphQLFields([]Route{route})
-	if err != nil {
-		t.Fatal(err)
-	}
-	schema, err := RenderGraphQLSchema(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"type SampleDataFirst {", "type SampleDataFirstDetail {", "type SampleDataSecond {", "type SampleDataSecondDetail {"} {
-		if !strings.Contains(schema, name) {
-			t.Errorf("generated GraphQL schema lacks contextual type %q: %s", name, schema)
-		}
-	}
-	if strings.Contains(schema, "type Object {") {
-		t.Fatalf("generated GraphQL schema contains generic nested type: %s", schema)
-	}
-
-	conflicting := data
-	conflicting.Properties = map[string]DataSchema{
-		"first":  {Type: "object", Title: "Shared", Properties: map[string]DataSchema{"value": {Type: "string"}}},
-		"second": {Type: "object", Title: "Shared", Properties: map[string]DataSchema{"active": {Type: "boolean"}}},
-	}
-	route.Contract.Responses["200"] = ResponseContract{Schema: DataSchema{Type: "object", Properties: map[string]DataSchema{"data": conflicting}}}
-	fields, err = BuildGraphQLFields([]Route{route})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = RenderGraphQLSchema(fields); err == nil {
-		t.Fatal("conflicting GraphQL type names were accepted")
-	}
-}
-
-func TestFilterServedOpenAPI(t *testing.T) {
-	source := []byte(`{"openapi":"3.1.0","info":{"title":"x","version":"1"},"paths":{"/always":{"get":{"operationId":"getAlways","responses":{"200":{"description":"ok"}}}},"/conditional":{"get":{"operationId":"getConditional","x-mounted-when":"feature.enabled","responses":{"200":{"description":"ok"}}}},"/private":{"get":{"operationId":"getPrivate","x-listed":false,"responses":{"200":{"description":"ok"}}}}}}`)
-	filtered, err := FilterServedOpenAPI(source, map[string]bool{"feature.enabled": true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var document struct {
-		Paths map[string]any `json:"paths"`
-	}
-	if err := json.Unmarshal(filtered, &document); err != nil {
-		t.Fatal(err)
-	}
-	if document.Paths["/always"] == nil || document.Paths["/conditional"] == nil || document.Paths["/private"] != nil {
-		t.Fatalf("incorrect served path set: %#v", document.Paths)
 	}
 }
 

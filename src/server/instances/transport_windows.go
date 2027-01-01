@@ -101,12 +101,12 @@ func (server *UserBroker) accept() {
 			_ = pipe.Close()
 			continue
 		}
-		username, err := verifyNamedPipePeer(windows.Handle(pipe.Fd()), server.ownerSID)
+		username, uid, err := verifyNamedPipePeer(windows.Handle(pipe.Fd()), server.ownerSID)
 		if err != nil {
 			_ = pipe.Close()
 			continue
 		}
-		go server.broker.ServeConn(pipe, username)
+		go server.broker.serveConnWithUID(pipe, username, uid)
 	}
 }
 
@@ -135,29 +135,33 @@ func createPipe(pipeName string) (*os.File, error) {
 	return os.NewFile(uintptr(pipe), pipeName), nil
 }
 
-func verifyNamedPipePeer(pipe windows.Handle, allowedSID string) (string, error) {
+func verifyNamedPipePeer(pipe windows.Handle, allowedSID string) (string, string, error) {
 	impersonate := windows.NewLazySystemDLL("advapi32.dll").NewProc("ImpersonateNamedPipeClient")
 	if err := impersonate.Find(); err != nil {
-		return "", err
+		return "", "", err
 	}
 	result, _, callErr := impersonate.Call(uintptr(pipe))
 	if result == 0 {
-		return "", callErr
+		return "", "", callErr
 	}
 	defer func() { _ = windows.RevertToSelf() }()
 	var token windows.Token
 	if err := windows.OpenThreadToken(windows.CurrentThread(), windows.TOKEN_QUERY, true, &token); err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer token.Close()
 	peer, err := token.GetTokenUser()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if allowedSID != "" && !strings.EqualFold(peer.User.Sid.String(), allowedSID) {
-		return "", errors.New("named pipe peer is not the current user")
+		return "", "", errors.New("named pipe peer is not the current user")
 	}
-	return usernameForSID(peer.User.Sid)
+	username, err := usernameForSID(peer.User.Sid)
+	if err != nil {
+		return "", "", err
+	}
+	return username, peer.User.Sid.String(), nil
 }
 
 func usernameForSID(sid *windows.SID) (string, error) {
@@ -212,7 +216,7 @@ func (socket *InstanceSocket) accept() {
 			_ = pipe.Close()
 			continue
 		}
-		username, err := verifyNamedPipePeer(windows.Handle(pipe.Fd()), socket.ownerSID)
+		username, _, err := verifyNamedPipePeer(windows.Handle(pipe.Fd()), socket.ownerSID)
 		if err != nil {
 			_ = pipe.Close()
 			continue

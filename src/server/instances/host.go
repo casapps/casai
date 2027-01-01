@@ -17,16 +17,33 @@ type InstanceProcess interface {
 	Close() error
 }
 
+type ProjectRequestHandler interface {
+	HandleProjectRequest(method string, params json.RawMessage) (any, error)
+	CloseProjectRequests() error
+}
+
 type InstanceHost struct {
 	Name      string
 	Owner     string
 	Process   InstanceProcess
+	Project   ProjectRequestHandler
 	OnClose   func()
 	mu        sync.Mutex
 	streams   map[string]*instanceStream
 	closed    bool
 	closeOnce sync.Once
 	closeErr  error
+}
+
+func (host *InstanceHost) SetProjectRequestHandler(handler ProjectRequestHandler) {
+	if host == nil {
+		return
+	}
+	host.mu.Lock()
+	if !host.closed {
+		host.Project = handler
+	}
+	host.mu.Unlock()
 }
 
 type instanceStream struct {
@@ -173,6 +190,25 @@ func (host *InstanceHost) handle(connection io.ReadWriteCloser, call request) (a
 		}
 		return map[string]any{"closed": true}, nil, true
 	default:
+		if strings.HasPrefix(call.Method, "agent.workspace.") {
+			var params map[string]json.RawMessage
+			host.mu.Lock()
+			handler := host.Project
+			closed := host.closed
+			host.mu.Unlock()
+			if handler == nil || closed || decodeParams(call.Params, &params) != nil {
+				return nil, &rpcError{Code: -32602, Message: "invalid params"}, false
+			}
+			var name string
+			if json.Unmarshal(params["name"], &name) != nil || name != host.Name {
+				return nil, &rpcError{Code: -32602, Message: "invalid params"}, false
+			}
+			result, err := handler.HandleProjectRequest(call.Method, call.Params)
+			if err != nil {
+				return nil, &rpcError{Code: -32001, Message: "workspace request failed"}, false
+			}
+			return result, nil, false
+		}
 		return nil, &rpcError{Code: -32601, Message: "method not found"}, false
 	}
 }
@@ -266,12 +302,17 @@ func (host *InstanceHost) finish(exitCode *int) {
 		return
 	}
 	host.closed = true
+	project := host.Project
+	host.Project = nil
 	streams := make([]*instanceStream, 0, len(host.streams))
 	for _, stream := range host.streams {
 		streams = append(streams, stream)
 	}
 	host.streams = make(map[string]*instanceStream)
 	host.mu.Unlock()
+	if project != nil {
+		_ = project.CloseProjectRequests()
+	}
 	for _, stream := range streams {
 		stream.writeMu.Lock()
 		host.writeOutput(stream, nil, true, exitCode)

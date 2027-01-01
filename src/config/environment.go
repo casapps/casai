@@ -9,9 +9,8 @@ func EnvironmentOverrides(getenv func(string) string, projectName string, warn f
 	overrides := make(map[string]any)
 	addStringOverride(overrides, "server.port", getenv("PORT"))
 	addStringOverride(overrides, "server.address", getenv("LISTEN"))
-	addStringOverride(overrides, "server.fqdn", getenv("DOMAIN"))
 	addStringOverride(overrides, "data.dir", getenv("DATA_DIR"))
-	addStringOverride(overrides, "log.dir", getenv("LOG_DIR"))
+	addStringOverride(overrides, "logging.dir", getenv("LOG_DIR"))
 	addStringOverride(overrides, "cache.dir", getenv("CACHE_DIR"))
 	addStringOverride(overrides, "backup.dir", getenv("BACKUP_DIR"))
 	addStringOverride(overrides, "provider.api_key", getenv("CASAI_PROVIDER_API_KEY"))
@@ -31,8 +30,8 @@ func EnvironmentOverrides(getenv func(string) string, projectName string, warn f
 	}
 
 	outputPrefix := strings.ToUpper(strings.ReplaceAll(projectName, "-", "_")) + "_OUTPUT_"
-	addStringOverride(overrides, "output.color", getenv(outputPrefix+"COLOR"))
-	addStringOverride(overrides, "output.emoji", getenv(outputPrefix+"EMOJI"))
+	addStringOverride(overrides, "terminal.color", getenv(outputPrefix+"COLOR"))
+	addStringOverride(overrides, "terminal.emoji", getenv(outputPrefix+"EMOJI"))
 	return overrides
 }
 

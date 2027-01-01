@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/casapps/casai/src/common/display"
 	"github.com/casapps/casai/src/config"
@@ -106,7 +108,20 @@ func Run(ctx context.Context, cfg config.ServerConfig) error {
 	if hasArgument(args, "--service") {
 		return server.RunService(args)
 	}
-	if hasArgument(args, "--server") {
+	if hasArgument(args, "--status") {
+		return runServerStatus(ctx, cfg)
+	}
+	if hasArgument(args, "--server") || hasServerStartupFlag(args) {
+		if !hasSystemServerMode(args) {
+			instances := NewLocalInstances(cfg.CLIPaths.SocketDir, nil)
+			broker, err := startLocalInstanceBroker(ctx, cfg.CLIPaths, instances, args)
+			if err != nil {
+				return err
+			}
+			if broker != nil {
+				defer func() { _ = broker.Close() }()
+			}
+		}
 		return server.RunContext(ctx, args)
 	}
 	if exitsBeforeClient(args) || hasClientCommand(args) {
@@ -116,6 +131,59 @@ func Run(ctx context.Context, cfg config.ServerConfig) error {
 		return server.RunContext(ctx, args)
 	}
 	return runNativeClient(ctx, cfg, args, true)
+}
+
+func hasSystemServerMode(args []string) bool {
+	for index, arg := range args {
+		if arg == "--server=system" || arg == "--server" && index+1 < len(args) && args[index+1] == "system" {
+			return true
+		}
+	}
+	return false
+}
+
+func runServerStatus(ctx context.Context, cfg config.ServerConfig) error {
+	instances := NewLocalInstances(cfg.CLIPaths.SocketDir, nil)
+	statusContext, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	document, err := instances.Status(statusContext)
+	if err != nil {
+		return fmt.Errorf("server status did not answer: %w", err)
+	}
+	status, _ := document["status"].(string)
+	if processLine := server.StatusProcessLine(cfg.Args); processLine != "" {
+		if _, err := fmt.Fprintln(os.Stdout, processLine); err != nil {
+			return err
+		}
+	}
+	if serviceLine := server.StatusServiceLine(); serviceLine != "" {
+		if _, err := fmt.Fprintln(os.Stdout, serviceLine); err != nil {
+			return err
+		}
+	}
+	if status != "healthy" {
+		if status == "" {
+			return errors.New("server status returned no health state")
+		}
+		return fmt.Errorf("server health is %s", status)
+	}
+	if encoded, err := json.MarshalIndent(document, "", "  "); err != nil {
+		return fmt.Errorf("format server status: %w", err)
+	} else if _, err := fmt.Fprintln(os.Stdout, string(encoded)); err != nil {
+		return err
+	}
+	return nil
+}
+
+func hasServerStartupFlag(args []string) bool {
+	for _, arg := range args {
+		key, _, _ := strings.Cut(arg, "=")
+		switch key {
+		case "--status", "--daemon", "--mode", "--config", "--data", "--cache", "--log", "--backup", "--pid", "--address", "--port", "--baseurl":
+			return true
+		}
+	}
+	return false
 }
 
 // RunServer starts the server persona without registering native UI surfaces.
@@ -178,7 +246,7 @@ func runNativeClient(ctx context.Context, cfg config.ServerConfig, args []string
 	}
 	var broker io.Closer
 	if surface != "cli" {
-		broker, err = startLocalInstanceBroker(ctx, cfg.CLIPaths, instances)
+		broker, err = startLocalInstanceBroker(ctx, cfg.CLIPaths, instances, cfg.Args)
 		if err != nil {
 			return err
 		}
@@ -227,7 +295,7 @@ func isGUIRegistered() bool {
 	return surfaceRunners.values["gui"] != nil && surfaceRunners.active["gui"]
 }
 
-func startLocalInstanceBroker(ctx context.Context, paths config.CLIPaths, instances *LocalInstances) (io.Closer, error) {
+func startLocalInstanceBroker(ctx context.Context, paths config.CLIPaths, instances *LocalInstances, args []string) (io.Closer, error) {
 	if instances == nil {
 		return nil, errors.New("local instance manager is unavailable")
 	}
@@ -236,7 +304,11 @@ func startLocalInstanceBroker(ctx context.Context, paths config.CLIPaths, instan
 	}
 	brokerPath := filepath.Join(paths.SocketDir, "casai_server.sock")
 	registryPath := filepath.Join(paths.DataDir, "instances.json")
-	broker, err := localinstances.StartUserBroker(brokerPath, registryPath)
+	broker, err := localinstances.StartUserBroker(brokerPath, registryPath, func() any {
+		statusContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return server.ReadStatusDocument(statusContext, args)
+	})
 	if err == nil {
 		return broker, nil
 	}

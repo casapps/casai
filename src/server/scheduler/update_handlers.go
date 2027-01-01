@@ -127,24 +127,17 @@ func (u *CVEUpdater) Refresh(ctx context.Context) error {
 	}
 	oldData, oldDataErr := os.ReadFile(finalPath)
 	oldMarker, oldMarkerErr := os.ReadFile(markerPath)
+	if oldDataErr != nil && !errors.Is(oldDataErr, os.ErrNotExist) {
+		return fmt.Errorf("read prior NVD database: %w", oldDataErr)
+	}
+	if oldMarkerErr != nil && !errors.Is(oldMarkerErr, os.ErrNotExist) {
+		return fmt.Errorf("read prior NVD freshness marker: %w", oldMarkerErr)
+	}
 	if err := writeUpdateFile(finalPath, data); err != nil {
-		return err
+		return errors.Join(err, restoreNVDFile(finalPath, oldData, oldDataErr))
 	}
 	if err := writeUpdateFile(markerPath, []byte(now.Format(time.RFC3339)+"\n")); err != nil {
-		var restoreErr error
-		if oldDataErr == nil {
-			restoreErr = writeUpdateFile(finalPath, oldData)
-		} else {
-			restoreErr = os.Remove(finalPath)
-		}
-		if oldMarkerErr == nil {
-			if markerErr := writeUpdateFile(markerPath, oldMarker); restoreErr == nil {
-				restoreErr = markerErr
-			}
-		} else if markerErr := os.Remove(markerPath); markerErr != nil && !errors.Is(markerErr, os.ErrNotExist) && restoreErr == nil {
-			restoreErr = markerErr
-		}
-		return errors.Join(err, restoreErr)
+		return errors.Join(err, restoreNVDFile(finalPath, oldData, oldDataErr), restoreNVDFile(markerPath, oldMarker, oldMarkerErr))
 	}
 	return nil
 }
@@ -215,26 +208,32 @@ func (u *CVEUpdater) readFeed(ctx context.Context, client *http.Client, dir, nam
 	}
 	oldFeed, oldFeedErr := os.ReadFile(path)
 	oldChecksum, oldChecksumErr := os.ReadFile(path + ".sha256")
+	if oldFeedErr != nil && !errors.Is(oldFeedErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("read prior NVD %s feed: %w", name, oldFeedErr)
+	}
+	if oldChecksumErr != nil && !errors.Is(oldChecksumErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("read prior NVD %s checksum marker: %w", name, oldChecksumErr)
+	}
 	if err := writeUpdateFile(path, data); err != nil {
-		return nil, err
+		return nil, errors.Join(err, restoreNVDFile(path, oldFeed, oldFeedErr))
 	}
 	if err := writeUpdateFile(path+".sha256", []byte(strings.ToLower(checksum)+"\n")); err != nil {
-		var restoreErr error
-		if oldFeedErr == nil {
-			restoreErr = writeUpdateFile(path, oldFeed)
-		} else {
-			restoreErr = os.Remove(path)
-		}
-		if oldChecksumErr == nil {
-			if markerErr := writeUpdateFile(path+".sha256", oldChecksum); restoreErr == nil {
-				restoreErr = markerErr
-			}
-		} else if markerErr := os.Remove(path + ".sha256"); markerErr != nil && !errors.Is(markerErr, os.ErrNotExist) && restoreErr == nil {
-			restoreErr = markerErr
-		}
-		return nil, errors.Join(err, restoreErr)
+		return nil, errors.Join(err, restoreNVDFile(path, oldFeed, oldFeedErr), restoreNVDFile(path+".sha256", oldChecksum, oldChecksumErr))
 	}
 	return records, nil
+}
+
+func restoreNVDFile(path string, previous []byte, previousErr error) error {
+	if previousErr == nil {
+		return writeUpdateFile(path, previous)
+	}
+	if errors.Is(previousErr, os.ErrNotExist) {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return syncUpdateDirectory(filepath.Dir(path))
+	}
+	return previousErr
 }
 
 func validateNVDFeed(records []json.RawMessage) error {
@@ -321,8 +320,23 @@ func retryableHTTP(status int, err error) bool {
 }
 
 func parseRetryAfter(value string, now time.Time) time.Duration {
-	if seconds, err := strconv.Atoi(strings.TrimSpace(value)); err == nil && seconds >= 0 {
+	trimmed := strings.TrimSpace(value)
+	if seconds, err := strconv.ParseUint(trimmed, 10, 64); err == nil {
+		if seconds >= uint64((5*time.Minute)/time.Second) {
+			return 5 * time.Minute
+		}
 		return time.Duration(seconds) * time.Second
+	} else if trimmed != "" {
+		digitsOnly := true
+		for _, digit := range trimmed {
+			if digit < '0' || digit > '9' {
+				digitsOnly = false
+				break
+			}
+		}
+		if digitsOnly {
+			return 5 * time.Minute
+		}
 	}
 	if date, err := http.ParseTime(value); err == nil && date.After(now) {
 		return date.Sub(now)
@@ -395,7 +409,7 @@ func validNVDTime(value string) bool {
 	return err == nil
 }
 
-func writeUpdateFile(path string, data []byte) error {
+func writeUpdateFile(path string, data []byte) (resultErr error) {
 	if len(data) == 0 {
 		return errors.New("refusing empty update data")
 	}
@@ -408,22 +422,25 @@ func writeUpdateFile(path string, data []byte) error {
 	}
 	temp := f.Name()
 	if err := f.Chmod(0o600); err != nil {
-		if closeErr := f.Close(); closeErr != nil {
-			err = errors.Join(err, closeErr)
-		}
-		_ = os.Remove(temp)
 		return err
 	}
 	keep := false
+	closed := false
 	defer func() {
 		if !keep {
-			_ = os.Remove(temp)
+			if !closed {
+				resultErr = errors.Join(resultErr, f.Close())
+			}
+			if err := os.Remove(temp); err != nil && !errors.Is(err, os.ErrNotExist) {
+				resultErr = errors.Join(resultErr, err)
+			}
 		}
 	}()
 	if _, err = f.Write(data); err == nil {
 		err = f.Sync()
 	}
 	closeErr := f.Close()
+	closed = true
 	if err != nil {
 		return err
 	}
@@ -434,7 +451,7 @@ func writeUpdateFile(path string, data []byte) error {
 		return err
 	}
 	keep = true
-	return nil
+	return syncUpdateDirectory(filepath.Dir(path))
 }
 
 // TrivyUpdater pulls the configured OCI image and extracts its database layer.
@@ -465,11 +482,17 @@ func (u *TrivyUpdater) Refresh(ctx context.Context) error {
 	if u.Now != nil {
 		now = u.Now().UTC()
 	}
-	if metadata, err := os.ReadFile(filepath.Join(u.Directory, "metadata.json")); err == nil {
-		var current trivyMetadata
-		if json.Unmarshal(metadata, &current) == nil && current.NextUpdate.After(now) {
-			return nil
-		}
+	parent := filepath.Dir(u.Directory)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return err
+	}
+	stage := filepath.Join(parent, "."+filepath.Base(u.Directory)+".new")
+	old := filepath.Join(parent, "."+filepath.Base(u.Directory)+".old")
+	if err := recoverTrivyDirectory(u.Directory, stage, old); err != nil {
+		return err
+	}
+	if trivyDatabaseCurrent(u.Directory, now) {
+		return nil
 	}
 	registry, repository, tag, err := parseOCIReference(u.Source)
 	if err != nil {
@@ -530,7 +553,7 @@ func (u *TrivyUpdater) Refresh(ctx context.Context) error {
 			break
 		}
 	}
-	if digest == "" {
+	if !validOCISHA256(digest) {
 		return errors.New("trivy OCI manifest has no database layer")
 	}
 	blobURL := "https://" + registry + "/v2/" + repository + "/blobs/" + url.PathEscape(digest)
@@ -551,11 +574,9 @@ func (u *TrivyUpdater) Refresh(ctx context.Context) error {
 	if blobResponse.StatusCode != http.StatusOK {
 		return fmt.Errorf("trivy OCI layer: %w", &HTTPStatusError{Status: blobResponse.StatusCode})
 	}
-	if strings.HasPrefix(digest, "sha256:") {
-		actual := sha256.Sum256(compressed)
-		if hex.EncodeToString(actual[:]) != strings.TrimPrefix(digest, "sha256:") {
-			return errors.New("trivy OCI layer digest mismatch")
-		}
+	actual := sha256.Sum256(compressed)
+	if hex.EncodeToString(actual[:]) != strings.TrimPrefix(digest, "sha256:") {
+		return errors.New("trivy OCI layer digest mismatch")
 	}
 	gz, err := gzip.NewReader(bytes.NewReader(compressed))
 	if err != nil {
@@ -600,12 +621,6 @@ func (u *TrivyUpdater) Refresh(ctx context.Context) error {
 	if err := json.Unmarshal(extracted["metadata.json"], &metadata); err != nil || metadata.NextUpdate.IsZero() {
 		return errors.New("trivy metadata is invalid")
 	}
-	parent := filepath.Dir(u.Directory)
-	if err := os.MkdirAll(parent, 0o700); err != nil {
-		return err
-	}
-	stage := filepath.Join(parent, "."+filepath.Base(u.Directory)+".new")
-	old := filepath.Join(parent, "."+filepath.Base(u.Directory)+".old")
 	if err := os.RemoveAll(stage); err != nil {
 		return err
 	}
@@ -614,25 +629,122 @@ func (u *TrivyUpdater) Refresh(ctx context.Context) error {
 	}
 	for name, data := range extracted {
 		if err := writeUpdateFile(filepath.Join(stage, name), data); err != nil {
-			_ = os.RemoveAll(stage)
-			return err
+			return errors.Join(err, os.RemoveAll(stage))
 		}
 	}
-	if err := writeUpdateFile(filepath.Join(stage, ".last_updated"), []byte(now.Format(time.RFC3339)+"\n")); err != nil {
-		_ = os.RemoveAll(stage)
+	return swapTrivyDirectory(u.Directory, stage, old, now)
+}
+
+func trivyDatabaseCurrent(directory string, now time.Time) bool {
+	databaseInfo, err := os.Lstat(filepath.Join(directory, "trivy.db"))
+	if err != nil || !databaseInfo.Mode().IsRegular() || databaseInfo.Mode()&os.ModeSymlink != 0 || databaseInfo.Size() == 0 {
+		return false
+	}
+	metadata, err := os.ReadFile(filepath.Join(directory, "metadata.json"))
+	if err != nil {
+		return false
+	}
+	var current trivyMetadata
+	if json.Unmarshal(metadata, &current) != nil || !current.NextUpdate.After(now) {
+		return false
+	}
+	marker, err := os.ReadFile(filepath.Join(directory, ".last_updated"))
+	if err != nil {
+		return false
+	}
+	_, err = time.Parse(time.RFC3339, strings.TrimSpace(string(marker)))
+	return err == nil
+}
+
+func validOCISHA256(digest string) bool {
+	if !strings.HasPrefix(digest, "sha256:") || len(digest) != len("sha256:")+sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(strings.TrimPrefix(digest, "sha256:"))
+	return err == nil
+}
+
+func recoverTrivyDirectory(final, stage, old string) error {
+	finalInfo, finalErr := os.Lstat(final)
+	oldInfo, oldErr := os.Lstat(old)
+	if finalErr != nil && !errors.Is(finalErr, os.ErrNotExist) {
+		return finalErr
+	}
+	if oldErr != nil && !errors.Is(oldErr, os.ErrNotExist) {
+		return oldErr
+	}
+	if finalErr == nil && (!finalInfo.IsDir() || finalInfo.Mode()&os.ModeSymlink != 0) {
+		return errors.New("trivy database path is not a real directory")
+	}
+	if oldErr == nil && (!oldInfo.IsDir() || oldInfo.Mode()&os.ModeSymlink != 0) {
+		return errors.New("trivy recovery path is not a real directory")
+	}
+	if errors.Is(finalErr, os.ErrNotExist) && oldErr == nil {
+		if err := os.Rename(old, final); err != nil {
+			return err
+		}
+		return syncUpdateDirectory(filepath.Dir(final))
+	}
+	if finalErr == nil && oldErr == nil {
+		marker, err := os.ReadFile(filepath.Join(final, ".last_updated"))
+		_, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(string(marker)))
+		if err == nil && parseErr == nil {
+			return os.RemoveAll(old)
+		}
+		if err := os.RemoveAll(final); err != nil {
+			return err
+		}
+		if err := os.Rename(old, final); err != nil {
+			return err
+		}
+		return syncUpdateDirectory(filepath.Dir(final))
+	}
+	return nil
+}
+
+func swapTrivyDirectory(final, stage, old string, now time.Time) error {
+	finalInfo, err := os.Lstat(final)
+	hasOld := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(err, os.RemoveAll(stage))
+	}
+	if hasOld && (!finalInfo.IsDir() || finalInfo.Mode()&os.ModeSymlink != 0) {
+		return errors.Join(errors.New("trivy database path is not a real directory"), os.RemoveAll(stage))
+	}
+	if hasOld {
+		if err := os.Rename(final, old); err != nil {
+			return errors.Join(err, os.RemoveAll(stage))
+		}
+	}
+	if err := os.Rename(stage, final); err != nil {
+		var restoreErr error
+		if hasOld {
+			restoreErr = os.Rename(old, final)
+		}
+		return errors.Join(err, restoreErr, os.RemoveAll(stage))
+	}
+	if err := syncUpdateDirectory(filepath.Dir(final)); err != nil {
+		return errors.Join(err, rollbackTrivyDirectory(final, stage, old, hasOld))
+	}
+	if err := writeUpdateFile(filepath.Join(final, ".last_updated"), []byte(now.Format(time.RFC3339)+"\n")); err != nil {
+		return errors.Join(err, rollbackTrivyDirectory(final, stage, old, hasOld))
+	}
+	if hasOld {
+		return os.RemoveAll(old)
+	}
+	return nil
+}
+
+func rollbackTrivyDirectory(final, stage, old string, hadOld bool) error {
+	if err := os.Rename(final, stage); err != nil {
 		return err
 	}
-	_ = os.RemoveAll(old)
-	if err := os.Rename(u.Directory, old); err != nil && !errors.Is(err, os.ErrNotExist) {
-		_ = os.RemoveAll(stage)
-		return err
+	if hadOld {
+		if err := os.Rename(old, final); err != nil {
+			return errors.Join(err, os.Rename(stage, final))
+		}
 	}
-	if err := os.Rename(stage, u.Directory); err != nil {
-		_ = os.Rename(old, u.Directory)
-		_ = os.RemoveAll(stage)
-		return err
-	}
-	return os.RemoveAll(old)
+	return errors.Join(syncUpdateDirectory(filepath.Dir(final)), os.RemoveAll(stage))
 }
 
 func parseOCIReference(reference string) (registry, repository, tag string, err error) {

@@ -11,7 +11,7 @@ import (
 
 func TestPageOptionsExposeConfiguredSecurityPolicy(t *testing.T) {
 	settings := serverSettings{values: map[string]any{
-		"web": map[string]any{"security": map[string]any{"policy": "Coordinated disclosure policy."}},
+		"web": map[string]any{"security_txt": map[string]any{"policy": "Coordinated disclosure policy."}},
 	}}
 	options := pageOptionsFor(settings)
 	if options.SecurityPolicyFor == nil {
@@ -31,13 +31,12 @@ func TestPageOptionsUseConfiguredBrandingTitle(t *testing.T) {
 }
 
 func TestPageOptionsBuildRequiredSecurityTXTFromConfiguredOrigin(t *testing.T) {
-	t.Setenv("DOMAIN", "security.example.test")
+	t.Setenv("DOMAIN", "security.example.com")
 	settings := serverSettings{
 		ports: []int{443},
 		values: map[string]any{
-			"web": map[string]any{"security": map[string]any{
+			"web": map[string]any{"security_txt": map[string]any{
 				"report_url": "https://github.com/casapps/casai/security/advisories/new",
-				"expires":    "{1year}",
 			}},
 			"contact": map[string]any{"security": map[string]any{"email": "security@{fqdn}"}},
 			"i18n":    map[string]any{"available_languages": []any{"en", "es"}},
@@ -49,10 +48,10 @@ func TestPageOptionsBuildRequiredSecurityTXTFromConfiguredOrigin(t *testing.T) {
 		t.Fatal("security overview callback is not configured")
 	}
 	handler := web.NewHandler(options)
-	request := httptest.NewRequest(http.MethodGet, "https://security.example.test/.well-known/security.txt", nil)
+	request := httptest.NewRequest(http.MethodGet, "https://security.example.com/.well-known/security.txt", nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Policy: https://security.example.test/server/security/policy") || !strings.Contains(response.Body.String(), "mailto:security@security.example.test") {
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Policy: https://security.example.com/server/security/policy") || !strings.Contains(response.Body.String(), "mailto:security@security.example.com") {
 		t.Fatalf("security.txt response = %d %q", response.Code, response.Body.String())
 	}
 }

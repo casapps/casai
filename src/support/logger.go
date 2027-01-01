@@ -19,6 +19,10 @@ import (
 // the resolved --debug flag.
 var Logger *slog.Logger
 
+// ConsoleMu serializes console records with one-shot console output such as
+// the startup banner.
+var ConsoleMu sync.Mutex
+
 // OutputFormat is the resolved format used by structured CLI result writers.
 var OutputFormat = "table"
 
@@ -51,6 +55,16 @@ func NewServerLoggerWithErrors(debug bool, file io.Writer, fileFormat string, er
 	if debug {
 		level = slog.LevelDebug
 	}
+	return NewServerLoggerWithLevel(level, file, fileFormat, errorFile, errorFormat, nil)
+}
+
+func NewServerLoggerWithLevel(level slog.Level, file io.Writer, fileFormat string, errorFile io.Writer, errorFormat string, debugFile io.Writer) *slog.Logger {
+	levelVar := &slog.LevelVar{}
+	levelVar.Set(level)
+	return NewServerLoggerWithLevelVar(levelVar, file, fileFormat, errorFile, errorFormat, debugFile)
+}
+
+func NewServerLoggerWithLevelVar(level *slog.LevelVar, file io.Writer, fileFormat string, errorFile io.Writer, errorFormat string, debugFile io.Writer) *slog.Logger {
 	options := &slog.HandlerOptions{Level: level}
 	handlers := []slog.Handler{newConsoleHandler(options)}
 	if file != nil {
@@ -70,14 +84,62 @@ func NewServerLoggerWithErrors(debug bool, file io.Writer, fileFormat string, er
 			handlers = append(handlers, &nginxErrorHandler{writer: errorFile, mu: &sync.Mutex{}})
 		}
 	}
+	if debugFile != nil {
+		handler := slog.NewTextHandler(debugFile, &slog.HandlerOptions{Level: slog.LevelDebug})
+		handlers = append(handlers, exactLevelHandler{inner: handler, level: slog.LevelDebug})
+	}
 	return slog.New(&multiHandler{handlers: handlers})
+}
+
+type exactLevelHandler struct {
+	inner slog.Handler
+	level slog.Level
+}
+
+func (handler exactLevelHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return level == handler.level && handler.inner.Enabled(ctx, level)
+}
+
+func (handler exactLevelHandler) Handle(ctx context.Context, record slog.Record) error {
+	if record.Level != handler.level {
+		return nil
+	}
+	return handler.inner.Handle(ctx, record)
+}
+
+func (handler exactLevelHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return exactLevelHandler{inner: handler.inner.WithAttrs(attrs), level: handler.level}
+}
+
+func (handler exactLevelHandler) WithGroup(name string) slog.Handler {
+	return exactLevelHandler{inner: handler.inner.WithGroup(name), level: handler.level}
 }
 
 func newConsoleHandler(options *slog.HandlerOptions) slog.Handler {
 	if info, err := os.Stderr.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
-		return slog.NewTextHandler(os.Stderr, options)
+		return &lockedConsoleHandler{inner: slog.NewTextHandler(os.Stderr, options)}
 	}
-	return slog.NewJSONHandler(os.Stderr, options)
+	return &lockedConsoleHandler{inner: slog.NewJSONHandler(os.Stderr, options)}
+}
+
+type lockedConsoleHandler struct{ inner slog.Handler }
+
+func (handler *lockedConsoleHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return handler.inner.Enabled(ctx, level)
+}
+
+func (handler *lockedConsoleHandler) Handle(ctx context.Context, record slog.Record) error {
+	ConsoleMu.Lock()
+	defer ConsoleMu.Unlock()
+	return handler.inner.Handle(ctx, record)
+}
+
+func (handler *lockedConsoleHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &lockedConsoleHandler{inner: handler.inner.WithAttrs(attrs)}
+}
+
+func (handler *lockedConsoleHandler) WithGroup(name string) slog.Handler {
+	return &lockedConsoleHandler{inner: handler.inner.WithGroup(name)}
 }
 
 type multiHandler struct{ handlers []slog.Handler }

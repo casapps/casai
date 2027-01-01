@@ -17,8 +17,6 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/term"
-
 	"github.com/casapps/casai/src/config"
 	"github.com/casapps/casai/src/server/instances"
 	"github.com/casapps/casai/src/server/service"
@@ -58,6 +56,17 @@ func runPlatformSystemWebParent(ctx context.Context, overrides startupOverrides)
 	if err := prepareSystemWebParentPaths(settings, account); err != nil {
 		return err
 	}
+	cleanupPID, err := acquireServerPID(settings, true, isAppContainer())
+	if err != nil {
+		return err
+	}
+	if cleanupPID != nil {
+		defer func() {
+			if err := cleanupPID(); err != nil {
+				fmt.Fprintf(os.Stderr, "warning removing server PID file: %v\n", err)
+			}
+		}()
+	}
 	listenerSet, err := bindSystemWebParentListeners(&settings)
 	if err != nil {
 		return err
@@ -76,11 +85,6 @@ func runPlatformSystemWebParent(ctx context.Context, overrides startupOverrides)
 			return fmt.Errorf("saving selected server port: %w", err)
 		}
 	}
-	if settings.operatorTokenCreated {
-		if err := writeOperatorTokenDisclosure(os.Stdout, settings.operatorToken, term.IsTerminal(int(os.Stdout.Fd()))); err != nil {
-			return fmt.Errorf("displaying generated operator token: %w", err)
-		}
-	}
 	brokerPath := filepath.Join("/var/run", "casapps", "casai", "casai_server.sock")
 	registryPath := filepath.Join(settings.directories.Data, "broker", "instances.json")
 	if err := os.MkdirAll(filepath.Dir(registryPath), 0o700); err != nil {
@@ -89,7 +93,11 @@ func runPlatformSystemWebParent(ctx context.Context, overrides startupOverrides)
 	if err := os.Chmod(filepath.Dir(registryPath), 0o700); err != nil {
 		return fmt.Errorf("protect root-owned instance registry: %w", err)
 	}
-	instanceBroker, err := instances.StartSystemBroker(brokerPath, registryPath)
+	instanceBroker, err := instances.StartSystemBroker(brokerPath, registryPath, func() any {
+		statusContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return statusDocumentForSettings(statusContext, settings)
+	})
 	if err != nil {
 		return fmt.Errorf("start system instance broker: %w", err)
 	}
@@ -105,6 +113,9 @@ func runPlatformSystemWebParent(ctx context.Context, overrides startupOverrides)
 		return fmt.Errorf("resolve system server executable: %w", err)
 	}
 	arguments := append(systemWebChildArguments(overrides), instances.SystemWebChildMode)
+	if settings.operatorTokenCreated {
+		arguments = append(arguments, instances.SystemWebChildTokenCreated)
+	}
 	command := exec.Command(binary, arguments...)
 	command.Env = os.Environ()
 	command.Dir = settings.directories.Data
@@ -155,7 +166,7 @@ func refreshInstalledSystemService(ctx context.Context, settings serverSettings)
 	}
 	manager, err := service.New(ctx, service.Spec{
 		ProjectName: "casai", AppName: "casai", InternalName: "casai", InternalOrg: "casapps",
-		BinaryPath: binary, DocsURL: "https://casapps-casai.readthedocs.io", ConfigDir: settings.directories.Config, DataDir: settings.directories.Data,
+		BinaryPath: binary, DocsURL: "https://github.com/casapps/casai/tree/main/docs", ConfigDir: settings.directories.Config, DataDir: settings.directories.Data,
 		CacheDir: settings.directories.Cache, LogDir: settings.directories.Log,
 		BackupDir: settings.directories.Backup, PIDDir: filepath.Join("/var/run", "casapps", "casai"),
 		System: true,
@@ -419,7 +430,7 @@ func prepareSystemWebParentPaths(settings serverSettings, account *user.User) er
 			fmt.Fprintf(os.Stderr, "WARN backup.directory_chown_failed path=%q\n", settings.directories.Backup)
 		}
 	}
-	if err := prepareSystemAuditPermissions(settings.directories.Log, stringValueAtPath(settings.values, "log.audit.file", "audit.log"), stringValueAtPath(settings.values, "log.audit.group", ""), uid, gid); err != nil {
+	if err := prepareSystemAuditPermissions(settings.directories.Log, stringValueAtPath(settings.values, "logging.audit_log.file", "audit.log"), stringValueAtPath(settings.values, "logging.audit_log.group", ""), uid, gid); err != nil {
 		return fmt.Errorf("prepare system audit permissions: %w", err)
 	}
 	if err := os.Chown("/var/run/casapps/casai", 0, 0); err != nil {

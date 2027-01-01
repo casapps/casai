@@ -24,7 +24,7 @@ func (store databaseSystemTokenMirrorStore) ensureSchema(ctx context.Context, ac
 	return active.Write(ctx, func(tx *sql.Tx) error {
 		for _, statement := range []string{
 			fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (id INTEGER PRIMARY KEY CHECK (id = 1), sequence INTEGER NOT NULL CHECK (sequence >= 0))`, store.table("system_token_mirror_cursor")),
-			fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (scope TEXT NOT NULL CHECK (scope IN ('web', 'agent')), username TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', generation INTEGER NOT NULL CHECK (generation > 0), enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)), created_at INTEGER NOT NULL, last_seen_at INTEGER, sequence INTEGER NOT NULL CHECK (sequence > 0), PRIMARY KEY (scope, username, name))`, store.table("system_token_mirror")),
+			fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (scope TEXT NOT NULL CHECK (scope IN ('web', 'agent')), username TEXT NOT NULL, uid TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', generation INTEGER NOT NULL CHECK (generation > 0), enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)), created_at INTEGER NOT NULL, last_seen_at INTEGER, sequence INTEGER NOT NULL CHECK (sequence > 0), PRIMARY KEY (scope, username, name))`, store.table("system_token_mirror")),
 			fmt.Sprintf(`INSERT INTO %s (id, sequence) VALUES (1, 0) ON CONFLICT(id) DO NOTHING`, store.table("system_token_mirror_cursor")),
 		} {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
@@ -52,7 +52,7 @@ func (store databaseSystemTokenMirrorStore) AppliedTokenMirrorSequence(ctx conte
 }
 
 func (store databaseSystemTokenMirrorStore) ApplyTokenMirrorEvent(ctx context.Context, event instances.TokenMirrorEvent) error {
-	if event.Sequence == 0 || event.Username == "" || event.Generation == 0 || event.CreatedAt <= 0 || event.Scope != "web" && event.Scope != "agent" || event.Scope == "web" && event.Name != "" || event.Scope == "agent" && event.Name == "" {
+	if event.Sequence == 0 || event.Username == "" || event.UID == "" || event.Generation == 0 || event.CreatedAt <= 0 || event.Scope != "web" && event.Scope != "agent" || event.Scope == "web" && event.Name != "" || event.Scope == "agent" && event.Name == "" {
 		return errors.New("system token mirror event is invalid")
 	}
 	lastSeen := any(nil)
@@ -68,9 +68,20 @@ func (store databaseSystemTokenMirrorStore) ApplyTokenMirrorEvent(ctx context.Co
 			if cursor < 0 || uint64(cursor)+1 != event.Sequence {
 				return errors.New("system token mirror event is out of order")
 			}
-			if _, err := tx.ExecContext(ctx, fmt.Sprintf(`INSERT INTO %s (scope, username, name, generation, enabled, created_at, last_seen_at, sequence)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(scope, username, name) DO UPDATE SET generation = excluded.generation, enabled = excluded.enabled, created_at = excluded.created_at, last_seen_at = excluded.last_seen_at, sequence = excluded.sequence`, store.table("system_token_mirror")), event.Scope, event.Username, event.Name, event.Generation, event.Enabled, event.CreatedAt, lastSeen, event.Sequence); err != nil {
+			if event.Scope == "web" {
+				status := "disabled"
+				if event.Enabled {
+					status = "active"
+				}
+				if _, err := tx.ExecContext(ctx, fmt.Sprintf(`INSERT INTO %s (username, uid, token_hash, token_generation, created_at, last_used_at, status)
+VALUES (?, ?, NULL, ?, ?, ?, ?)
+ON CONFLICT(username) DO UPDATE SET uid = excluded.uid, token_hash = NULL, token_generation = excluded.token_generation, last_used_at = excluded.last_used_at, status = excluded.status`, store.table("system_users")), event.Username, event.UID, event.Generation, event.CreatedAt, lastSeen, status); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.ExecContext(ctx, fmt.Sprintf(`INSERT INTO %s (scope, username, uid, name, generation, enabled, created_at, last_seen_at, sequence)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(scope, username, name) DO UPDATE SET uid = excluded.uid, generation = excluded.generation, enabled = excluded.enabled, created_at = excluded.created_at, last_seen_at = excluded.last_seen_at, sequence = excluded.sequence`, store.table("system_token_mirror")), event.Scope, event.Username, event.UID, event.Name, event.Generation, event.Enabled, event.CreatedAt, lastSeen, event.Sequence); err != nil {
 				return err
 			}
 			result, err := tx.ExecContext(ctx, fmt.Sprintf("UPDATE %s SET sequence = ? WHERE id = 1 AND sequence = ?", store.table("system_token_mirror_cursor")), event.Sequence, cursor)

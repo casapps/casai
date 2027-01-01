@@ -34,7 +34,7 @@ ARG BUILD_DATE
 ARG COMMIT_ID
 ARG LICENSE=GPL-3.0-or-later
 
-ENV MODE=devel
+ENV MODE=development
 
 RUN apk upgrade --no-cache && \
     apk add --no-cache bash curl git tini ca-certificates tzdata

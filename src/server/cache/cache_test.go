@@ -24,6 +24,24 @@ func TestMemoryCacheCopiesValuesAndAppliesPrefix(t *testing.T) {
 	}
 }
 
+func TestMemoryCacheResetRemovesAllApplicationEntries(t *testing.T) {
+	store := NewMemory("casai:", 10, time.Minute)
+	for _, key := range []string{"rate:one", "api:two"} {
+		if err := store.Set(context.Background(), key, []byte(key), time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Reset(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if items, _ := store.Stats(); items != 0 {
+		t.Fatalf("cache item count after reset = %d, want 0", items)
+	}
+	if _, err := store.Get(context.Background(), "rate:one"); !errors.Is(err, ErrMiss) {
+		t.Fatalf("cache read after reset error = %v, want cache miss", err)
+	}
+}
+
 func TestMemoryCacheExpiresEntries(t *testing.T) {
 	store := NewMemory("", 10, time.Minute)
 	if err := store.Set(context.Background(), "key", []byte("value"), 5*time.Millisecond); err != nil {
@@ -107,6 +125,30 @@ func TestRedisClientParsesValkeyAndUnixSocketURLs(t *testing.T) {
 			}
 			if (options.TLSConfig != nil) != test.wantTLS {
 				t.Fatalf("TLS configured = %t, want %t", options.TLSConfig != nil, test.wantTLS)
+			}
+		})
+	}
+}
+
+func TestRedisClientTLSModesFollowCanonicalConfiguration(t *testing.T) {
+	for _, test := range []struct {
+		mode string
+		want bool
+	}{
+		{mode: "off", want: false},
+		{mode: "require", want: true},
+		{mode: "verify-ca", want: true},
+		{mode: "verify-full", want: true},
+	} {
+		t.Run(test.mode, func(t *testing.T) {
+			client, err := newRedisClient(Config{Type: "valkey", Host: "cache.example.test", TLSMode: test.mode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = client.Close() }()
+			got := client.Options().TLSConfig != nil
+			if got != test.want {
+				t.Fatalf("TLS configured = %t, want %t", got, test.want)
 			}
 		})
 	}

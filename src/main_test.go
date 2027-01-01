@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"runtime"
@@ -17,8 +18,51 @@ import (
 	"testing"
 
 	"github.com/casapps/casai/src/app"
+	"github.com/casapps/casai/src/config"
 	"github.com/casapps/casai/src/server/instances"
 )
+
+func TestMainUsageErrorHelper(t *testing.T) {
+	if os.Getenv("CASAI_MAIN_USAGE_ERROR_HELPER") != "1" {
+		return
+	}
+	os.Args = []string{"casai", "--server", "system", "--port", "not-a-port"}
+	main()
+	t.Fatal("main returned after a usage error")
+}
+
+func TestMainUsageErrorWritesStderrAndExitsTwo(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(executable, "-test.run=^TestMainUsageErrorHelper$")
+	command.Env = append(os.Environ(), "CASAI_MAIN_USAGE_ERROR_HELPER=1")
+	var stdout, stderr bytes.Buffer
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	err = command.Run()
+	var exitError *exec.ExitError
+	if !errors.As(err, &exitError) || exitError.ExitCode() != 2 {
+		t.Fatalf("helper exit = %v, want exit status 2; stderr=%q", err, stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("usage error wrote to stdout: %q", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "Error:") || !strings.Contains(stderr.String(), "Usage:") {
+		t.Fatalf("usage error output lacks a problem and usage hint: %q", stderr.String())
+	}
+}
+
+func TestReportMainErrorUsesBinaryNameForRuntimeFailure(t *testing.T) {
+	var stderr bytes.Buffer
+	if code := reportMainError(&stderr, "/usr/bin/casai", errors.New("server failed"), 1); code != 1 {
+		t.Fatalf("reported exit code = %d, want 1", code)
+	}
+	if got, want := stderr.String(), "casai: server failed\n"; got != want {
+		t.Fatalf("runtime error output = %q, want %q", got, want)
+	}
+}
 
 func TestInternalChildFlagsAndInvalidInvocation(t *testing.T) {
 	if hasSystemWebChildFlag([]string{"--server", "system"}) || !hasSystemWebChildFlag([]string{instances.SystemWebChildMode}) {
@@ -32,6 +76,18 @@ func TestInternalChildFlagsAndInvalidInvocation(t *testing.T) {
 	}
 	if err := runSystemRelayChild(context.Background(), []string{"--server", "system", instances.SystemRelayChildMode}); err == nil {
 		t.Fatal("invalid relay-child invocation succeeded")
+	}
+}
+
+func TestSystemWebChildArgumentsPreserveFirstStartTokenState(t *testing.T) {
+	args := []string{"--server", "system", instances.SystemWebChildMode, instances.SystemWebChildTokenCreated}
+	filtered, tokenCreated := filterSystemWebChildArguments(args)
+	if !tokenCreated || strings.Join(filtered, " ") != "--server system" {
+		t.Fatalf("filtered child args=%v tokenCreated=%t", filtered, tokenCreated)
+	}
+	filtered, tokenCreated = filterSystemWebChildArguments([]string{"--server", "system", instances.SystemWebChildMode})
+	if tokenCreated || strings.Join(filtered, " ") != "--server system" {
+		t.Fatalf("existing-token child args=%v tokenCreated=%t", filtered, tokenCreated)
 	}
 }
 
@@ -198,6 +254,60 @@ func TestSystemRelayDispatchRejectsUnknownMethod(t *testing.T) {
 	if _, err := child.dispatch(context.Background(), "unknown.method", json.RawMessage(`{}`)); err == nil {
 		t.Fatal("dispatch accepted an unknown method")
 	}
+}
+
+func TestSystemRelayPreferencesStayInEachUsersCLIFile(t *testing.T) {
+	newChild := func(name string) *systemRelayChild {
+		directory := filepath.Join(t.TempDir(), name)
+		paths := config.CLIPaths{ConfigDir: directory, ConfigFile: filepath.Join(directory, "cli.yml")}
+		return &systemRelayChild{cliPaths: paths}
+	}
+	alice, bob := newChild("alice"), newChild("bob")
+	for _, child := range []*systemRelayChild{alice, bob} {
+		if _, err := child.dispatch(context.Background(), "preferences.get", json.RawMessage(`{}`)); err != nil {
+			t.Fatalf("initialize user preferences: %v", err)
+		}
+	}
+	if _, err := alice.dispatch(context.Background(), "preferences.set", json.RawMessage(`{"values":{"theme":"light","lang":"fr"}}`)); err != nil {
+		t.Fatalf("save Alice preferences: %v", err)
+	}
+	if _, err := bob.dispatch(context.Background(), "preferences.set", json.RawMessage(`{"values":{"theme":"dark"}}`)); err != nil {
+		t.Fatalf("save Bob preferences: %v", err)
+	}
+	aliceResult, err := alice.dispatch(context.Background(), "preferences.get", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobResult, err := bob.dispatch(context.Background(), "preferences.get", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var aliceValues, bobValues map[string]string
+	if json.Unmarshal(mustJSON(t, aliceResult), &aliceValues) != nil || json.Unmarshal(mustJSON(t, bobResult), &bobValues) != nil {
+		t.Fatal("could not decode user preferences")
+	}
+	if aliceValues["theme"] != "light" || aliceValues["lang"] != "fr" || bobValues["theme"] != "dark" {
+		t.Fatalf("Alice preferences=%v Bob preferences=%v", aliceValues, bobValues)
+	}
+	if _, err := alice.dispatch(context.Background(), "preferences.set", json.RawMessage(`{"values":{"display.mode":"gui"}}`)); err == nil {
+		t.Fatal("preference relay accepted an out-of-scope key")
+	}
+	contents, err := os.ReadFile(alice.cliPaths.ConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contents), "theme: light") || !strings.Contains(string(contents), "lang: fr") {
+		t.Fatalf("preference write missing from cli.yml: %s", contents)
+	}
+}
+
+func mustJSON(t *testing.T, value any) []byte {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
 }
 
 func TestSystemRelayDispatchRejectsInvalidInstanceOperations(t *testing.T) {

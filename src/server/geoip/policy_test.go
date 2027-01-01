@@ -172,7 +172,7 @@ func TestClientIPMiddlewareForInvalidSettingAndPolicyValues(t *testing.T) {
 	}
 	policy := PolicyFromValues(map[string]any{
 		"security": map[string]any{"allowlist": []any{map[string]any{"cidr": "192.0.2.0/24"}}},
-		"geoip":    map[string]any{"unknown_behavior": " BLOCK ", "allow_countries": []any{" us "}, "deny_countries": []string{"ca"}},
+		"geoip":    map[string]any{"unknown": " BLOCK ", "allow_countries": []any{" us "}, "deny_countries": []string{"ca"}},
 	})
 	if policy.UnknownBehavior != "block" || !reflect.DeepEqual(policy.AllowCountries, []string{"US"}) || !reflect.DeepEqual(policy.DenyCountries, []string{"CA"}) || len(policy.Allowlist) != 1 {
 		t.Fatalf("policy from values = %#v", policy)

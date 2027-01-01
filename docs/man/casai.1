@@ -1,14 +1,19 @@
-.TH CASAI 1 "2026-12-29" "casai" "User Commands"
+.TH CASAI 1 "2026-12-31" "casai" "User Commands"
 .SH NAME
 casai \- AI coding assistant and server
 .SH SYNOPSIS
 .B casai
-[B--debugR] [B--helpR] [B--licensesR | B--creditsR] [B--versionR]
-[B--serverR {user|system}]
-[B--configR IDIRR] [B--dataR IDIRR]
-[B--cacheR IDIRR] [B--logR IDIRR]
-[B--backupR IDIRR] [B--addressR ISCOPER]
-[B--portR IPORTR]
+[\fB--debug\fR] [\fB--help\fR] [\fB--licenses\fR | \fB--credits\fR] [\fB--version\fR]
+[\fB--server\fR {user|system}]
+[\fB--config\fR \fIDIR\fR] [\fB--data\fR \fIDIR\fR]
+[\fB--cache\fR \fIDIR\fR] [\fB--log\fR \fIDIR\fR]
+[\fB--backup\fR \fIDIR\fR] [\fB--pid\fR \fIFILE\fR]
+[\fB--address\fR \fISCOPE\fR]
+[\fB--port\fR \fIPORT\fR]
+[\fB--baseurl\fR \fIPATH\fR] [\fB--mode\fR {production|development|debug}]
+[\fB--status\fR] [\fB--daemon\fR]
+[\fB--color\fR {auto|on|off}] [\fB--format\fR {table|json|plain}]
+[\fB--lang\fR \fILANG\fR] [\fB--shell\fR {completions|init|help} [\fISHELL\fR]]
 .PP
 .B casai --service
 {start|stop|restart|reload|status|--install|--disable|--uninstall}
@@ -17,16 +22,33 @@ casai \- AI coding assistant and server
 .I key yaml-value
 [--server user|system] [--config DIR]
 .PP
-.B casai --maintenance
-{backup|restore|config show|scheduler|pgp} [IactionR] [IargumentsR]
-.SH DESCRIPTION
-casai provides native CLI and TUI surfaces, plus the server web frontend and
-JSON API. When built with the optional GUI tag, it also provides a native GUI
-and retains the full server.
+.B casai ask
+.I prompt
 .PP
-Use Bcasai --licensesR (or B--creditsR) to print the embedded
+.B casai completion
+.I shell
+.PP
+.B casai token rotate
+.PP
+.B casai --maintenance
+{backup|restore|config show|scheduler|pgp} [\fIaction\fR] [\fIarguments\fR]
+.SH DESCRIPTION
+casai provides native CLI, TUI, and GUI surfaces, plus the server web
+frontend and JSON API, in one static binary per target. Linux, macOS, and
+Windows include the GUI; FreeBSD automatically falls back to TUI or CLI.
+.PP
+Use \fBcasai --licenses\fR (or \fB--credits\fR) to print the embedded
 source license, binary license, and third-party attributions with version,
 commit, and build date, without loading preferences.
+.PP
+Use \fBcasai ask\fR followed by a prompt for a one-shot request to the
+configured model. Native provider settings are read from the user's
+\fBcli.yml\fR; the credential is supplied by \fBCASAI_PROVIDER_API_KEY\fR.
+Use \fBcasai completion\fR with \fBbash\fR, \fBzsh\fR, \fBfish\fR, or
+\fBpowershell\fR to generate shell completions.
+.PP
+Use \fBcasai --shell completions SHELL\fR to print completions, or
+\fBcasai --shell init SHELL\fR to print the shell initialization command.
 .SH SERVER
 The default user mode serves one operating-system user's instances. Use
 .B --server system
@@ -34,31 +56,69 @@ to start the machine-wide service; this requires root or Administrator and
 starts a root broker with a restricted web server child. System mode serves
 only enrolled system users.
 .PP
-Use B--config DIRR, B--address SCOPER, and B--port PORTR to override
+Use \fB--status\fR to query the running server through its local status broker. Exit status 0 means
+healthy; exit status 1 means the endpoint did not answer or reported degraded
+or unhealthy. The PID or service state is informational and does not change
+the health exit status.
+.PP
+On Unix, \fB--daemon\fR detaches a manual server start and runs it in the
+background, overriding \fBserver.daemonize\fR. Service-manager starts and
+containers stay in the foreground. Without the flag, manual starts follow
+\fBserver.daemonize\fR, which defaults to false. On Windows, \fB--daemon\fR
+prints a warning and leaves the process in the foreground; use
+\fB--service --install\fR to install, enable, and start the Windows service.
+.PP
+Each server start prints one responsive banner after initialization. It shows
+the resolved mode, process identity, listener address, server URL, and start
+time in the configured \fBTZ\fR zone (default \fBAmerica/New_York\fR). Only a
+start that generates \fBserver.operator_token\fR includes its value in the banner, once.
+The CLI, TUI, and GUI do not print a startup banner.
+.PP
+Use \fB--config DIR\fR, \fB--address SCOPE\fR, \fB--port PORT\fR, and
+\fB--baseurl PATH\fR to override
 the configuration directory and listener. The default listen scope is
-BprivateR; it accepts comma-separated private, IP, and CIDR entries. The
+\fBprivate\fR; it accepts comma-separated private, IP, and CIDR entries. The
 port accepts one number or an HTTP,HTTPS pair. Port 443 uses HTTPS, and
-Bssl.enabled: trueR enables HTTPS on a single port. TLS is available when
+\fBssl.enabled: true\fR enables HTTPS on a single port. TLS is available when
 a matching certificate is found. Binding below port 1024 requires elevation.
 .PP
-The health routes are B/server/healthzR and
-B/api/v1/server/healthzR. The root B/healthzR alias is disabled by
-default; set Bhealthz.root.enabled: trueR in Bserver.ymlR or a drop-in
-to enable it. The generated OpenAPI document is available at
-B/api/v1/server/swaggerR.
+The health routes are \fB/server/healthz\fR and
+\fB/api/v1/server/healthz\fR. The root \fB/healthz\fR alias is disabled by
+default; set \fBhealthz.root_alias: true\fR in \fBserver.yml\fR or a drop-in
+to enable it. The MCP endpoint is available at
+\fB/api/v1/server/mcp\fR.
 .SH SERVICE
-Run Bcasai --service --helpR for available service operations and exit
+Run \fBcasai --service --help\fR for available service operations and exit
 codes. System service operations require root or Administrator privileges.
 User service operations use the current account's service manager.
+.SH UPDATE
+Use \fBcasai --update check\fR to check for a release or
+\fBcasai --update yes\fR to install one. An active systemd user unit or macOS
+LaunchAgent is restarted and supervised for readiness for up to 90 seconds.
+Without an active user service, the verified update remains pending for the
+next server start. Use \fBcasai --update --help\fR for channels and current
+version details.
+.SH UPGRADE
+This release resets installations with a recorded specification version older
+than cutoff 202701010229. The application database and application-owned
+configuration, data, cache, log, and backup contents are removed. Database
+connection settings, TLS files, Tor and I2P directories, and the audit log are
+retained. Configure the server again after it starts. The reset does not make
+a backup and no migrations are provided.
+.SH TOKEN
+Run \fBcasai token rotate\fR from the OS user's own shell to replace that
+user's system token through the local peer-credential-verified broker. The
+replacement is stored in the private \fBuser.token\fR file and is not
+printed.
 .SH MAINTENANCE
-Backup and restore operations use Bcasai --maintenance backupR and
-Bcasai --maintenance restoreR.
-Bcasai --maintenance config showR prints the merged server settings and
-their source, with secret values masked. Use B--server systemR as root or
+Backup and restore operations use \fBcasai --maintenance backup\fR and
+\fBcasai --maintenance restore\fR.
+\fBcasai --maintenance config show\fR prints the merged server settings and
+their source, with secret values masked. Use \fB--server system\fR as root or
 Administrator to inspect system configuration. Offline PGP commands include
-Bcasai --maintenance pgp generateR, BrotateR, BpublishR,
-Bexport public [path]R, Bexport private pathR, Bimport fileR, and
-BdeleteR. Private-key export, import, and deletion require fresh
+\fBcasai --maintenance pgp generate\fR, \fBrotate\fR, \fBpublish\fR,
+\fBexport public [path]\fR, \fBexport private path\fR, \fBimport file\fR, and
+\fBdelete\fR. Private-key export, import, and deletion require fresh
 authorization, typed confirmation, and a reason.
 .PP
 Scheduler maintenance supports \fBlist\fR, \fBshow ID\fR, \fBhistory ID\fR,
@@ -72,15 +132,19 @@ file that supplies the task setting.
 Set the server listener to one port or an HTTP,HTTPS pair.
 .TP
 .B LISTEN
-Set the server listen scope (default BprivateR).
+Set the server listen scope (default \fBprivate\fR).
 .TP
 .B MODE
 Set the application posture to production, development, or debug.
 .TP
 .B CONFIG_DIR
-Select the server configuration directory unless B--configR is supplied.
+Select the server configuration directory unless \fB--config\fR is supplied.
 .TP
 .B DEBUG
-Enable debug output when the B--debugR flag is omitted.
+Enable debug output when the \fB--debug\fR flag is omitted.
+.TP
+.B CASAI_PROVIDER_API_KEY
+Supply the native model provider credential without storing it in a project.
 .SH LICENSE
-MIT. See the LICENSE.md file distributed with the source.
+Source code is MIT licensed; built binaries are GPL-3.0-or-later. See
+LICENSE.md for the license texts and third-party attributions.

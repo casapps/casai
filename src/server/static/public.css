@@ -6,3 +6,27 @@
   .contact-review::before { position: fixed; inset: -100vh -100vw; z-index: -1; background: var(--color-overlay); content: ""; }
   .contact-review .form-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 }
+
+@media (display-mode: standalone) {
+  .install-card { display: none; }
+}
+
+@layer pages {
+  .preference-settings .settings-form { display: grid; gap: var(--space-6); }
+  .preference-fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+  .preference-fieldset legend { margin-bottom: var(--space-3); font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+  .preference-actions { margin-bottom: var(--space-6); }
+  .preference-reset-trigger { margin-inline-start: auto; anchor-name: --preference-reset-trigger; }
+  .preference-reset-popover { position-anchor: --preference-reset-trigger; position-area: block-end span-inline-end; position-try-fallbacks: flip-block; inset: auto; width: min(30rem, calc(100vw - 2rem)); margin-block-start: var(--space-2); padding: var(--space-6); border: 1px solid var(--color-border); border-radius: var(--radius-lg); color: var(--color-text); background: var(--color-bg-card); box-shadow: var(--shadow-lg); }
+  .preference-reset-popover h2 { margin-top: 0; }
+  .preference-reset-popover .btn-danger { margin-inline-start: var(--space-2); }
+  .more-preferences { margin-top: var(--space-6); }
+  .preference-copy-row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .preference-copy-row > * { width: 100%; }
+  .preference-export-value { flex: 1 1 18rem; user-select: all; }
+}
+
+/* sm */
+@media (min-width: 640px) {
+  .preference-copy-row > * { width: auto; }
+}

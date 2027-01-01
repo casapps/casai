@@ -36,6 +36,20 @@ jobs:
       GOFLAGS: -buildvcs=false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Verify the Go toolchain and module pins
+        run: |
+          expected_go="$(cat .go-version)"
+          module_go="go$(sed -n 's/^go //p' go.mod)"
+          actual_go="$(go env GOVERSION)"
+          test "$actual_go" = "$expected_go"
+          test "$module_go" = "$expected_go"
+      - name: Verify the Linux GUI dependency boundary
+        run: |
+          linux_deps=$(GOOS=linux GOARCH=amd64 go list -deps ./src)
+          if printf '%s\n' "$linux_deps" | grep -Eq '(^|/)goffi$'; then
+            echo 'Linux GUI dependency graph must not contain goffi.' >&2
+            exit 1
+          fi
       - name: Run the full test suite before producing devel artifacts
         run: go test ./...
 
@@ -109,32 +123,11 @@ jobs:
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src
-
-
-      # Optional GUI application: a separate, dynamically linked artifact for Linux, macOS and Windows only, never BSD (PART 8 "GUI build separation")
-      - name: Build GUI build
-        if: hashFiles('src/ui/gui/**') != '' && matrix.goos != 'freebsd'
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: 0
-        run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src
+          CASAI_RELEASE_GOOS="${{ matrix.goos }}" CASAI_RELEASE_GOARCH="${{ matrix.goarch }}" CASAI_RELEASE_BINARY="${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
 
       - name: Upload application artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
-          # release-job artifacts may use up to 30; build-job CI artifacts use 7
           retention-days: 7
-
-      - name: Upload GUI application artifact
-        if: hashFiles('src/ui/gui/**') != '' && matrix.goos != 'freebsd'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
-        with:
-          name: ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
-          retention-days: 7
-

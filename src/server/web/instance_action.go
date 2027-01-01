@@ -56,7 +56,23 @@ type instanceExitCode interface {
 type InstanceUserResolver func(*http.Request) (SystemSessionIdentity, bool)
 
 // NewInstanceActionHandler creates the authenticated instance switcher actions.
-func NewInstanceActionHandler(backend InstanceActionBackend, currentUser InstanceUserResolver) http.Handler {
+func NewInstanceActionHandler(backend InstanceActionBackend, currentUser InstanceUserResolver, secretProviders ...func() ([]byte, error)) http.Handler {
+	var secretFor func() ([]byte, error)
+	var localSecret []byte
+	if len(secretProviders) > 0 {
+		secretFor = secretProviders[0]
+	} else {
+		localSecret, _ = randomCSRFSecret()
+		secretFor = func() ([]byte, error) { return localSecret, nil }
+	}
+	return newInstanceActionHandler(backend, currentUser, secretFor, nil)
+}
+
+func NewInstanceActionHandlerWithCSRF(backend InstanceActionBackend, currentUser InstanceUserResolver, secretFor func() ([]byte, error), onCSRFFailure func(*http.Request)) http.Handler {
+	return newInstanceActionHandler(backend, currentUser, secretFor, onCSRFFailure)
+}
+
+func newInstanceActionHandler(backend InstanceActionBackend, currentUser InstanceUserResolver, secretFor func() ([]byte, error), onCSRFFailure func(*http.Request)) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if backend == nil || currentUser == nil {
 			http.Error(writer, "instance service unavailable", http.StatusServiceUnavailable)
@@ -71,17 +87,17 @@ func NewInstanceActionHandler(backend InstanceActionBackend, currentUser Instanc
 		case "/server/instances":
 			serveInstanceList(writer, request, backend, identity)
 		case "/server/instances/create":
-			serveInstanceCreate(writer, request, backend, identity)
+			serveInstanceCreate(writer, request, backend, identity, secretFor, onCSRFFailure)
 		case "/server/instances/attach":
-			serveInstanceAttach(writer, request, backend, identity)
+			serveInstanceAttach(writer, request, backend, identity, secretFor, onCSRFFailure)
 		case "/server/instances/close":
-			serveInstanceClose(writer, request, backend, identity)
+			serveInstanceClose(writer, request, backend, identity, secretFor, onCSRFFailure)
 		case "/server/instances/detach":
-			serveInstanceDetach(writer, request, backend, identity)
+			serveInstanceDetach(writer, request, backend, identity, secretFor, onCSRFFailure)
 		case "/server/instances/input":
-			serveInstanceInput(writer, request, backend, identity)
+			serveInstanceInput(writer, request, backend, identity, secretFor, onCSRFFailure)
 		case "/server/instances/resize":
-			serveInstanceResize(writer, request, backend, identity)
+			serveInstanceResize(writer, request, backend, identity, secretFor, onCSRFFailure)
 		case "/server/instances/stream":
 			serveInstanceStream(writer, request, backend, identity)
 		default:
@@ -139,8 +155,8 @@ func serveInstanceList(writer http.ResponseWriter, request *http.Request, backen
 	}
 }
 
-func serveInstanceCreate(writer http.ResponseWriter, request *http.Request, backend InstanceActionBackend, identity SystemSessionIdentity) {
-	if !validInstancePost(writer, request) {
+func serveInstanceCreate(writer http.ResponseWriter, request *http.Request, backend InstanceActionBackend, identity SystemSessionIdentity, secretFor func() ([]byte, error), onCSRFFailure func(*http.Request)) {
+	if !validInstancePost(writer, request, secretFor, onCSRFFailure) {
 		return
 	}
 	instance, err := backend.CreateInstance(request.Context(), identity)
@@ -155,8 +171,8 @@ func serveInstanceCreate(writer http.ResponseWriter, request *http.Request, back
 	redirectInstanceAction(writer, request, "/?instance="+url.QueryEscape(instance.ID))
 }
 
-func serveInstanceAttach(writer http.ResponseWriter, request *http.Request, backend InstanceActionBackend, identity SystemSessionIdentity) {
-	if !validInstancePost(writer, request) {
+func serveInstanceAttach(writer http.ResponseWriter, request *http.Request, backend InstanceActionBackend, identity SystemSessionIdentity, secretFor func() ([]byte, error), onCSRFFailure func(*http.Request)) {
+	if !validInstancePost(writer, request, secretFor, onCSRFFailure) {
 		return
 	}
 	id := request.Form.Get("instance")
@@ -171,8 +187,8 @@ func serveInstanceAttach(writer http.ResponseWriter, request *http.Request, back
 	redirectInstanceAction(writer, request, "/?instance="+url.QueryEscape(id))
 }
 
-func serveInstanceClose(writer http.ResponseWriter, request *http.Request, backend InstanceActionBackend, identity SystemSessionIdentity) {
-	if !validInstancePost(writer, request) {
+func serveInstanceClose(writer http.ResponseWriter, request *http.Request, backend InstanceActionBackend, identity SystemSessionIdentity, secretFor func() ([]byte, error), onCSRFFailure func(*http.Request)) {
+	if !validInstancePost(writer, request, secretFor, onCSRFFailure) {
 		return
 	}
 	id := request.Form.Get("instance")
@@ -187,8 +203,8 @@ func serveInstanceClose(writer http.ResponseWriter, request *http.Request, backe
 	redirectInstanceAction(writer, request, "/")
 }
 
-func serveInstanceDetach(writer http.ResponseWriter, request *http.Request, backend InstanceActionBackend, identity SystemSessionIdentity) {
-	if !validInstancePost(writer, request) {
+func serveInstanceDetach(writer http.ResponseWriter, request *http.Request, backend InstanceActionBackend, identity SystemSessionIdentity, secretFor func() ([]byte, error), onCSRFFailure func(*http.Request)) {
+	if !validInstancePost(writer, request, secretFor, onCSRFFailure) {
 		return
 	}
 	id := request.Form.Get("instance")
@@ -206,14 +222,35 @@ func serveInstanceDetach(writer http.ResponseWriter, request *http.Request, back
 }
 
 func serveInstanceStream(writer http.ResponseWriter, request *http.Request, backend InstanceActionBackend, identity SystemSessionIdentity) {
-	if request.Method != http.MethodGet {
-		writer.Header().Set("Allow", "GET")
+	if request.Method != http.MethodGet && request.Method != http.MethodHead {
+		writer.Header().Set("Allow", "GET, HEAD")
 		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	instance := request.URL.Query().Get("instance")
 	if !instanceNamePattern.MatchString(instance) {
 		http.Error(writer, "invalid instance", http.StatusBadRequest)
+		return
+	}
+	if request.Method == http.MethodHead {
+		instances, err := backend.ListInstances(request.Context(), identity)
+		if err != nil {
+			writeInstanceActionError(writer, err)
+			return
+		}
+		found := false
+		for _, current := range instances {
+			if current.ID == instance {
+				found = true
+				break
+			}
+		}
+		if !found {
+			writeInstanceActionError(writer, ErrInstanceNotFound)
+			return
+		}
+		setInstanceStreamHeaders(writer)
+		writer.WriteHeader(http.StatusOK)
 		return
 	}
 	stream, err := backend.OpenInstanceStream(request.Context(), identity, instance, 24, 80)
@@ -230,10 +267,7 @@ func serveInstanceStream(writer http.ResponseWriter, request *http.Request, back
 		http.Error(writer, "instance service unavailable", http.StatusBadGateway)
 		return
 	}
-	writer.Header().Set("Cache-Control", "no-store")
-	writer.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	writer.Header().Set("X-Accel-Buffering", "no")
-	writer.Header().Set("X-Content-Type-Options", "nosniff")
+	setInstanceStreamHeaders(writer)
 	flusher, ok := writer.(http.Flusher)
 	if !ok {
 		http.Error(writer, "streaming unavailable", http.StatusInternalServerError)
@@ -303,6 +337,13 @@ func serveInstanceStream(writer http.ResponseWriter, request *http.Request, back
 	}
 }
 
+func setInstanceStreamHeaders(writer http.ResponseWriter) {
+	writer.Header().Set("Cache-Control", "no-store")
+	writer.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	writer.Header().Set("X-Accel-Buffering", "no")
+	writer.Header().Set("X-Content-Type-Options", "nosniff")
+}
+
 func writeInstanceEvent(writer io.Writer, flusher http.Flusher, name string, value any) bool {
 	data, err := json.Marshal(value)
 	if err != nil {
@@ -315,8 +356,8 @@ func writeInstanceEvent(writer io.Writer, flusher http.Flusher, name string, val
 	return true
 }
 
-func serveInstanceInput(writer http.ResponseWriter, request *http.Request, backend InstanceActionBackend, identity SystemSessionIdentity) {
-	if !validInstancePost(writer, request) {
+func serveInstanceInput(writer http.ResponseWriter, request *http.Request, backend InstanceActionBackend, identity SystemSessionIdentity, secretFor func() ([]byte, error), onCSRFFailure func(*http.Request)) {
+	if !validInstancePost(writer, request, secretFor, onCSRFFailure) {
 		return
 	}
 	streamID := request.Form.Get("stream_id")
@@ -334,8 +375,8 @@ func serveInstanceInput(writer http.ResponseWriter, request *http.Request, backe
 	writer.WriteHeader(http.StatusNoContent)
 }
 
-func serveInstanceResize(writer http.ResponseWriter, request *http.Request, backend InstanceActionBackend, identity SystemSessionIdentity) {
-	if !validInstancePost(writer, request) {
+func serveInstanceResize(writer http.ResponseWriter, request *http.Request, backend InstanceActionBackend, identity SystemSessionIdentity, secretFor func() ([]byte, error), onCSRFFailure func(*http.Request)) {
+	if !validInstancePost(writer, request, secretFor, onCSRFFailure) {
 		return
 	}
 	streamID := request.Form.Get("stream_id")
@@ -358,7 +399,7 @@ func serveInstanceResize(writer http.ResponseWriter, request *http.Request, back
 	}
 }
 
-func validInstancePost(writer http.ResponseWriter, request *http.Request) bool {
+func validInstancePost(writer http.ResponseWriter, request *http.Request, secretFor func() ([]byte, error), onCSRFFailure func(*http.Request)) bool {
 	if request.Method != http.MethodPost {
 		writer.Header().Set("Allow", "POST")
 		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
@@ -369,7 +410,11 @@ func validInstancePost(writer http.ResponseWriter, request *http.Request) bool {
 		http.Error(writer, "invalid request", http.StatusBadRequest)
 		return false
 	}
-	if !validCSRF(request) {
+	secret, err := secretFor()
+	if err != nil || !validCSRF(request, secret) {
+		if onCSRFFailure != nil {
+			onCSRFFailure(request)
+		}
 		http.Error(writer, "invalid request", http.StatusForbidden)
 		return false
 	}

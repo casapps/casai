@@ -13,6 +13,18 @@ whose data handling is acceptable for the material submitted. The application
 does not log provider request or response content, and provider error bodies
 are not returned to callers.
 
+When a remote database is configured, its local SQLite mirror is protected
+with directory mode `0700` and file mode `0600`. Mirrored `app_secrets` values
+are encrypted with the configured `security.encryption_key`; mirror reads fail
+closed if authentication fails. During a remote outage, writes are journaled
+in the same local transaction. On reconnect, remote rows win conflicts, and
+conflict audit details omit secret values.
+
+The signed-in browser coding session at `/server/agent` can send user prompts
+and selected workspace file content to the server-configured provider. It
+uses only the signed-in system user's selected TUI instance and applies
+proposed file changes after an explicit approval.
+
 ## Server authentication
 
 The server generates an operator token on first start and displays it once.
@@ -24,6 +36,11 @@ scoped to that OS user's context. Bearer authentication uses the
 credentials. Public health, discovery, and public information pages do not
 require authentication.
 
+Run `casai token rotate` from the OS user's own shell to replace that user's
+token. The CLI registers only its SHA-256 digest with the peer-credentialed
+local broker, atomically replaces the private `user.token` file, and never
+prints the replacement value.
+
 The primary database stores generated application secrets. The
 `cookie_signing_key` rotates through the daily scheduler once it is 90 days
 old; the previous key is retained for seven days, and each rotation is
@@ -32,7 +49,11 @@ recorded in the security audit log.
 Offline scheduler maintenance requires root or the server operator token.
 Manual task runs take the shared scheduler lock and record their result in
 `scheduler_history`. Manual runs and task enable or disable actions are also
-recorded in the scheduler audit log with the local operator identity.
+recorded in the scheduler audit log with the local operator identity. Missed
+scheduled occurrences within the fixed one-hour catch-up window run
+sequentially by original due time, with task ID breaking ties; older
+occurrences are skipped. Stale lock takeover and interruption history are
+committed together so a failed or repeated takeover cannot duplicate history.
 
 The hash-chained `audit.log` is the authoritative audit record. The database's
 `audit_log` table is a queryable mirror; each mirrored row carries the file
@@ -48,6 +69,37 @@ browser report endpoints with `Reporting-Endpoints` and `Report-To`; NEL is
 controlled by `web.headers.nel_*`. Report submissions are size-bounded,
 rate-limited per client IP, and never echo the submitted payload. CSP logs
 contain only sampled, sanitized blocked-URI and directive metadata.
+
+Guest theme, language, and app preferences are stored only in HttpOnly cookies
+after the visitor accepts the Preferences category. Export/import codes carry
+only those UI values; they never contain consent choices, build stamps,
+sessions, CSRF values, or tokens. Reset expires every non-credential cookie
+issued by the app and sends `Clear-Site-Data: "storage"`, while preserving
+session and CSRF credentials. After browser token login, the signed-in user's
+theme and language are stored in that user's `cli.yml` through the existing
+user-scoped relay. Relay requests accept only preference keys and bounded
+values, and config writes retain unrelated settings. Reset restores those two
+CLI preference defaults while preserving sign-in, CSRF, and other credentials.
+
+Announcement dismissals are stored separately in the HttpOnly
+`dismissed_announcements` cookie. Only a CSRF-protected POST for a currently
+active, dismissible configured announcement can add its validated ID. The
+cookie is visitor-clearable and is expired when the visitor withdraws the
+Preferences category or resets browser preferences; server-rendered banners
+remain available without JavaScript.
+
+Declining optional cookie consent or removing a previously granted category
+expires the affected preference cookies. The response also sends
+`Clear-Site-Data: "cache", "storage"` by default; setting
+`web.headers.clear_site_data_on_consent_withdrawal` to `false` suppresses only
+that header. Consent responses never clear cookies through this header, so the
+new consent choice and owner credentials remain intact.
+
+Successful browser session logout expires its own session cookie and sends
+`Clear-Site-Data: "cache", "storage"` by default. The operator can disable
+that response header with `web.headers.clear_site_data_on_token_revocation`;
+`web.headers.clear_site_data_execution_contexts` optionally adds
+`"executionContexts"` to logout responses.
 
 Request controls run in this order after client IP resolution: allowlist,
 blocklist, rate limit, GeoIP country policy, and authentication. An allowlisted
@@ -94,6 +146,8 @@ uses that fingerprint to finish or discard staged key files after a crash.
 Private-key export, import, and deletion require a fresh operator-token check
 or root authorization, typed confirmation, a reason, and persisted rate
 limiting. Deleting a key makes retained PGP-encrypted report bodies unreadable.
+Closed report records and their encrypted body/contact fields are removed after
+the live `security.reports.retention` period; reports that remain open are kept.
 See the [CLI reference](cli.md) for command syntax.
 
 ## Public routes
@@ -103,6 +157,10 @@ pages, `/.well-known/security.txt`, `/api/autodiscover`, and the public page
 mirrors below `/api/v1/server/`. Health output must contain public-safe status
 information only; it must not reveal credentials, host paths, connection
 strings, or raw configuration values.
+
+Security-page expiry and acknowledgment dates are localized using the request
+language and server timezone. Their `<time datetime>` values, API fields, and
+RFC 9116 `Expires` value retain their machine-readable source values.
 
 Security report intake, PGP key publication, and report status require their
 configured backend handlers. Without usable security contact configuration,

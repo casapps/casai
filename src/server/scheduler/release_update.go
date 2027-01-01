@@ -35,7 +35,7 @@ type releaseWithAssets struct {
 }
 
 // CheckReleaseChannel resolves a channel using release ordering and deferral.
-func CheckReleaseChannel(ctx context.Context, client *http.Client, apiURL, channel, current string, deferDays int, now time.Time, buildEpoch ...time.Time) (string, bool, error) {
+func CheckReleaseChannel(ctx context.Context, client *http.Client, apiURL, channel, current string, deferDuration time.Duration, now time.Time, buildEpoch ...time.Time) (string, bool, error) {
 	if channel != "stable" && channel != "beta" && channel != "devel" {
 		return "", false, fmt.Errorf("invalid update channel %q", channel)
 	}
@@ -57,7 +57,7 @@ func CheckReleaseChannel(ctx context.Context, client *http.Client, apiURL, chann
 		if item.Draft || !releaseMatchesChannel(item, channel) {
 			continue
 		}
-		if channel != "devel" && deferDays > 0 && now.Sub(item.PublishedAt) < time.Duration(deferDays)*24*time.Hour {
+		if channel != "devel" && deferDuration > 0 && now.Sub(item.PublishedAt) < deferDuration {
 			continue
 		}
 		eligible = append(eligible, item)
@@ -70,6 +70,30 @@ func CheckReleaseChannel(ctx context.Context, client *http.Client, apiURL, chann
 		return current, false, nil
 	}
 	return candidate.TagName, normalizeTag(candidate.TagName) != normalizeTag(current), nil
+}
+
+// ReleaseVersionIsNewer verifies a selected release against the current build.
+func ReleaseVersionIsNewer(ctx context.Context, client *http.Client, apiURL, channel, current, candidate string, now, buildEpoch time.Time) (bool, error) {
+	if channel != "stable" && channel != "beta" && channel != "devel" {
+		return false, fmt.Errorf("invalid update channel %q", channel)
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	releases, err := fetchReleases(ctx, client, apiURL)
+	if err != nil {
+		return false, err
+	}
+	for _, item := range releases {
+		if item.Draft || normalizeTag(item.TagName) != normalizeTag(candidate) || !releaseMatchesChannel(item, channel) {
+			continue
+		}
+		return candidateIsNewer(item, current, releases, now, buildEpoch), nil
+	}
+	return false, nil
 }
 
 func fetchReleases(ctx context.Context, client *http.Client, endpoint string) ([]release, error) {
@@ -369,23 +393,45 @@ func StageRelease(ctx context.Context, client *http.Client, apiBase, version, di
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return err
 	}
+	info, err := os.Lstat(directory)
+	if err != nil {
+		return fmt.Errorf("inspect update staging directory: %w", err)
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("update staging directory is not a real directory")
+	}
+	if err := os.Chmod(directory, 0o700); err != nil {
+		return fmt.Errorf("protect update staging directory: %w", err)
+	}
 	basePath := filepath.Join(directory, "casai.new")
-	_ = os.Remove(basePath + ".version")
+	if err := removeStagedRelease(basePath); err != nil {
+		return fmt.Errorf("clear prior staged release: %w", err)
+	}
 	if err := writeUpdateFile(basePath, binary); err != nil {
-		_ = os.Remove(basePath)
-		_ = os.Remove(basePath + ".sha256")
-		return err
+		return errors.Join(fmt.Errorf("write staged release binary: %w", err), removeStagedRelease(basePath))
 	}
 	if err := writeUpdateFile(basePath+".sha256", []byte(strings.ToLower(expected)+"\n")); err != nil {
-		_ = os.Remove(basePath)
-		return err
+		return errors.Join(fmt.Errorf("write staged release checksum: %w", err), removeStagedRelease(basePath))
 	}
 	if err := writeUpdateFile(basePath+".version", []byte(version+"\n")); err != nil {
-		_ = os.Remove(basePath)
-		_ = os.Remove(basePath + ".sha256")
-		return err
+		return errors.Join(fmt.Errorf("write staged release selector: %w", err), removeStagedRelease(basePath))
 	}
 	return nil
+}
+
+// DiscardStagedRelease removes the staged binary and its metadata files.
+func DiscardStagedRelease(directory string) error {
+	return removeStagedRelease(filepath.Join(directory, "casai.new"))
+}
+
+func removeStagedRelease(basePath string) error {
+	var cleanupErrors []error
+	for _, path := range []string{basePath + ".version", basePath + ".sha256", basePath} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			cleanupErrors = append(cleanupErrors, fmt.Errorf("remove staged release file %s: %w", filepath.Base(path), err))
+		}
+	}
+	return errors.Join(cleanupErrors...)
 }
 
 // VerifyOfficialReleaseDigest obtains the selected release's published checksum

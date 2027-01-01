@@ -51,6 +51,14 @@ func TestParseMaintenanceSchedulerCommand(t *testing.T) {
 	}
 }
 
+func TestMaintenanceSchedulerDisplayUsesClientTimezone(t *testing.T) {
+	t.Setenv("TZ", "America/Los_Angeles")
+	location := maintenanceSchedulerLocation(map[string]any{"scheduler": map[string]any{"timezone": "Asia/Tokyo"}})
+	if location.String() != "America/Los_Angeles" {
+		t.Fatalf("maintenance display timezone = %q, want client TZ", location)
+	}
+}
+
 func TestRecordSchedulerFailureHonorsSubsystemAudit(t *testing.T) {
 	ctx := context.Background()
 	store, err := database.Open(ctx, database.Config{Path: filepath.Join(t.TempDir(), "server.db")})

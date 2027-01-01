@@ -24,6 +24,8 @@ type DisplayEnv struct {
 	HasDisplay   bool
 	DisplayType  string
 	IsTerminal   bool
+	StdinTTY     bool
+	StdoutTTY    bool
 	IsSSH        bool
 	IsMosh       bool
 	IsScreen     bool
@@ -80,9 +82,6 @@ func ResolveMode(env DisplayEnv, request ModeRequest) (DisplayMode, error) {
 	if request.TUIEnabled && env.IsTerminal && !env.IsDumbTerminal() && !env.NoColor && !env.IsCI {
 		return DisplayModeTUI, nil
 	}
-	if env.HasDisplay && !request.GUISupported && !env.IsTerminal {
-		return DisplayModeHeadless, nil
-	}
 	if !env.IsTerminal && !env.HasDisplay {
 		return DisplayModeHeadless, nil
 	}
@@ -99,6 +98,8 @@ func DetectDisplayEnv() DisplayEnv {
 func detectDisplayEnv(getenv func(string) string, stdoutTTY, stdinTTY bool, goos string) DisplayEnv {
 	env := DisplayEnv{
 		IsTerminal:   stdoutTTY && stdinTTY,
+		StdinTTY:     stdinTTY,
+		StdoutTTY:    stdoutTTY,
 		IsSSH:        getenv("SSH_CLIENT") != "" || getenv("SSH_TTY") != "" || getenv("SSH_CONNECTION") != "",
 		IsMosh:       getenv("MOSH_IP") != "" || getenv("MOSH_KEY") != "" || getenv("MOSH") != "" || strings.Contains(strings.ToLower(getenv("TERM")), "mosh"),
 		IsScreen:     getenv("STY") != "" || getenv("TMUX") != "",
@@ -134,7 +135,7 @@ func detectDisplayEnv(getenv func(string) string, stdoutTTY, stdinTTY bool, goos
 	}
 
 	switch {
-	case !env.IsTerminal && !env.HasDisplay:
+	case !env.StdinTTY && !env.StdoutTTY && !env.HasDisplay:
 		env.Mode = DisplayModeHeadless
 	case env.TerminalType == "dumb":
 		env.Mode = DisplayModeCLI

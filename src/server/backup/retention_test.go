@@ -72,3 +72,15 @@ func TestParseMaxTotalSize(t *testing.T) {
 		}
 	}
 }
+
+func TestBackupNameDateIncludesTimestampedCollisionSuffix(t *testing.T) {
+	want := time.Date(2026, time.December, 27, 1, 2, 3, 0, time.UTC)
+	for _, name := range []string{
+		"casai_backup_2026-12-27_010203.tar.gz",
+		"casai_backup_2026-12-27_010203_01.tar.gz.enc",
+	} {
+		if got := backupNameDate(name, "casai_backup_"); !got.Equal(want) {
+			t.Errorf("backupNameDate(%q) = %s, want %s", name, got, want)
+		}
+	}
+}

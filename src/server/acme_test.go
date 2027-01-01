@@ -42,6 +42,19 @@ func TestACMEHTTP01HandlerServesOnlyMatchingChallenge(t *testing.T) {
 	if !called || response.Code != http.StatusNotFound {
 		t.Fatalf("non-matching challenge was not passed through: status %d", response.Code)
 	}
+	called = false
+	request = httptest.NewRequest(http.MethodHead, "http://app.example.test/.well-known/acme-challenge/token-value", nil)
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if called || response.Code != http.StatusOK || response.Body.Len() != 0 || response.Header().Get("Content-Length") != "17" {
+		t.Fatalf("matching challenge HEAD response = %d %q, content length %q, passed through=%t", response.Code, response.Body.String(), response.Header().Get("Content-Length"), called)
+	}
+	request = httptest.NewRequest(http.MethodPost, "http://app.example.test/.well-known/acme-challenge/token-value", nil)
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusMethodNotAllowed || response.Header().Get("Allow") != "GET, HEAD" {
+		t.Fatalf("challenge POST response = %d, Allow %q", response.Code, response.Header().Get("Allow"))
+	}
 }
 
 func TestDNSProviderConfigurationErrorReportsOnlyVariableNames(t *testing.T) {
@@ -95,6 +108,60 @@ func TestACMEClientConfigAppliesBuildUserAgentAndStagingDirectory(t *testing.T) 
 	}
 }
 
+func TestACMEManagerReconfigurePreservesCertificateAndSchedulesDomainRenewal(t *testing.T) {
+	manager, err := newACMEManager(acmeSettings{
+		enabled: true, challenge: "http-01", domains: []string{"app.example.test"},
+		configDir: t.TempDir(), fqdn: "app.example.test", email: "first@example.test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate := &tls.Certificate{Leaf: &x509.Certificate{NotAfter: time.Now().Add(90 * 24 * time.Hour)}}
+	manager.cert = certificate
+	if err := manager.Reconfigure(acmeSettings{
+		enabled: true, challenge: "tls-alpn-01", domains: []string{"next.example.test"},
+		configDir: manager.settings.configDir, fqdn: "app.example.test", email: "next@example.test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	manager.settingsMu.RLock()
+	settings := cloneACMESettings(manager.settings)
+	needsRenewal := manager.renewalRequired
+	manager.settingsMu.RUnlock()
+	if settings.challenge != "tls-alpn-01" || settings.email != "next@example.test" || len(settings.domains) != 1 || settings.domains[0] != "next.example.test" {
+		t.Fatalf("reconfigured ACME settings = %#v", settings)
+	}
+	if !needsRenewal {
+		t.Fatal("domain change did not schedule certificate renewal")
+	}
+	if manager.currentCertificate() != certificate {
+		t.Fatal("reconfiguration replaced the active certificate before renewal")
+	}
+}
+
+func TestACMEManagerRejectsInvalidReloadAndCanDisableRenewal(t *testing.T) {
+	manager, err := newACMEManager(acmeSettings{
+		enabled: true, challenge: "http-01", domains: []string{"app.example.test"}, configDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate := &tls.Certificate{Leaf: &x509.Certificate{NotAfter: time.Now().Add(90 * 24 * time.Hour)}}
+	manager.cert = certificate
+	if err := manager.Reconfigure(acmeSettings{enabled: true, challenge: "invalid", domains: []string{"app.example.test"}}); err == nil {
+		t.Fatal("invalid challenge reload was accepted")
+	}
+	if err := manager.Reconfigure(acmeSettings{enabled: false}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.RenewCertificate(context.Background()); err != nil {
+		t.Fatalf("disabled ACME renewal returned %v", err)
+	}
+	if manager.currentCertificate() != certificate {
+		t.Fatal("disabling ACME discarded the active certificate")
+	}
+}
+
 func TestACMEChallengeLifecycleAndCertificateFallback(t *testing.T) {
 	manager, err := newACMEManager(acmeSettings{enabled: true, challenge: "http-01", domains: []string{"app.example.test"}})
 	if err != nil {
@@ -144,7 +211,7 @@ func TestACMELoadUserReusesPrivateAccountAndRejectsInvalidState(t *testing.T) {
 	if err := os.WriteFile(keyPath, []byte("not a private key"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.loadUser(context.Background()); err == nil || !strings.Contains(err.Error(), "account key is invalid") {
+	if _, err := manager.loadUser(context.Background(), cloneACMESettings(manager.settings)); err == nil || !strings.Contains(err.Error(), "account key is invalid") {
 		t.Fatalf("invalid account key error = %v", err)
 	}
 	if err := os.Remove(keyPath); err != nil {
@@ -165,7 +232,7 @@ func TestACMELoadUserReusesPrivateAccountAndRejectsInvalidState(t *testing.T) {
 	if err := os.WriteFile(accountPath, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.loadUser(context.Background()); err == nil || !strings.Contains(err.Error(), "registration is invalid") {
+	if _, err := manager.loadUser(context.Background(), cloneACMESettings(manager.settings)); err == nil || !strings.Contains(err.Error(), "registration is invalid") {
 		t.Fatalf("invalid stored registration error = %v", err)
 	}
 }
@@ -187,7 +254,7 @@ func TestACMELoadUserRejectsUnprotectedAccountKey(t *testing.T) {
 	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encoded}), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.loadUser(context.Background()); err == nil || !strings.Contains(err.Error(), "mode 0600") {
+	if _, err := manager.loadUser(context.Background(), cloneACMESettings(manager.settings)); err == nil || !strings.Contains(err.Error(), "mode 0600") {
 		t.Fatalf("unprotected account key error = %v", err)
 	}
 }
@@ -198,7 +265,7 @@ func TestRenewalNoticeLimiterRepeatsAfterDayAndResetsOnSuccess(t *testing.T) {
 	if !limiter.CanSend(now) {
 		t.Fatal("first renewal failure notice was suppressed")
 	}
-	limiter.MarkSent(now)
+	limiter.MarkAttempted(now)
 	if limiter.CanSend(now.Add(23 * time.Hour)) {
 		t.Fatal("renewal notice repeated before 24 hours")
 	}
@@ -208,6 +275,15 @@ func TestRenewalNoticeLimiterRepeatsAfterDayAndResetsOnSuccess(t *testing.T) {
 	limiter.Reset()
 	if !limiter.CanSend(now.Add(time.Hour)) {
 		t.Fatal("successful renewal did not reset failure notice suppression")
+	}
+}
+
+func TestRenewalNoticeLimiterSuppressesRetryAfterFailedSendAttempt(t *testing.T) {
+	limiter := &renewalNoticeLimiter{}
+	attemptedAt := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	limiter.MarkAttempted(attemptedAt)
+	if limiter.CanSend(attemptedAt.Add(time.Hour)) {
+		t.Fatal("failed SMTP attempt did not consume the renewal notice window")
 	}
 }
 
@@ -224,7 +300,10 @@ func TestACMERenewalRecordsAttemptFailureWithoutExposingDetails(t *testing.T) {
 	var states []attemptState
 	var failures []acmeRenewalFailure
 	manager := &acmeManager{
-		settings: acmeSettings{configDir: filepath.Join(blockedPath, "config"), fqdn: "app.example.test"},
+		settings: acmeSettings{
+			enabled: true, challenge: "http-01", domains: []string{"app.example.test"},
+			configDir: filepath.Join(blockedPath, "config"), fqdn: "app.example.test",
+		},
 		onAttemptState: func(_ context.Context, at time.Time, code *string) error {
 			var copied *string
 			if code != nil {
@@ -247,5 +326,16 @@ func TestACMERenewalRecordsAttemptFailureWithoutExposingDetails(t *testing.T) {
 	}
 	if len(failures) != 1 || failures[0].fqdn != "app.example.test" || failures[0].errorCode != *states[1].code || failures[0].expiresAt != nil {
 		t.Fatalf("renewal failure events = %#v", failures)
+	}
+}
+
+func TestACMECertificateRequestErrorKeepsOnlyFailureClass(t *testing.T) {
+	providerError := errors.New("too many requests for DNS token super-secret-value")
+	requestError := acmeRequestError{class: acmeErrorClass(providerError)}
+	if got := acmeErrorClass(requestError); got != "rate_limited" {
+		t.Fatalf("ACME error class = %q, want rate_limited", got)
+	}
+	if strings.Contains(requestError.Error(), "super-secret-value") || strings.Contains(requestError.Error(), providerError.Error()) {
+		t.Fatalf("safe ACME error exposed provider details: %q", requestError.Error())
 	}
 }

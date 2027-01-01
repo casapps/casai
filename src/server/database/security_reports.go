@@ -12,7 +12,7 @@ func (store *Store) TableName(name string) (string, error) {
 		return "", errors.New("database table lookup is unavailable")
 	}
 	switch name {
-	case "captcha_challenges", "security_pgp_key_metadata", "security_reports":
+	case "api_tokens", "audit_log", "backups", "captcha_challenges", "security_pgp_key_metadata", "security_reports", "system_users", "system_sessions":
 		return store.table(name), nil
 	default:
 		return "", errors.New("database table is not available")

@@ -15,11 +15,11 @@ func TestDefaultCLIConfigIsCreatedPrivately(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.String("display.mode") != "auto" || loaded.String("output.format") != "table" || loaded.String("tui.theme") != "dark" || loaded.String("provider.type") != "openai-compatible" || loaded.String("provider.timeout") != "2m" {
+	if loaded.String("display.mode") != "auto" || loaded.String("output.format") != "table" || loaded.String("terminal.color") != "auto" || loaded.String("terminal.pager") != "auto" || loaded.String("tui.theme") != "dark" || loaded.String("provider.type") != "openai-compatible" || loaded.String("provider.timeout") != "2m" {
 		t.Fatalf("default CLI values are incomplete: %#v", loaded.values)
 	}
-	if loaded.Value("output.emoji") != nil {
-		t.Fatalf("output.emoji default = %#v, want unset", loaded.Value("output.emoji"))
+	if loaded.Value("terminal.emoji") != nil {
+		t.Fatalf("terminal.emoji default = %#v, want unset", loaded.Value("terminal.emoji"))
 	}
 	dirInfo, err := os.Stat(configDir)
 	if err != nil {
@@ -46,26 +46,35 @@ func TestDefaultCLIConfigIsCreatedPrivately(t *testing.T) {
 	}
 }
 
-func TestCLIProviderSettingsUseEnvironmentAndRejectUnsafeValues(t *testing.T) {
+func TestCLIProviderSettingsIgnoreUndeclaredEnvironmentOverrides(t *testing.T) {
 	directory := t.TempDir()
 	file := filepath.Join(directory, "cli.yml")
 	if err := os.WriteFile(file, []byte("provider:\n  type: anthropic-compatible\n  base_url: https://models.example/v1\n  model: config-model\n  timeout: 30s\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := LoadCLIConfig(CLIPaths{ConfigDir: directory, ConfigFile: file}, func(key string) string {
-		if key == "CASAI_PROVIDER_MODEL" {
+		switch key {
+		case "CASAI_PROVIDER_TYPE":
+			return "openai-compatible"
+		case "CASAI_PROVIDER_BASE_URL":
+			return "https://environment.example/v1"
+		case "CASAI_PROVIDER_MODEL":
 			return "environment-model"
+		case "CASAI_PROVIDER_TIMEOUT":
+			return "1m"
+		case "CASAI_DEBUG":
+			return "true"
 		}
 		return ""
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.String("provider.type") != "anthropic-compatible" || loaded.String("provider.base_url") != "https://models.example/v1" || loaded.String("provider.model") != "environment-model" || loaded.String("provider.timeout") != "30s" {
+	if loaded.String("provider.type") != "anthropic-compatible" || loaded.String("provider.base_url") != "https://models.example/v1" || loaded.String("provider.model") != "config-model" || loaded.String("provider.timeout") != "30s" || loaded.Bool("debug") {
 		t.Fatalf("provider settings = %#v", loaded.values["provider"])
 	}
-	if got := loaded.Source("provider.model"); got.Kind != "environment" {
-		t.Fatalf("provider.model source = %+v, want environment", got)
+	if got := loaded.Source("provider.model"); got.Kind != "file" || got.Name != file {
+		t.Fatalf("provider.model source = %+v, want user file", got)
 	}
 	for _, test := range []struct {
 		key   string
@@ -103,16 +112,19 @@ func TestLoadCLIConfigUsesGlobalUserEnvironmentAndFlagPrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 	paths := CLIPaths{ConfigDir: userDir, ConfigFile: userFile, GlobalFile: globalFile}
-	environment := map[string]string{"CASAI_OUTPUT_FORMAT": "json", "CASAI_DEBUG": "oui"}
+	environment := map[string]string{"CASAI_OUTPUT_COLOR": "off", "DEBUG": "oui"}
 	loaded, err := LoadCLIConfig(paths, func(key string) string { return environment[key] })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.String("output.format") != "json" || loaded.String("display.mode") != "gui" || loaded.String("tui.theme") != "light" || !loaded.Bool("debug") {
+	if loaded.String("output.format") != "plain" || loaded.String("terminal.color") != "off" || loaded.String("display.mode") != "gui" || loaded.String("tui.theme") != "light" || !loaded.Bool("debug") {
 		t.Fatalf("effective CLI values = %#v", loaded.values)
 	}
-	if got := loaded.Source("output.format"); got.Kind != "environment" {
-		t.Fatalf("output.format source = %+v, want environment", got)
+	if got := loaded.Source("output.format"); got.Kind != "file" || got.Name != userFile {
+		t.Fatalf("output.format source = %+v, want user file", got)
+	}
+	if got := loaded.Source("terminal.color"); got.Kind != "environment" || got.Name != "CASAI_OUTPUT_COLOR" {
+		t.Fatalf("terminal.color source = %+v, want the documented environment variable", got)
 	}
 	if got := loaded.Source("display.mode"); got.Kind != "file" || got.Name != userFile {
 		t.Fatalf("display.mode source = %+v, want user file", got)
@@ -174,10 +186,10 @@ func TestLoadCLIConfigValidatesFullPreferenceSchema(t *testing.T) {
 	}{
 		{"output.format", "json", true},
 		{"output.format", "csv", false},
-		{"output.color", "oui", true},
-		{"output.color", "auto", true},
-		{"output.emoji", "ja", true},
-		{"output.pager", "always", true},
+		{"terminal.color", "oui", true},
+		{"terminal.color", "auto", true},
+		{"terminal.emoji", "ja", true},
+		{"terminal.pager", "always", true},
 		{"output.quiet", false, true},
 		{"output.verbose", "maybe", false},
 		{"tui.enabled", "enabled", true},
@@ -186,15 +198,15 @@ func TestLoadCLIConfigValidatesFullPreferenceSchema(t *testing.T) {
 		{"tui.theme", "system", true},
 		{"display.mode", "gui", true},
 		{"display.mode", "cli", false},
-		{"log.level", "error", true},
-		{"log.file", "", true},
-		{"log.rotate", "weekly,50MB", true},
-		{"log.rotate", "daily,5mb", true},
-		{"log.rotate", "hourly", false},
-		{"log.keep", "30d", true},
-		{"log.keep", "forever", true},
-		{"log.keep", "-1", false},
-		{"log.compress", true, true},
+		{"logging.level", "error", true},
+		{"logging.file", "", true},
+		{"logging.rotate", "weekly,50MB", true},
+		{"logging.rotate", "daily,5mb", true},
+		{"logging.rotate", "hourly", false},
+		{"logging.retention", "30d", true},
+		{"logging.retention", "forever", true},
+		{"logging.retention", "-1", false},
+		{"logging.compress", true, true},
 		{"debug", "oui", true},
 		{"defaults.lang", "ar", true},
 		{"defaults.lang", "xx", false},

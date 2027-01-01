@@ -117,20 +117,20 @@ func (state *ConfigState) Apply(event config.ReloadEvent, reloadErr error) (Conf
 
 func isRestartRequiredConfigKey(key string) bool {
 	switch key {
-	case "server.port", "server.address", "server.mode", "server.daemonize", "server.pid", "web.enabled", "config.dir", "data.dir", "cache.dir", "log.dir", "backup.dir", "log.audit.group", "log.audit.file":
+	case "server.port", "server.address", "server.mode", "server.daemonize", "server.pid_file", "web.enabled", "data.dir", "cache.dir", "logging.dir", "backup.dir", "logging.audit_log.group", "logging.audit_log.file":
 		return true
 	}
 	return strings.HasPrefix(key, "db.") || strings.HasPrefix(key, "ssl.") && !strings.HasPrefix(key, "ssl.letsencrypt.")
 }
 
 func isGracefulReloadConfigKey(key string) bool {
-	if key == "server.baseurl" || strings.HasPrefix(key, "logging.") {
+	if isRestartRequiredConfigKey(key) {
+		return false
+	}
+	if key == "server.base_path" || strings.HasPrefix(key, "logging.") && key != "logging.level" {
 		return true
 	}
-	if key == "limit.read_timeout" || key == "limit.write_timeout" || key == "limit.idle_timeout" {
-		return true
-	}
-	if strings.HasPrefix(key, "log.") && key != "log.level" && (strings.HasSuffix(key, ".file") || strings.HasSuffix(key, ".type") || key == "log.custom" || strings.HasSuffix(key, ".custom")) {
+	if key == "limit.timeout.read" || key == "limit.timeout.write" {
 		return true
 	}
 	return false

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/casapps/casai/src/common/i18n"
 )
 
 const (
@@ -141,6 +143,19 @@ func (broker *SystemWebChildBroker) mirrorNext(call request) response {
 	}
 	if err != nil {
 		return invalid(call.ID)
+	}
+	if event != nil {
+		if event.UID == "" {
+			users := broker.Users
+			if users == nil {
+				users = OperatingSystemUIDResolver{}
+			}
+			uid, resolveErr := users.UID(event.Username)
+			if resolveErr != nil || uid == "" || len(uid) > 128 {
+				return persistenceFailure(call.ID)
+			}
+			event.UID = uid
+		}
 	}
 	return boundedSystemResponse(call.ID, map[string]any{"event": event}, maxPrivateControlFrameBytes)
 }
@@ -337,7 +352,7 @@ func (broker *SystemWebChildBroker) watchRelay(channel *systemRelayChannel, rela
 
 func allowedSystemRelayMethod(method string) bool {
 	switch method {
-	case "socket.list", "instance.create", "instance.attach", "instance.input", "instance.resize", "instance.detach", "instance.close", "token.set", "token.revoke", "token.list":
+	case "socket.list", "instance.create", "instance.attach", "instance.input", "instance.resize", "instance.detach", "instance.close", "token.set", "token.revoke", "token.list", "agent.workspace.select", "agent.workspace.list", "agent.workspace.read", "agent.workspace.propose", "agent.workspace.apply", "agent.workspace.reject", "agent.workspace.discard", "preferences.get", "preferences.set":
 		return true
 	default:
 		return false
@@ -352,28 +367,46 @@ func validateSystemRelayParams(method string, raw json.RawMessage) error {
 		return errors.New("invalid relay parameters")
 	}
 	required := map[string]map[string]bool{
-		"socket.list":     {},
-		"instance.create": {},
-		"instance.attach": {"name": true, "rows": true, "cols": true},
-		"instance.input":  {"name": true, "stream_id": true, "data": true},
-		"instance.resize": {"name": true, "stream_id": true, "rows": true, "cols": true},
-		"instance.detach": {"name": true, "stream_id": true},
-		"instance.close":  {"name": true},
-		"token.set":       {"hash": true, "scope": true},
-		"token.revoke":    {"scope": true},
-		"token.list":      {},
+		"preferences.get":         {},
+		"preferences.set":         {"values": true},
+		"socket.list":             {},
+		"instance.create":         {},
+		"instance.attach":         {"name": true, "rows": true, "cols": true},
+		"instance.input":          {"name": true, "stream_id": true, "data": true},
+		"instance.resize":         {"name": true, "stream_id": true, "rows": true, "cols": true},
+		"instance.detach":         {"name": true, "stream_id": true},
+		"instance.close":          {"name": true},
+		"token.set":               {"hash": true, "scope": true},
+		"token.revoke":            {"scope": true},
+		"token.list":              {},
+		"agent.workspace.list":    {"name": true, "session_id": true},
+		"agent.workspace.select":  {"name": true, "session_id": true, "directory": true},
+		"agent.workspace.read":    {"name": true, "session_id": true, "path": true},
+		"agent.workspace.propose": {"name": true, "session_id": true, "path": true, "content": true},
+		"agent.workspace.apply":   {"name": true, "session_id": true, "proposal_id": true, "expected_hash": true},
+		"agent.workspace.reject":  {"name": true, "session_id": true, "proposal_id": true},
+		"agent.workspace.discard": {"name": true, "session_id": true},
 	}
 	allowed := map[string]map[string]bool{
-		"socket.list":     {},
-		"instance.create": {},
-		"instance.attach": {"name": true, "rows": true, "cols": true},
-		"instance.input":  {"name": true, "stream_id": true, "data": true},
-		"instance.resize": {"name": true, "stream_id": true, "rows": true, "cols": true},
-		"instance.detach": {"name": true, "stream_id": true},
-		"instance.close":  {"name": true},
-		"token.set":       {"hash": true, "scope": true, "name": true},
-		"token.revoke":    {"scope": true, "name": true},
-		"token.list":      {},
+		"preferences.get":         {},
+		"preferences.set":         {"values": true},
+		"socket.list":             {},
+		"instance.create":         {},
+		"instance.attach":         {"name": true, "rows": true, "cols": true},
+		"instance.input":          {"name": true, "stream_id": true, "data": true},
+		"instance.resize":         {"name": true, "stream_id": true, "rows": true, "cols": true},
+		"instance.detach":         {"name": true, "stream_id": true},
+		"instance.close":          {"name": true},
+		"token.set":               {"hash": true, "scope": true, "name": true},
+		"token.revoke":            {"scope": true, "name": true},
+		"token.list":              {},
+		"agent.workspace.list":    {"name": true, "session_id": true},
+		"agent.workspace.select":  {"name": true, "session_id": true, "directory": true},
+		"agent.workspace.read":    {"name": true, "session_id": true, "path": true},
+		"agent.workspace.propose": {"name": true, "session_id": true, "path": true, "content": true},
+		"agent.workspace.apply":   {"name": true, "session_id": true, "proposal_id": true, "expected_hash": true},
+		"agent.workspace.reject":  {"name": true, "session_id": true, "proposal_id": true},
+		"agent.workspace.discard": {"name": true, "session_id": true},
 	}
 	fields := allowed[method]
 	for key := range value {
@@ -384,6 +417,28 @@ func validateSystemRelayParams(method string, raw json.RawMessage) error {
 	for key := range required[method] {
 		if _, exists := value[key]; !exists {
 			return errors.New("invalid relay parameters")
+		}
+	}
+	if method == "preferences.set" {
+		var params struct {
+			Values map[string]string `json:"values"`
+		}
+		if decodeParams(raw, &params) != nil || len(params.Values) == 0 || len(params.Values) > 2 {
+			return errors.New("invalid preference relay parameters")
+		}
+		for key, value := range params.Values {
+			switch key {
+			case "theme":
+				if value != "dark" && value != "light" && value != "auto" {
+					return errors.New("invalid preference relay value")
+				}
+			case "lang":
+				if value != "auto" && !i18n.Supported(value) {
+					return errors.New("invalid preference relay value")
+				}
+			default:
+				return errors.New("invalid preference relay key")
+			}
 		}
 	}
 	var instanceParams struct {
@@ -436,7 +491,70 @@ func validateSystemRelayParams(method string, raw json.RawMessage) error {
 			return errors.New("invalid relay token parameters")
 		}
 	}
+	if strings.HasPrefix(method, "agent.workspace.") {
+		var params struct {
+			Name         string `json:"name"`
+			SessionID    string `json:"session_id"`
+			Directory    string `json:"directory"`
+			Path         string `json:"path"`
+			Content      string `json:"content"`
+			ProposalID   string `json:"proposal_id"`
+			ExpectedHash string `json:"expected_hash"`
+		}
+		if decodeParams(raw, &params) != nil || validateName(params.Name) != nil || !validWorkspaceSessionID(params.SessionID) {
+			return errors.New("invalid workspace relay parameters")
+		}
+		if method == "agent.workspace.read" || method == "agent.workspace.propose" {
+			if !validWorkspaceRelativePath(params.Path) {
+				return errors.New("invalid workspace path")
+			}
+		}
+		if method == "agent.workspace.select" && (params.Directory == "" || len(params.Directory) > 4096) {
+			return errors.New("invalid workspace directory")
+		}
+		if method == "agent.workspace.propose" && len(params.Content) > 24<<10 {
+			return errors.New("workspace proposal exceeds the relay limit")
+		}
+		if method == "agent.workspace.apply" || method == "agent.workspace.reject" {
+			if len(params.ProposalID) != 48 {
+				return errors.New("invalid workspace proposal")
+			}
+			for _, character := range params.ProposalID {
+				if (character < '0' || character > '9') && (character < 'a' || character > 'f') {
+					return errors.New("invalid workspace proposal")
+				}
+			}
+		}
+		if method == "agent.workspace.apply" && !validTokenHash(params.ExpectedHash) {
+			return errors.New("invalid workspace expected hash")
+		}
+	}
 	return nil
+}
+
+func validWorkspaceRelativePath(value string) bool {
+	if value == "" || len(value) > 4096 || strings.ContainsAny(value, "\\\x00") || strings.HasPrefix(value, "/") {
+		return false
+	}
+	for _, segment := range strings.Split(value, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func validWorkspaceSessionID(value string) bool {
+	if len(value) < 16 || len(value) > 128 {
+		return false
+	}
+	for _, character := range value {
+		if character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' || character >= '0' && character <= '9' || character == '-' || character == '_' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func validInstanceStreamID(value string) bool {

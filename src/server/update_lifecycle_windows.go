@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -74,7 +75,7 @@ func executeUpdatedBinary(path string, args, env []string) error {
 	if err := command.Start(); err != nil {
 		return err
 	}
-	return nil
+	return command.Process.Release()
 }
 
 func replaceUpdatedBinary(protected, current, previous string) error {
@@ -85,8 +86,7 @@ func replaceUpdatedBinary(protected, current, previous string) error {
 		return err
 	}
 	if err := os.Rename(protected, current); err != nil {
-		_ = os.Rename(previous, current)
-		return err
+		return errors.Join(err, os.Rename(previous, current))
 	}
 	return nil
 }
@@ -149,12 +149,100 @@ func setWindowsUpdateOwner(path string, service bool) error {
 	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, owner, nil, nil, nil)
 }
 
+func protectWindowsUpdateMarker(path string, service bool) error {
+	var owner *windows.SID
+	if service {
+		var err error
+		owner, _, _, err = windows.LookupSID("", "NT SERVICE\\casai")
+		if err != nil {
+			return err
+		}
+	} else {
+		user, err := windows.GetCurrentProcessToken().GetTokenUser()
+		if err != nil {
+			return err
+		}
+		owner = user.User.Sid
+	}
+	systemSID, err := windows.StringToSid("S-1-5-18")
+	if err != nil {
+		return err
+	}
+	adminsSID, err := windows.StringToSid("S-1-5-32-544")
+	if err != nil {
+		return err
+	}
+	entries := []windows.EXPLICIT_ACCESS{
+		{AccessPermissions: windows.GENERIC_ALL, AccessMode: windows.SET_ACCESS, Trustee: windows.TRUSTEE{TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeType: windows.TRUSTEE_IS_USER, TrusteeValue: windows.TrusteeValueFromSID(owner)}},
+		{AccessPermissions: windows.GENERIC_ALL, AccessMode: windows.SET_ACCESS, Trustee: windows.TRUSTEE{TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeType: windows.TRUSTEE_IS_WELL_KNOWN_GROUP, TrusteeValue: windows.TrusteeValueFromSID(systemSID)}},
+		{AccessPermissions: windows.GENERIC_ALL, AccessMode: windows.SET_ACCESS, Trustee: windows.TRUSTEE{TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeType: windows.TRUSTEE_IS_WELL_KNOWN_GROUP, TrusteeValue: windows.TrusteeValueFromSID(adminsSID)}},
+	}
+	acl, err := windows.ACLFromEntries(entries, nil)
+	if err != nil {
+		return err
+	}
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, owner, nil, acl, nil); err != nil {
+		return err
+	}
+	return verifyWindowsUpdateMarkerACL(path, owner.String())
+}
+
+func verifyWindowsUpdateMarkerACL(path, expectedOwner string) error {
+	descriptor, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	owner, _, err := descriptor.Owner()
+	if err != nil || owner == nil || owner.String() != expectedOwner {
+		return errors.New("Windows update attempt marker owner is invalid")
+	}
+	control, _, err := descriptor.Control()
+	if err != nil {
+		return err
+	}
+	if control&windows.SE_DACL_PROTECTED == 0 {
+		return errors.New("Windows update attempt marker ACL is inheritable")
+	}
+	acl, _, err := descriptor.DACL()
+	if err != nil {
+		return err
+	}
+	if acl == nil || acl.AceCount != 3 {
+		return errors.New("Windows update attempt marker ACL has unexpected entries")
+	}
+	want := map[string]windows.ACCESS_MASK{
+		expectedOwner:  windows.GENERIC_ALL,
+		"S-1-5-18":     windows.GENERIC_ALL,
+		"S-1-5-32-544": windows.GENERIC_ALL,
+	}
+	for index := uint16(0); index < acl.AceCount; index++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(acl, uint32(index), &ace); err != nil {
+			return err
+		}
+		if ace == nil || ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || ace.Header.AceFlags != 0 {
+			return errors.New("Windows update attempt marker ACL has an unexpected ACE")
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		mask, ok := want[sid.String()]
+		if !ok || ace.Mask != mask {
+			return errors.New("Windows update attempt marker ACL grants unexpected access")
+		}
+		delete(want, sid.String())
+	}
+	if len(want) != 0 {
+		return errors.New("Windows update attempt marker ACL is missing a required identity")
+	}
+	return nil
+}
+
 func writeWindowsUserAttempt(directory, version string) error {
-	if directory == "" || version == "" {
+	if directory == "" || !validUpdateVersion(version, "stable") && !validUpdateVersion(version, "beta") && !validUpdateVersion(version, "devel") {
 		return errors.New("update attempt destination is incomplete")
 	}
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		return err
+	directoryInfo, err := os.Lstat(directory)
+	if err != nil || directoryInfo.Mode()&os.ModeSymlink != 0 || !directoryInfo.IsDir() {
+		return errors.New("update attempt directory is not a real directory")
 	}
 	path := filepath.Join(directory, version+".attempt")
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -174,7 +262,116 @@ func writeWindowsUserAttempt(directory, version string) error {
 		_ = os.Remove(path)
 		return closeErr
 	}
-	return setWindowsUpdateOwner(path, false)
+	if err := protectWindowsUpdateMarker(path, false); err != nil {
+		return err
+	}
+	return syncMaintenanceDirectory(directory)
+}
+
+func writeWindowsInstalledNotice(directory string, pending updatePendingRecord, service bool) error {
+	if directory == "" || pending.AttemptedVersion == "" || pending.InstallPath == "" {
+		return errors.New("Windows installed update notice is incomplete")
+	}
+	path := filepath.Join(directory, "update_installed.notice")
+	if existing, err := readWindowsInstalledNotice(path, service); err == nil {
+		if existing.AttemptedVersion == pending.AttemptedVersion && existing.PreviousVersion == pending.PreviousVersion && existing.InstallPath == pending.InstallPath && existing.Attempt == pending.Attempt && existing.AttemptedSHA256 == pending.AttemptedSHA256 {
+			return nil
+		}
+		return errors.New("Windows installed update notice conflicts with the pending update")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	file, err := os.CreateTemp(directory, ".casai-installed-*.tmp")
+	if err != nil {
+		return err
+	}
+	temporary := file.Name()
+	defer os.Remove(temporary)
+	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
+		return err
+	}
+	data, err := json.Marshal(pending)
+	if err == nil {
+		_, err = file.Write(data)
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return commitWindowsUpdateMarker(
+		temporary,
+		path,
+		func(path string) error { return protectWindowsUpdateMarker(path, service) },
+		func(source, target string) error {
+			fromPath, err := windows.UTF16PtrFromString(source)
+			if err != nil {
+				return err
+			}
+			toPath, err := windows.UTF16PtrFromString(target)
+			if err != nil {
+				return err
+			}
+			return windows.MoveFile(fromPath, toPath)
+		},
+		syncMaintenanceDirectory,
+	)
+}
+
+func commitWindowsUpdateMarker(temporary, target string, protect func(string) error, rename func(string, string) error, syncDir func(string) error) error {
+	if temporary == "" || target == "" || protect == nil || rename == nil || syncDir == nil {
+		return errors.New("Windows update marker commit operations are required")
+	}
+	if err := protect(temporary); err != nil {
+		return err
+	}
+	if err := rename(temporary, target); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(target))
+}
+
+func readWindowsInstalledNotice(path string, service bool) (updatePendingRecord, error) {
+	record, err := readWindowsPendingRecord(path)
+	if err != nil {
+		return updatePendingRecord{}, err
+	}
+	var owner string
+	if service {
+		owner, err = expectedWindowsServiceUID()
+	} else {
+		var known bool
+		owner, known = currentUpdateUID()
+		if !known {
+			return updatePendingRecord{}, errors.New("cannot determine per-user update owner")
+		}
+	}
+	if err != nil {
+		return updatePendingRecord{}, err
+	}
+	file, err := openUpdateFileNoFollow(path, os.O_RDONLY)
+	if err != nil {
+		return updatePendingRecord{}, err
+	}
+	info, statErr := file.Stat()
+	closeErr := file.Close()
+	if statErr != nil || closeErr != nil {
+		return updatePendingRecord{}, errors.Join(statErr, closeErr)
+	}
+	actualOwner, known := updateFileOwner(path, info)
+	if !known || !windowsUpdateAttemptOwnerMatches(actualOwner, owner) {
+		return updatePendingRecord{}, errors.New("Windows installed update notice owner is invalid")
+	}
+	if err := verifyWindowsUpdateMarkerACL(path, owner); err != nil {
+		return updatePendingRecord{}, err
+	}
+	return record, nil
 }
 
 func runWindowsUserUpdate(ctx context.Context, settings serverSettings, executable, updateDir string, pending updatePendingRecord, args, env []string) error {
@@ -183,24 +380,62 @@ func runWindowsUserUpdate(ctx context.Context, settings serverSettings, executab
 	if err := command.Start(); err != nil {
 		return err
 	}
-	if err := waitWindowsUpdateReady(ctx, updateDir, pending.AttemptedVersion); err == nil {
+	readyErr := waitWindowsUpdateReady(ctx, updateDir, pending.AttemptedVersion)
+	if readyErr == nil {
+		readyErr = verifyPendingUpdateBinary(executable, pending)
+	}
+	if readyErr == nil {
 		if err := appendUpdateAudit(settings, "info", "update.installed", pending.AttemptedVersion, "previous_version="+pending.PreviousVersion+" version="+pending.AttemptedVersion); err != nil {
 			return err
 		}
-		for _, path := range []string{executable + ".update-pending.json", executable + ".previous", filepath.Join(updateDir, pending.AttemptedVersion+".ready"), filepath.Join(updateDir, pending.AttemptedVersion+".attempt"), filepath.Join(updateDir, pending.AttemptedVersion+".attempt.consumed")} {
+		if err := writeWindowsInstalledNotice(updateDir, pending, false); err != nil {
+			return err
+		}
+		if err := finalizeInstalledUpdateFiles(executable+".update-pending.json", executable+".previous", filepath.Join(updateDir, pending.AttemptedVersion+".ready"), os.Remove, syncMaintenanceDirectory); err != nil {
+			return err
+		}
+		for _, path := range []string{filepath.Join(updateDir, pending.AttemptedVersion+".attempt"), filepath.Join(updateDir, pending.AttemptedVersion+".attempt.consumed")} {
 			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 		}
-		return nil
+		if err := syncMaintenanceDirectory(updateDir); err != nil {
+			return err
+		}
+		notifyUpdateInstalled(&updateBootState{installed: &pending, directory: updateDir}, settings)
+		return command.Process.Release()
 	}
-	_ = command.Process.Kill()
+	killErr := command.Process.Kill()
+	waitErr := command.Wait()
+	var exitErr *exec.ExitError
+	if killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+		return errors.Join(readyErr, fmt.Errorf("stop failed update candidate: %w", killErr))
+	}
+	if waitErr != nil && !errors.As(waitErr, &exitErr) {
+		return errors.Join(readyErr, fmt.Errorf("reap failed update candidate: %w", waitErr))
+	}
 	pending.FailureStage = "readiness"
 	pending.Reason = "candidate_not_ready"
+	if readyErr != nil {
+		pending.Reason = "candidate_identity_mismatch"
+	}
 	if err := appendUpdateAudit(settings, "warn", "update.rollback_started", pending.AttemptedVersion, "previous_version="+pending.PreviousVersion+" attempted_version="+pending.AttemptedVersion+" failure_stage="+pending.FailureStage+" reason="+pending.Reason); err != nil {
 		return err
 	}
-	if err := rollbackUpdate(executable, executable+".previous"); err != nil {
+	pending, restoreErr := restoreUpdateWithDurableIntent(
+		executable+".update-pending.json",
+		pending,
+		pending.FailureStage,
+		pending.Reason,
+		writePendingRecord,
+		func(record updatePendingRecord) error { return rollbackPendingUpdateBinary(executable, record) },
+	)
+	if restoreErr != nil {
+		err := restoreErr
+		var intentErr updateRollbackIntentWriteError
+		if errors.As(err, &intentErr) {
+			return err
+		}
 		pending.FailureStage, pending.Reason = "rollback", "restore_failed"
 		if auditErr := appendUpdateAudit(settings, "error", "update.rollback_failed", pending.AttemptedVersion, "previous_version="+pending.PreviousVersion+" attempted_version="+pending.AttemptedVersion+" failure_stage=rollback reason=restore_failed"); auditErr != nil {
 			return errors.Join(err, auditErr)
@@ -227,6 +462,12 @@ func runWindowsUserUpdate(ctx context.Context, settings serverSettings, executab
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+	}
+	if err := syncMaintenanceDirectory(filepath.Dir(executable)); err != nil {
+		return err
+	}
+	if err := syncMaintenanceDirectory(updateDir); err != nil {
+		return err
 	}
 	return nil
 }

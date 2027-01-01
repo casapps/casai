@@ -34,6 +34,26 @@ func TestWriteConfigValuePreservesOtherSettingsAndComments(t *testing.T) {
 	}
 }
 
+func TestWriteConfigValuesAppliesAtomicallyAndPreservesUnrelatedSettings(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "cli.yml")
+	contents := "tui:\n  # Theme choice\n  theme: dark\ndefaults:\n  lang: auto\nprovider:\n  model: sample\n"
+	if err := os.WriteFile(filePath, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteConfigValues(filePath, map[string]any{"tui.theme": "light", "defaults.lang": "fr"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{"# Theme choice", "theme: light", "lang: fr", "model: sample"} {
+		if !strings.Contains(string(updated), expected) {
+			t.Errorf("updated CLI config is missing %q:\n%s", expected, updated)
+		}
+	}
+}
+
 func TestWriteConfigValueCreatesNestedSetting(t *testing.T) {
 	filePath := filepath.Join(t.TempDir(), "server.yml")
 	header := "# Base configuration. Drop-ins override it."
@@ -148,29 +168,80 @@ func TestWriteEffectiveConfigValueCreatesDefaultAndRejectsOverrides(t *testing.T
 	}
 }
 
+func TestWriteEffectiveConfigValueNamesUnwritableSource(t *testing.T) {
+	configDir := t.TempDir()
+	dropInDir := filepath.Join(configDir, "server.d")
+	if err := os.MkdirAll(dropInDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name   string
+		source ConfigSource
+	}{
+		{name: "file source", source: ConfigSource{Kind: "file", Name: dropInDir}},
+		{name: "default source", source: ConfigSource{Kind: "default"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.source.Kind == "default" {
+				if err := os.Mkdir(filepath.Join(configDir, "server.yml"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := WriteEffectiveConfigValue(configDir, "web.cors", "https://new.example.com", test.source)
+			if err == nil {
+				t.Fatal("WriteEffectiveConfigValue accepted a directory as the source file")
+			}
+			wantPath := test.source.Name
+			if test.source.Kind == "default" {
+				wantPath = filepath.Join(configDir, "server.yml")
+			}
+			if !strings.Contains(err.Error(), wantPath) {
+				t.Fatalf("write error %q does not name source file %q", err, wantPath)
+			}
+		})
+	}
+}
+
 func TestWriteEffectiveConfigValueValidatesSchemaValues(t *testing.T) {
 	configDir := t.TempDir()
-	if err := WriteEffectiveConfigValue(configDir, "web.csrf.enabled", "affirmative", ConfigSource{Kind: "default"}); err != nil {
+	if err := WriteEffectiveConfigValue(configDir, "web.hsts.preload", "affirmative", ConfigSource{Kind: "default"}); err != nil {
 		t.Fatalf("WriteEffectiveConfigValue rejected a valid boolean spelling: %v", err)
 	}
-	if err := WriteEffectiveConfigValue(configDir, "web.csrf.enabled", "perhaps", ConfigSource{Kind: "default"}); err == nil {
+	if err := WriteEffectiveConfigValue(configDir, "web.hsts.preload", "perhaps", ConfigSource{Kind: "default"}); err == nil {
 		t.Fatal("WriteEffectiveConfigValue accepted an invalid boolean")
 	}
-	if err := WriteEffectiveConfigValue(configDir, "web.csrf.unknown", true, ConfigSource{Kind: "default"}); err == nil {
+	if err := WriteEffectiveConfigValue(configDir, "web.hsts.unknown", true, ConfigSource{Kind: "default"}); err == nil {
 		t.Fatal("WriteEffectiveConfigValue accepted an unknown key")
+	}
+}
+
+func TestWriteEffectiveConfigValueAcceptsUpdateDeferDurations(t *testing.T) {
+	configDir := t.TempDir()
+	if err := WriteEffectiveConfigValue(configDir, "update.defer", "30d", ConfigSource{Kind: "default"}); err != nil {
+		t.Fatalf("WriteEffectiveConfigValue rejected duration-form update.defer: %v", err)
+	}
+	if err := WriteEffectiveConfigValue(configDir, "update.defer", "366d", ConfigSource{Kind: "default"}); err == nil {
+		t.Fatal("WriteEffectiveConfigValue accepted update.defer beyond 365 days")
+	}
+}
+
+func TestWriteEffectiveConfigValueRejectsRecordedSpecVersion(t *testing.T) {
+	configDir := t.TempDir()
+	if err := WriteEffectiveConfigValue(configDir, "server.spec_version", "202701010200", ConfigSource{Kind: "default"}); err == nil {
+		t.Fatal("recorded specification version was accepted as an editable setting")
 	}
 }
 
 func TestWriteEffectiveConfigValuePersistsEmptyBlocklistSources(t *testing.T) {
 	configDir := t.TempDir()
-	if err := WriteEffectiveConfigValue(configDir, "security.blocklists.extra_sources", []any{}, ConfigSource{Kind: "default"}); err != nil {
+	if err := WriteEffectiveConfigValue(configDir, "security.blocklists.sources", []any{}, ConfigSource{Kind: "default"}); err != nil {
 		t.Fatalf("WriteEffectiveConfigValue rejected an empty blocklist source list: %v", err)
 	}
 	contents, err := os.ReadFile(filepath.Join(configDir, "server.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(contents), "extra_sources: []") {
+	if !strings.Contains(string(contents), "sources: []") {
 		t.Fatalf("empty blocklist source list was not persisted:\n%s", contents)
 	}
 }
@@ -178,10 +249,10 @@ func TestWriteEffectiveConfigValuePersistsEmptyBlocklistSources(t *testing.T) {
 func TestWriteEffectiveConfigValueMovesCredentialsToSecrets(t *testing.T) {
 	configDir := t.TempDir()
 	basePath := filepath.Join(configDir, "server.yml")
-	if err := os.WriteFile(basePath, []byte("server:\n  # retained setting\n  mode: production\n  token: old-secret\n"), 0o600); err != nil {
+	if err := os.WriteFile(basePath, []byte("server:\n  # retained setting\n  mode: production\n  operator_token: old-secret\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteEffectiveConfigValue(configDir, "server.token", "adm_new-secret", ConfigSource{Kind: "file", Name: basePath}); err != nil {
+	if err := WriteEffectiveConfigValue(configDir, "server.operator_token", "adm_new-secret", ConfigSource{Kind: "file", Name: basePath}); err != nil {
 		t.Fatal(err)
 	}
 	base, err := os.ReadFile(basePath)
@@ -189,7 +260,7 @@ func TestWriteEffectiveConfigValueMovesCredentialsToSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(base), "old-secret") || strings.Contains(string(base), "adm_new-secret") || !strings.Contains(string(base), "# retained setting") {
-		t.Fatalf("credential migration did not remove only the secret: %s", base)
+		t.Fatalf("credential update did not remove only the old value: %s", base)
 	}
 	secrets, err := os.ReadFile(filepath.Join(configDir, "secrets.yml"))
 	if err != nil {
@@ -197,5 +268,15 @@ func TestWriteEffectiveConfigValueMovesCredentialsToSecrets(t *testing.T) {
 	}
 	if !strings.Contains(string(secrets), "adm_new-secret") {
 		t.Fatalf("secrets.yml does not contain the updated credential: %s", secrets)
+	}
+}
+
+func TestWriteConfigAllowsOnlyRequiredFiveLevelSMTPModeKey(t *testing.T) {
+	configDir := t.TempDir()
+	if err := WriteConfigValue(filepath.Join(configDir, "server.yml"), "notify.email.smtp.tls.mode", "starttls", ""); err != nil {
+		t.Fatalf("required SMTP TLS mode key was rejected: %v", err)
+	}
+	if err := WriteConfigValue(filepath.Join(configDir, "server.yml"), "notify.email.smtp.extra.mode", "starttls", ""); err == nil {
+		t.Fatal("unlisted five-level configuration key was accepted")
 	}
 }

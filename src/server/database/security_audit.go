@@ -26,8 +26,12 @@ func (store *Store) RecordSecurityAction(ctx context.Context, action, actorType,
 	if outcome != "authorized" && outcome != "success" && outcome != "rejected" {
 		return errors.New("security audit outcome is invalid")
 	}
+	targetType := "pgp_key"
+	if action == "security.installation_secret_rotated" || action == "security.encryption_key_rotated" {
+		targetType = "secret"
+	}
 	return store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "INSERT INTO "+store.table("audit_log")+" (timestamp, level, category, action, target_type, details, success) VALUES (?, ?, 'security', ?, 'pgp_key', ?, ?)", time.Now().UTC().Unix(), securityAuditLevel(outcome), action, "actor.type="+actorType+" actor.id="+actorID+" reason="+reason+" outcome="+outcome, outcome != "rejected")
+		_, err := tx.ExecContext(ctx, "INSERT INTO "+store.table("audit_log")+" (timestamp, level, category, action, target_type, details, success) VALUES (?, ?, 'security', ?, ?, ?, ?)", time.Now().UTC().Unix(), securityAuditLevel(outcome), action, targetType, "actor.type="+actorType+" actor.id="+actorID+" reason="+reason+" outcome="+outcome, outcome != "rejected")
 		return err
 	})
 }

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,7 +46,7 @@ func invalidateDNSCredentialValidation() error {
 }
 
 func isDNSCredentialSetting(key string) bool {
-	return key == "ssl.letsencrypt.dns_provider" || strings.HasPrefix(key, "ssl.letsencrypt.dns_credentials.")
+	return key == "ssl.letsencrypt.dns.provider" || strings.HasPrefix(key, "ssl.letsencrypt.dns.credentials.")
 }
 
 func dnsCredentialValueChanges(configDir, key string, next any) bool {
@@ -101,7 +102,8 @@ func DNSCredentialFingerprint(provider string, credentials map[string]string) st
 func dnsCredentialSnapshot(values map[string]any) string {
 	ssl, _ := values["ssl"].(map[string]any)
 	letsEncrypt, _ := ssl["letsencrypt"].(map[string]any)
-	credentials := nestedStringMap(letsEncrypt["dns_credentials"])
+	dns, _ := letsEncrypt["dns"].(map[string]any)
+	credentials := nestedStringMap(dns["credentials"])
 	security, _ := values["security"].(map[string]any)
 	keyText, _ := security["encryption_key"].(string)
 	key, keyErr := base64.StdEncoding.DecodeString(keyText)
@@ -117,8 +119,128 @@ func dnsCredentialSnapshot(values map[string]any) string {
 	encoded, _ := json.Marshal(struct {
 		Provider any            `json:"provider"`
 		Values   map[string]any `json:"values"`
-	}{letsEncrypt["dns_provider"], credentials})
+	}{dns["provider"], credentials})
 	return string(encoded)
+}
+
+// ResolveDNSCredentials decrypts the DNS credential values in an already
+// accepted configuration snapshot without creating keys or rewriting files.
+func ResolveDNSCredentials(configDir string, values map[string]any) (map[string]string, error) {
+	ssl, _ := values["ssl"].(map[string]any)
+	letsEncrypt, _ := ssl["letsencrypt"].(map[string]any)
+	dns, _ := letsEncrypt["dns"].(map[string]any)
+	configured := nestedStringMap(dns["credentials"])
+	security, _ := values["security"].(map[string]any)
+	encodedKey, _ := security["encryption_key"].(string)
+	var key []byte
+	if encodedKey != "" {
+		decoded, err := base64.StdEncoding.DecodeString(encodedKey)
+		if err != nil || len(decoded) != 32 {
+			return nil, errors.New("security.encryption_key must be base64 encoding of 32 bytes")
+		}
+		key = decoded
+	}
+	result := make(map[string]string, len(configured)+2)
+	for name, raw := range configured {
+		value, ok := raw.(string)
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(value, encryptedValuePrefix) {
+			if len(key) != 32 {
+				return nil, fmt.Errorf("cannot decrypt ssl.letsencrypt.dns.credentials.%s", name)
+			}
+			plain, err := decryptConfigSecret(key, strings.TrimPrefix(value, encryptedValuePrefix))
+			if err != nil {
+				return nil, fmt.Errorf("cannot decrypt ssl.letsencrypt.dns.credentials.%s", name)
+			}
+			value = plain
+		}
+		result[name] = value
+	}
+	if path := result["DNSUPDATE_TSIG_FILE"]; strings.TrimSpace(path) != "" {
+		imported, err := ReadRFC2136KeyFile(configDir, result)
+		if err != nil {
+			return nil, fmt.Errorf("reading DNSUPDATE_TSIG_FILE: %w", err)
+		}
+		for name, value := range imported {
+			if name == "DNSUPDATE_NAMESERVER" && result[name] != "" {
+				continue
+			}
+			result[name] = value
+		}
+	}
+	if result["DNSUPDATE_TSIG_KEY"] != "" && result["DNSUPDATE_TSIG_SECRET"] != "" && result["DNSUPDATE_TSIG_ALGORITHM"] == "" {
+		result["DNSUPDATE_TSIG_ALGORITHM"] = "hmac-sha256."
+	}
+	return result, nil
+}
+
+// ReadRFC2136KeyFile reads one supported BIND or certbot key file without
+// persisting imported values or changing the configuration.
+func ReadRFC2136KeyFile(configDir string, credentials map[string]string) (map[string]string, error) {
+	path := strings.TrimSpace(credentials["DNSUPDATE_TSIG_FILE"])
+	if path == "" {
+		return nil, nil
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(configDir, "ssl", path)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, errors.New("unreadable")
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("not_regular_file")
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		return nil, errors.New("unreadable")
+	}
+	imported := make(map[string]string)
+	if match := bindTSIGPattern.FindStringSubmatch(string(contents)); match != nil {
+		algorithm, err := normalizeTSIGAlgorithm(match[2])
+		if err != nil {
+			return nil, err
+		}
+		imported["DNSUPDATE_TSIG_KEY"] = match[1]
+		imported["DNSUPDATE_TSIG_SECRET"] = match[3]
+		imported["DNSUPDATE_TSIG_ALGORITHM"] = algorithm
+		return imported, nil
+	}
+	entries := make(map[string]string)
+	for _, line := range strings.Split(string(contents), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if ok && strings.HasPrefix(strings.TrimSpace(key), "dns_rfc2136_") {
+			entries[strings.TrimSpace(key)] = strings.Trim(strings.TrimSpace(value), "\"'")
+		}
+	}
+	name, secret, server := entries["dns_rfc2136_name"], entries["dns_rfc2136_secret"], entries["dns_rfc2136_server"]
+	if name == "" || secret == "" || server == "" {
+		return nil, errors.New("invalid_format")
+	}
+	algorithm, err := normalizeTSIGAlgorithm(entries["dns_rfc2136_algorithm"])
+	if err != nil {
+		return nil, err
+	}
+	port := entries["dns_rfc2136_port"]
+	if port == "" {
+		port = "53"
+	}
+	if _, err := strconv.Atoi(port); err != nil {
+		return nil, errors.New("invalid_port")
+	}
+	imported["DNSUPDATE_TSIG_KEY"] = name
+	imported["DNSUPDATE_TSIG_SECRET"] = secret
+	imported["DNSUPDATE_TSIG_ALGORITHM"] = algorithm
+	if credentials["DNSUPDATE_NAMESERVER"] == "" {
+		imported["DNSUPDATE_NAMESERVER"] = net.JoinHostPort(strings.Trim(server, "[]"), port)
+	}
+	return imported, nil
 }
 
 func nestedStringMap(value any) map[string]any {
@@ -138,68 +260,61 @@ func EnsureEncryptionKey(configDir string) error {
 	return err
 }
 
-// LoadDNSCredentials migrates plaintext DNS credentials into secrets.yml and
-// returns their in-memory plaintext values for the ACME provider constructor.
+// LoadDNSCredentials moves writable operator-set credentials to secrets.yml
+// before returning the effective values for the ACME provider constructor.
 func LoadDNSCredentials(configDir string, warn func(string)) (map[string]string, error) {
+	if err := MoveOperatorCredentialsToSecrets(configDir, warn); err != nil {
+		return nil, err
+	}
+	values, err := LoadFiles(configDir, DefaultValues(), ExplicitEmptyKeys(), warn)
+	if err != nil {
+		return nil, err
+	}
+	return ResolveDNSCredentials(configDir, values)
+}
+
+// MoveOperatorCredentialsToSecrets stores credentials written to server.yml
+// or a drop-in in secrets.yml, then removes them from their source file.
+func MoveOperatorCredentialsToSecrets(configDir string, warn func(string)) error {
 	values, sources, err := LoadFilesWithSources(configDir, DefaultValues(), ExplicitEmptyKeys(), warn)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	ssl, _ := values["ssl"].(map[string]any)
-	letsEncrypt, _ := ssl["letsencrypt"].(map[string]any)
-	configured, _ := letsEncrypt["dns_credentials"].(map[string]any)
-	if len(configured) == 0 {
-		return map[string]string{}, nil
+	keys := make([]string, 0, len(sources))
+	for key := range sources {
+		keys = append(keys, key)
 	}
-	key, err := loadOrCreateEncryptionKey(configDir, values)
-	if err != nil {
-		return nil, err
+	sort.Strings(keys)
+	for _, key := range keys {
+		source := sources[key]
+		if source.Kind != "file" {
+			continue
+		}
+		value := lookupConfigValueAtPath(values, key)
+		if !isConfigCredential(key, value) {
+			continue
+		}
+		if err := preflightConfigSourceWrite(source.Name); err != nil {
+			warnConfig(warn, fmt.Sprintf("credential %s in %s cannot be moved to secrets.yml because its source is not writable", key, source.Name))
+			continue
+		}
+		if err := WriteEffectiveConfigValue(configDir, key, value, source); err != nil {
+			return fmt.Errorf("moving credential %s to secrets.yml: %w", key, err)
+		}
 	}
-	result := make(map[string]string, len(configured))
-	for name, raw := range configured {
-		value, ok := raw.(string)
+	return nil
+}
+
+func lookupConfigValueAtPath(values map[string]any, dotted string) any {
+	var current any = values
+	for _, segment := range strings.Split(dotted, ".") {
+		mapping, ok := current.(map[string]any)
 		if !ok {
-			continue
+			return nil
 		}
-		if name == "DNSUPDATE_TSIG_FILE" {
-			result[name] = value
-			continue
-		}
-		if strings.HasPrefix(value, encryptedValuePrefix) {
-			plain, err := decryptConfigSecret(key, strings.TrimPrefix(value, encryptedValuePrefix))
-			if err != nil {
-				return nil, fmt.Errorf("cannot decrypt ssl.letsencrypt.dns_credentials.%s", name)
-			}
-			result[name] = plain
-			continue
-		}
-		encoded, err := encryptConfigSecret(key, value)
-		if err != nil {
-			return nil, fmt.Errorf("encrypting ssl.letsencrypt.dns_credentials.%s failed", name)
-		}
-		source := sources["ssl.letsencrypt.dns_credentials."+name]
-		if err := WriteEffectiveConfigValue(configDir, "ssl.letsencrypt.dns_credentials."+name, encryptedValuePrefix+encoded, source); err != nil {
-			if source.Kind == "file" {
-				warnConfig(warn, fmt.Sprintf("plaintext credential ssl.letsencrypt.dns_credentials.%s remains in %q because the source cannot be rewritten", name, source.Name))
-				result[name] = value
-				continue
-			}
-			return nil, fmt.Errorf("migrating ssl.letsencrypt.dns_credentials.%s failed: %w", name, err)
-		}
-		result[name] = value
+		current = mapping[segment]
 	}
-	for name, value := range result {
-		if strings.HasPrefix(name, "RFC2136_") {
-			canonical := "DNSUPDATE_" + strings.TrimPrefix(name, "RFC2136_")
-			if _, exists := result[canonical]; !exists {
-				result[canonical] = value
-			}
-		}
-	}
-	if result["DNSUPDATE_TSIG_KEY"] != "" && result["DNSUPDATE_TSIG_SECRET"] != "" && result["DNSUPDATE_TSIG_ALGORITHM"] == "" {
-		result["DNSUPDATE_TSIG_ALGORITHM"] = "hmac-sha256."
-	}
-	return result, nil
+	return current
 }
 
 var bindTSIGPattern = regexp.MustCompile(`(?s)^\s*key\s+"?([^"\s]+)"?\s*\{\s*algorithm\s+([^;\s]+)\s*;\s*secret\s+"([^"]+)"\s*;\s*\}\s*;?\s*$`)
@@ -293,7 +408,7 @@ func ImportRFC2136KeyFile(configDir string, credentials map[string]string, warn 
 			}
 			encodedValue = encryptedValuePrefix + encrypted
 		}
-		dotted := "ssl.letsencrypt.dns_credentials." + name
+		dotted := "ssl.letsencrypt.dns.credentials." + name
 		if err := WriteEffectiveConfigValue(configDir, dotted, encodedValue, sources[dotted]); err != nil {
 			return nil, fmt.Errorf("persisting imported %s failed", name)
 		}
@@ -357,6 +472,18 @@ func encryptConfigSecret(key []byte, value string) (string, error) {
 	return base64.StdEncoding.EncodeToString(append(nonce, sealed...)), nil
 }
 
+// EncryptAtRest encrypts one value using the shared enc:v1 AES-GCM format.
+func EncryptAtRest(key []byte, value string) (string, error) {
+	if len(key) != 32 {
+		return "", errors.New("security.encryption_key must contain exactly 32 bytes")
+	}
+	encoded, err := encryptConfigSecret(key, value)
+	if err != nil {
+		return "", err
+	}
+	return encryptedValuePrefix + encoded, nil
+}
+
 func decryptConfigSecret(key []byte, encoded string) (string, error) {
 	data, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
@@ -378,4 +505,12 @@ func decryptConfigSecret(key []byte, encoded string) (string, error) {
 		return "", err
 	}
 	return string(plain), nil
+}
+
+// DecryptAtRest decrypts one value written by EncryptAtRest.
+func DecryptAtRest(key []byte, value string) (string, error) {
+	if len(key) != 32 || !strings.HasPrefix(value, encryptedValuePrefix) {
+		return "", errors.New("encrypted value or security.encryption_key is invalid")
+	}
+	return decryptConfigSecret(key, strings.TrimPrefix(value, encryptedValuePrefix))
 }

@@ -54,6 +54,7 @@ type agentToken struct {
 type TokenMirrorEvent struct {
 	Sequence   uint64 `json:"sequence"`
 	Username   string `json:"username"`
+	UID        string `json:"uid"`
 	Scope      string `json:"scope"`
 	Name       string `json:"name,omitempty"`
 	Generation uint64 `json:"generation"`
@@ -271,6 +272,10 @@ func (registry *Registry) List(username string) []Record {
 }
 
 func (registry *Registry) SetToken(username, scope, name, hash string) (string, uint64, error) {
+	return registry.setTokenForUID(username, "", scope, name, hash)
+}
+
+func (registry *Registry) setTokenForUID(username, uid, scope, name, hash string) (string, uint64, error) {
 	if username == "" || (scope != "web" && scope != "agent") || !validTokenHash(hash) {
 		return "", 0, errors.New("invalid token parameters")
 	}
@@ -303,7 +308,7 @@ func (registry *Registry) SetToken(username, scope, name, hash string) (string, 
 		if entry.WebCreatedAt == 0 {
 			entry.WebCreatedAt = now
 		}
-		event = TokenMirrorEvent{Username: username, Scope: scope, Generation: entry.WebGeneration, Enabled: true, CreatedAt: entry.WebCreatedAt, LastSeenAt: entry.WebLastSeenAt}
+		event = TokenMirrorEvent{Username: username, UID: uid, Scope: scope, Generation: entry.WebGeneration, Enabled: true, CreatedAt: entry.WebCreatedAt, LastSeenAt: entry.WebLastSeenAt}
 	} else {
 		if entry.Agents == nil {
 			entry.Agents = make(map[string]agentToken)
@@ -314,7 +319,7 @@ func (registry *Registry) SetToken(username, scope, name, hash string) (string, 
 		entry.AgentGeneration++
 		token := agentToken{Hash: hash, CreatedAt: now}
 		entry.Agents[name] = token
-		event = TokenMirrorEvent{Username: username, Scope: scope, Name: name, Generation: entry.AgentGeneration, Enabled: true, CreatedAt: token.CreatedAt, LastSeenAt: token.LastSeenAt}
+		event = TokenMirrorEvent{Username: username, UID: uid, Scope: scope, Name: name, Generation: entry.AgentGeneration, Enabled: true, CreatedAt: token.CreatedAt, LastSeenAt: token.LastSeenAt}
 	}
 	tokens[username] = entry
 	sequence := registry.mirrorSequence + 1
@@ -333,6 +338,10 @@ func (registry *Registry) SetToken(username, scope, name, hash string) (string, 
 }
 
 func (registry *Registry) RevokeToken(username, scope, name string) (bool, uint64, error) {
+	return registry.revokeTokenForUID(username, "", scope, name)
+}
+
+func (registry *Registry) revokeTokenForUID(username, uid, scope, name string) (bool, uint64, error) {
 	if username == "" || (scope != "web" && scope != "agent") || scope == "web" && name != "" || scope == "agent" && validateName(name) != nil {
 		return false, 0, errors.New("invalid token parameters")
 	}
@@ -354,7 +363,7 @@ func (registry *Registry) RevokeToken(username, scope, name string) (bool, uint6
 		if createdAt == 0 {
 			createdAt = time.Now().Unix()
 		}
-		event = TokenMirrorEvent{Username: username, Scope: scope, Generation: entry.WebGeneration, Enabled: false, CreatedAt: createdAt, LastSeenAt: entry.WebLastSeenAt}
+		event = TokenMirrorEvent{Username: username, UID: uid, Scope: scope, Generation: entry.WebGeneration, Enabled: false, CreatedAt: createdAt, LastSeenAt: entry.WebLastSeenAt}
 	} else {
 		_, revoked = entry.Agents[name]
 		if !revoked {
@@ -363,7 +372,7 @@ func (registry *Registry) RevokeToken(username, scope, name string) (bool, uint6
 		token := entry.Agents[name]
 		delete(entry.Agents, name)
 		entry.AgentGeneration++
-		event = TokenMirrorEvent{Username: username, Scope: scope, Name: name, Generation: entry.AgentGeneration, Enabled: false, CreatedAt: token.CreatedAt, LastSeenAt: token.LastSeenAt}
+		event = TokenMirrorEvent{Username: username, UID: uid, Scope: scope, Name: name, Generation: entry.AgentGeneration, Enabled: false, CreatedAt: token.CreatedAt, LastSeenAt: token.LastSeenAt}
 	}
 	tokens[username] = entry
 	sequence := registry.mirrorSequence + 1

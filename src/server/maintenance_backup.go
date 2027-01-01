@@ -40,6 +40,21 @@ type maintenanceBackupCommand struct {
 
 // RunMaintenance handles offline backup, backup verification, and restore.
 func RunMaintenance(args []string) error {
+	if isMaintenanceSecretCommand(args) {
+		return runMaintenanceSecret(args)
+	}
+	if isMaintenanceDataCommand(args) {
+		return runMaintenanceData(args)
+	}
+	if isMaintenanceTokenCommand(args) {
+		return runMaintenanceToken(args)
+	}
+	if isMaintenanceModeCommand(args) {
+		return runMaintenanceMode(args)
+	}
+	if isMaintenanceEmailCommand(args) {
+		return runMaintenanceEmail(args)
+	}
 	if isMaintenanceSchedulerCommand(args) {
 		return runMaintenanceScheduler(args)
 	}
@@ -54,7 +69,7 @@ func RunMaintenance(args []string) error {
 		return commandError{code: 2, err: err}
 	}
 	if command.action == "help" {
-		_, err := fmt.Fprintln(os.Stdout, "Maintenance commands:\n  backup [file] [--include-ssl] [--include-data]\n  backup test [file]\n  restore [file]\n  config show\n  scheduler {list|show|history|run|enable|disable}\n  pgp {generate|rotate|publish|export|import|delete}")
+		_, err := fmt.Fprintln(os.Stdout, "Maintenance commands:\n  backup [file] [--include-ssl] [--include-data]\n  backup test [file]\n  restore [file]\n  update [check|yes|branch <name>]\n  mode {production|development|debug}\n  secret rotate {installation_secret|encryption_key}\n  config show\n  email test [--to ADDRESS] [--dry-run]\n  token {list|revoke <prefix> [--yes]}\n  data export|delete (--user <username>|--owner <owner-id-or-primary-prefix>)\n  compliance report\n  scheduler {list|show|history|run|enable|disable}\n  security {list|show|export|update}\n  pgp {generate|rotate|publish|export|import|delete}")
 		return err
 	}
 	overrides, err := parseStartupArgs(command.startup)
@@ -65,10 +80,7 @@ func RunMaintenance(args []string) error {
 	if err != nil {
 		return err
 	}
-	store, err := database.Open(context.Background(), database.Config{
-		Driver: settings.databaseDriver, URL: settings.databaseURL, Token: settings.databaseToken,
-		Path: filepath.Join(settings.databaseDir, "server.db"),
-	})
+	store, err := database.Open(context.Background(), databaseConfigForSettings(settings, "server"))
 	if err != nil {
 		return err
 	}
@@ -181,7 +193,7 @@ func RunMaintenance(args []string) error {
 			return dataErr
 		}
 		if !platform.IsPrivileged() && hasData {
-			provided, authErr := readMaintenanceSecret("Enter server token: ")
+			provided, authErr := readMaintenanceSecret("Enter server token: ", "")
 			if authErr != nil {
 				return authErr
 			}
@@ -263,10 +275,9 @@ func RunMaintenance(args []string) error {
 			if err := transaction.apply(settings, prepared.Directory); err != nil {
 				return err
 			}
-			store, err = database.Open(context.Background(), database.Config{
-				Driver: settings.databaseDriver, URL: settings.databaseURL, Token: settings.databaseToken,
-				Path: sqliteRestorePath(settings),
-			})
+			restoreConfig := databaseConfigForSettings(settings, "server")
+			restoreConfig.Path = sqliteRestorePath(settings)
+			store, err = database.Open(context.Background(), restoreConfig)
 			if err != nil {
 				return fmt.Errorf("reopen restored database: %w", err)
 			}
@@ -291,7 +302,7 @@ func RunMaintenance(args []string) error {
 					if _, statErr := os.Lstat(localDB); statErr != nil {
 						return fmt.Errorf("SQLite backup has no server.db to seed remote database: %w", statErr)
 					}
-					if err := store.SeedFromSQLite(context.Background(), localDB); err != nil {
+					if _, err := store.SeedFromSQLiteIfEmpty(context.Background(), localDB); err != nil {
 						return err
 					}
 				}
@@ -300,7 +311,7 @@ func RunMaintenance(args []string) error {
 					if secretErr != nil {
 						return fmt.Errorf("read restored application secrets: %w", secretErr)
 					}
-					if err := store.RestoreAppSecrets(context.Background(), secretExport); err != nil {
+					if _, err := store.RestoreAppSecretsIfEmpty(context.Background(), secretExport); err != nil {
 						return err
 					}
 				}
@@ -318,7 +329,10 @@ func RunMaintenance(args []string) error {
 					return fmt.Errorf("save scheduled backup password: %w", err)
 				}
 			}
-			return store.RecordBackupEvent(context.Background(), "backup.restored", "info", "filename="+filename)
+			if err := store.RecordBackupEvent(context.Background(), "backup.restored", "info", "filename="+filename); err != nil {
+				return err
+			}
+			return transaction.commit()
 		}()
 		return errors.Join(restoreErr, restartService())
 	default:
@@ -401,6 +415,9 @@ func parseMaintenanceBackupCommand(args []string) (maintenanceBackupCommand, err
 		positionals = positionals[1:]
 	}
 	if command.action == "help" {
+		if len(positionals) > 0 {
+			return command, fmt.Errorf("unknown maintenance command %q", positionals[0])
+		}
 		return command, nil
 	}
 	if len(positionals) > 1 {
@@ -461,6 +478,7 @@ func loadMaintenanceSettings(overrides startupOverrides) (serverSettings, error)
 	if err != nil {
 		return serverSettings{}, err
 	}
+	setURLResolver(settings)
 	if err := prepareServerDirectories(settings); err != nil {
 		return serverSettings{}, err
 	}
@@ -469,41 +487,64 @@ func loadMaintenanceSettings(overrides startupOverrides) (serverSettings, error)
 
 func maintenanceBackupRuntime(settings serverSettings, store *database.Store) (*backup.Runtime, error) {
 	retention := backup.RetentionPolicy{
-		MaxBackups:  integerValueAtPath(settings.values, "backup.retention.max_backups", 1),
-		KeepWeekly:  integerValueAtPath(settings.values, "backup.retention.keep_weekly", 0),
-		KeepMonthly: integerValueAtPath(settings.values, "backup.retention.keep_monthly", 0),
-		KeepYearly:  integerValueAtPath(settings.values, "backup.retention.keep_yearly", 0),
+		MaxBackups:  integerValueAtPath(settings.values, "backup.retention.daily", 1),
+		KeepWeekly:  integerValueAtPath(settings.values, "backup.retention.weekly", 0),
+		KeepMonthly: integerValueAtPath(settings.values, "backup.retention.monthly", 0),
+		KeepYearly:  integerValueAtPath(settings.values, "backup.retention.yearly", 0),
 	}
-	notifier := servercontact.NewAdminNotifier(func() map[string]any { return settings.values })
-	return backup.NewRuntime(backup.RuntimeOptions{
+	smtpRuntime := servercontact.NewSMTPRuntime()
+	probeSMTPRuntime(context.Background(), smtpRuntime, settings.values)
+	notifier := servercontact.NewAdminNotifier(func() map[string]any { return settings.values }, smtpRuntime)
+	warnings := make([]string, 0)
+	runtime, runtimeErr := backup.NewRuntime(backup.RuntimeOptions{
 		Primary: settings.directories.Backup, ConfigDir: settings.directories.Config,
 		DataDir: settings.directories.Data, CacheDir: settings.directories.Cache,
 		Project: "casai", InternalName: "casai", AppVersion: support.Version,
 		SourceDriver: settings.databaseDriver, DatabasePath: settings.databaseURL,
 		Password:   []byte(stringValueAtPath(settings.values, "backup.encryption.password", "")),
-		Compliance: nestedBool(settings.values, "compliance", "gdpr") || nestedBool(settings.values, "compliance", "ccpa") || nestedBool(settings.values, "compliance", "soc2") || nestedBool(settings.values, "compliance", "pci_dss") || nestedBool(settings.values, "compliance", "iso27001") || nestedBool(settings.values, "compliance", "hipaa"),
-		Retention:  retention, RetentionValue: stringValueAtPath(settings.values, "backup.retention.max_total_size", "10%"),
+		Compliance: len(enabledComplianceStandards(settings.values)) > 0,
+		Retention:  retention, RetentionValue: stringValueAtPath(settings.values, "backup.retention.max_size", "10%"),
 		Store: store, Values: settings.values,
+		Warn: func(message string, args ...any) {
+			warnings = append(warnings, fmt.Sprintf(message, args...))
+		},
 		Notify: func(ctx context.Context, event, _, body string) error {
-			subject, renderedBody, enabled, err := renderMaintenanceBackupNotice(settings, event, body)
-			if err != nil || !enabled {
-				return err
-			}
-			return notifier.SendAdminNotice(ctx, subject, renderedBody)
+			return sendMaintenanceBackupNotice(ctx, settings, notifier, event, body)
 		},
 		PrimaryExplicit: settings.sources["backup.dir"].Kind != "" && settings.sources["backup.dir"].Kind != "default",
 	})
+	for _, warning := range warnings {
+		if _, err := fmt.Fprintf(os.Stderr, "warning: %s\n", warning); err != nil {
+			return nil, errors.Join(runtimeErr, err)
+		}
+	}
+	return runtime, runtimeErr
+}
+
+func sendMaintenanceBackupNotice(ctx context.Context, settings serverSettings, notifier *servercontact.AdminNotifier, event, body string) error {
+	if notifier == nil || !notifier.Available(settings.values) || strings.TrimSpace(stringValueAtPath(settings.values, "contact.admin.email", "")) == "" {
+		return nil
+	}
+	subject, renderedBody, enabled, err := renderMaintenanceBackupNotice(settings, event, body)
+	if err != nil || !enabled {
+		return err
+	}
+	webhookEvent := "backup.failed"
+	if event == "backup_complete" {
+		webhookEvent = "backup.created"
+	}
+	return notifier.SendAdminEvent(ctx, webhookEvent, subject, renderedBody)
 }
 
 func renderMaintenanceBackupNotice(settings serverSettings, event, body string) (subject, renderedBody string, enabled bool, resultErr error) {
 	values := settings.values
-	notificationKey := "notify.email.events_backup_failed"
+	notificationEvent := "backup_failed"
 	messageKey := "notice.backup_failed"
 	subjectKey := "notice.backup_failed_subject"
 	templateName := "backup_failed"
 	defaultSubject := "Backup Failed - {app_name}"
 	if event == "backup_complete" {
-		notificationKey = "notify.email.events_backup_complete"
+		notificationEvent = "backup_complete"
 		messageKey = "notice.backup_complete"
 		subjectKey = "notice.backup_complete_subject"
 		templateName = "backup_complete"
@@ -512,10 +553,10 @@ func renderMaintenanceBackupNotice(settings serverSettings, event, body string) 
 	if event != "backup.failed" && event != "backup_complete" {
 		return "", "", false, nil
 	}
-	if !boolValueAtPath(values, notificationKey, event == "backup.failed") {
+	if !notificationEventEnabled(values, notificationEvent) {
 		return "", "", false, nil
 	}
-	fqdn := stringValueAtPath(values, "server.fqdn", "")
+	fqdn := resolvedFQDN()
 	if fqdn == "" || strings.Contains(fqdn, "{") {
 		_, fqdn, _ = GetURLVars(nil)
 	}
@@ -535,7 +576,7 @@ func renderMaintenanceBackupNotice(settings serverSettings, event, body string) 
 		"app_url":               appURL,
 		"fqdn":                  fqdn,
 		"notification_reply_to": stringValueAtPath(values, "notify.email.reply_to", ""),
-		"timestamp":             time.Now().UTC().Format(time.RFC3339),
+		"timestamp":             formatOperatorEmailTimestamp(values, time.Now().UTC()),
 		"year":                  strconv.Itoa(time.Now().UTC().Year()),
 		"filename":              filename,
 		"size":                  size,
@@ -564,18 +605,18 @@ func maintenanceArchivePassword(filename string) ([]byte, error) {
 	if value := os.Getenv("CASAI_BACKUP_PASSWORD"); value != "" {
 		return []byte(value), nil
 	}
-	return readMaintenanceSecret("Enter backup password: ")
+	return readMaintenanceSecret("Enter backup password: ", "CASAI_BACKUP_PASSWORD")
 }
 
 func maintenanceNewBackupPassword() ([]byte, error) {
 	if value := os.Getenv("CASAI_BACKUP_PASSWORD_NEW"); value != "" {
 		return []byte(value), nil
 	}
-	first, err := readMaintenanceSecret("Enter new scheduled backup password: ")
+	first, err := readMaintenanceSecret("Enter new scheduled backup password: ", "CASAI_BACKUP_PASSWORD_NEW")
 	if err != nil {
 		return nil, err
 	}
-	second, err := readMaintenanceSecret("Confirm new scheduled backup password: ")
+	second, err := readMaintenanceSecret("Confirm new scheduled backup password: ", "CASAI_BACKUP_PASSWORD_NEW")
 	if err != nil {
 		return nil, err
 	}
@@ -585,9 +626,12 @@ func maintenanceNewBackupPassword() ([]byte, error) {
 	return first, nil
 }
 
-func readMaintenanceSecret(prompt string) ([]byte, error) {
+func readMaintenanceSecret(prompt, environmentVariable string) ([]byte, error) {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return nil, errors.New("encrypted backup password required; set CASAI_BACKUP_PASSWORD for non-interactive use")
+		if environmentVariable != "" {
+			return nil, fmt.Errorf("interactive input unavailable; set %s for non-interactive use", environmentVariable)
+		}
+		return nil, errors.New("interactive input is required")
 	}
 	if _, err := fmt.Fprint(os.Stderr, prompt); err != nil {
 		return nil, err
@@ -608,16 +652,35 @@ func confirmMaintenanceRestore(filename string) error {
 	if err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
-	if strings.TrimSpace(line) != "RESTORE" {
+	if !validMaintenanceRestoreConfirmation(line) {
 		return errors.New("restore confirmation did not match")
 	}
 	return nil
+}
+
+func validMaintenanceRestoreConfirmation(value string) bool {
+	value = strings.TrimSuffix(value, "\n")
+	value = strings.TrimSuffix(value, "\r")
+	return value == "RESTORE"
 }
 
 type preparedRestoreTransaction struct {
 	targets      []restoreTarget
 	rollbackRoot string
 	preserve     bool
+	committed    bool
+	rolledBack   bool
+}
+
+type restoreJournal struct {
+	Targets []restoreJournalTarget `json:"targets"`
+}
+
+type restoreJournalTarget struct {
+	Path      string `json:"path"`
+	Backup    string `json:"backup"`
+	Existed   bool   `json:"existed"`
+	Directory bool   `json:"directory"`
 }
 
 func beginPreparedRestore(settings serverSettings, stage string) (*preparedRestoreTransaction, error) {
@@ -633,6 +696,10 @@ func beginPreparedRestore(settings serverSettings, stage string) (*preparedResto
 	if err != nil {
 		_ = os.RemoveAll(rollbackRoot)
 		return nil, err
+	}
+	if err := writeRestoreJournal(rollbackRoot, rollback); err != nil {
+		_ = os.RemoveAll(rollbackRoot)
+		return nil, fmt.Errorf("persist restore rollback journal: %w", err)
 	}
 	return &preparedRestoreTransaction{targets: rollback, rollbackRoot: rollbackRoot}, nil
 }
@@ -652,6 +719,49 @@ func (transaction *preparedRestoreTransaction) rollback() error {
 		transaction.preserve = true
 		return fmt.Errorf("restore rollback failed; recovery files preserved at %s: %w", transaction.rollbackRoot, err)
 	}
+	transaction.rolledBack = true
+	return nil
+}
+
+func (transaction *preparedRestoreTransaction) commit() error {
+	if transaction == nil || transaction.rollbackRoot == "" {
+		return errors.New("restore transaction is unavailable")
+	}
+	committedPath := filepath.Join(transaction.rollbackRoot, "committed")
+	if committed, err := readRestoreCommitMarker(committedPath); err != nil {
+		return err
+	} else if committed {
+		transaction.committed = true
+		return nil
+	}
+	file, err := os.CreateTemp(transaction.rollbackRoot, ".commit-*.tmp")
+	if err != nil {
+		return err
+	}
+	temporary := file.Name()
+	defer func() { _ = os.Remove(temporary) }()
+	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if _, err := file.Write([]byte("committed\n")); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temporary, committedPath); err != nil {
+		return err
+	}
+	if err := syncMaintenanceDirectory(transaction.rollbackRoot); err != nil {
+		return err
+	}
+	transaction.committed = true
 	return nil
 }
 
@@ -659,10 +769,13 @@ func (transaction *preparedRestoreTransaction) close() error {
 	if transaction == nil || transaction.rollbackRoot == "" || transaction.preserve {
 		return nil
 	}
+	if !transaction.committed && !transaction.rolledBack {
+		return errors.New("restore transaction cannot be removed before commit or rollback")
+	}
 	if err := os.RemoveAll(transaction.rollbackRoot); err != nil {
 		return fmt.Errorf("remove restore rollback staging directory %s: %w", transaction.rollbackRoot, err)
 	}
-	return nil
+	return syncMaintenanceDirectory(filepath.Dir(transaction.rollbackRoot))
 }
 
 func applyPreparedBackup(settings serverSettings, stage string) error {
@@ -673,7 +786,137 @@ func applyPreparedBackup(settings serverSettings, stage string) error {
 	if err := applyPreparedBackupUnsafe(settings, stage); err != nil {
 		return errors.Join(err, transaction.rollback(), transaction.close())
 	}
+	if err := transaction.commit(); err != nil {
+		return errors.Join(err, transaction.rollback(), transaction.close())
+	}
 	return transaction.close()
+}
+
+func writeRestoreJournal(root string, targets []restoreTarget) error {
+	journal := restoreJournal{Targets: make([]restoreJournalTarget, 0, len(targets))}
+	for _, target := range targets {
+		journal.Targets = append(journal.Targets, restoreJournalTarget{
+			Path: target.path, Backup: target.backup, Existed: target.existed, Directory: target.directory,
+		})
+	}
+	data, err := json.Marshal(journal)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(root, "journal.json")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return syncMaintenanceDirectory(root)
+}
+
+func recoverInterruptedRestores(cacheDir string) error {
+	root := filepath.Join(cacheDir, "tmp")
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "casai-restore-rollback-") {
+			continue
+		}
+		stage := filepath.Join(root, entry.Name())
+		info, err := os.Lstat(stage)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("restore recovery path is not a real directory: %s", stage)
+		}
+		journalPath := filepath.Join(stage, "journal.json")
+		journalFile, err := openUpdateFileNoFollow(journalPath, os.O_RDONLY)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				if removeErr := os.RemoveAll(stage); removeErr != nil {
+					return removeErr
+				}
+				continue
+			}
+			return err
+		}
+		var journal restoreJournal
+		decodeErr := json.NewDecoder(io.LimitReader(journalFile, 1<<20)).Decode(&journal)
+		closeErr := journalFile.Close()
+		if err := errors.Join(decodeErr, closeErr); err != nil {
+			return fmt.Errorf("read restore recovery journal: %w", err)
+		}
+		targets := make([]restoreTarget, 0, len(journal.Targets))
+		for _, target := range journal.Targets {
+			backup := ""
+			if target.Existed {
+				backup, err = filepath.Abs(target.Backup)
+				if err != nil || filepath.Dir(backup) != stage {
+					return errors.New("restore recovery journal contains an invalid backup path")
+				}
+			}
+			if target.Path == "" || !filepath.IsAbs(target.Path) {
+				return errors.New("restore recovery journal contains an invalid target path")
+			}
+			targets = append(targets, restoreTarget{path: target.Path, backup: backup, existed: target.Existed, directory: target.Directory})
+		}
+		committed, err := readRestoreCommitMarker(filepath.Join(stage, "committed"))
+		if err != nil {
+			return err
+		}
+		if committed {
+			if err := os.RemoveAll(stage); err != nil {
+				return err
+			}
+			if err := syncMaintenanceDirectory(root); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := rollbackRestoreTargets(targets); err != nil {
+			return fmt.Errorf("recover interrupted restore %s: %w", entry.Name(), err)
+		}
+		if err := os.RemoveAll(stage); err != nil {
+			return err
+		}
+		if err := syncMaintenanceDirectory(root); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readRestoreCommitMarker(path string) (bool, error) {
+	file, err := openUpdateFileNoFollow(path, os.O_RDONLY)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, 16))
+	if err != nil {
+		return false, err
+	}
+	if string(data) != "committed\n" {
+		return false, errors.New("restore commit marker is invalid")
+	}
+	return true, nil
 }
 
 func applyPreparedBackupUnsafe(settings serverSettings, stage string) error {
@@ -773,8 +1016,8 @@ func preparedBackupTargets(settings serverSettings, stage string) ([]restoreTarg
 				add(settings.directories.Data)
 			case "tls":
 				for _, item := range []struct{ archiveName, key string }{
-					{"cache-ca", "cache.tls_ca"}, {"cache-cert", "cache.tls_cert"}, {"cache-key", "cache.tls_key"},
-					{"syslog-ca", "log.syslog.tls_ca_file"}, {"syslog-client-cert", "log.syslog.tls_client_cert_file"}, {"syslog-client-key", "log.syslog.tls_client_key_file"},
+					{"cache-ca", "db.cache.tls.ca"}, {"cache-cert", "db.cache.tls.cert"}, {"cache-key", "db.cache.tls.key"},
+					{"syslog-ca", "logging.syslog.tls.ca"}, {"syslog-client-cert", "logging.syslog.tls.cert"}, {"syslog-client-key", "logging.syslog.tls.key"},
 				} {
 					if _, statErr := os.Lstat(filepath.Join(stage, name, item.archiveName)); statErr == nil {
 						configured := stringValueAtPath(settings.values, item.key, "")
@@ -850,6 +1093,9 @@ func rollbackRestoreTargets(targets []restoreTarget) error {
 			continue
 		}
 		if !target.existed {
+			if err := syncMaintenanceDirectory(filepath.Dir(target.path)); err != nil {
+				failures = append(failures, fmt.Errorf("sync removed restore target parent for %s: %w", target.path, err))
+			}
 			continue
 		}
 		var err error
@@ -860,6 +1106,10 @@ func rollbackRestoreTargets(targets []restoreTarget) error {
 		}
 		if err != nil {
 			failures = append(failures, fmt.Errorf("restore prior target %s: %w", target.path, err))
+			continue
+		}
+		if err := syncMaintenanceDirectory(filepath.Dir(target.path)); err != nil {
+			failures = append(failures, fmt.Errorf("sync restored target parent for %s: %w", target.path, err))
 		}
 	}
 	return errors.Join(failures...)
@@ -907,7 +1157,7 @@ func replaceMaintenanceTree(source, destination string) error {
 			return fmt.Errorf("remove previous restore directory: %w", err)
 		}
 	}
-	return nil
+	return syncMaintenanceDirectory(parent)
 }
 
 func manifestContains(contents []string, target string) bool {
@@ -1038,14 +1288,16 @@ func stopServiceForRestore(settings serverSettings) (func() error, error) {
 	if err != nil {
 		return nil, err
 	}
-	manager, err := service.New(context.Background(), service.Spec{
+	managerContext, cancelManager := context.WithTimeout(context.Background(), 30*time.Second)
+	manager, err := service.New(managerContext, service.Spec{
 		ProjectName: "casai", AppName: "casai", InternalName: "casai", InternalOrg: "casapps",
-		BinaryPath: binaryPath, DocsURL: "https://casapps-casai.readthedocs.io",
+		BinaryPath: binaryPath, DocsURL: "https://github.com/casapps/casai/tree/main/docs",
 		ConfigDir: settings.directories.Config, DataDir: settings.directories.Data,
 		CacheDir: settings.directories.Cache, LogDir: settings.directories.Log,
 		BackupDir: settings.directories.Backup, PIDDir: servicePIDDirectory(settings.serverScope),
 		System: settings.serverScope == "system",
 	}, service.ExecRunner{}, nil, platform.IsPrivileged())
+	cancelManager()
 	if errors.Is(err, service.ErrUnavailable) {
 		return noRestart, nil
 	}
@@ -1067,7 +1319,9 @@ func stopServiceForRestore(settings serverSettings) (func() error, error) {
 			return nil, fmt.Errorf("inspect server service definition: %w", err)
 		}
 	}
-	status, statusErr := manager.Status(context.Background())
+	statusContext, cancelStatus := context.WithTimeout(context.Background(), 30*time.Second)
+	status, statusErr := manager.Status(statusContext)
+	cancelStatus()
 	text := strings.ToLower(string(status))
 	if statusErr != nil {
 		text += " " + strings.ToLower(statusErr.Error())
@@ -1079,12 +1333,18 @@ func stopServiceForRestore(settings serverSettings) (func() error, error) {
 	if !active {
 		return nil, errors.New("cannot determine whether the server service is running; restore refused")
 	}
-	if err := manager.Stop(context.Background()); err != nil {
-		return nil, fmt.Errorf("stop server before restore: %w", err)
+	stopContext, cancelStop := context.WithTimeout(context.Background(), 30*time.Second)
+	stopErr := manager.Stop(stopContext)
+	cancelStop()
+	if stopErr != nil {
+		return nil, fmt.Errorf("stop server before restore: %w", stopErr)
 	}
 	return func() error {
-		if err := manager.Start(context.Background()); err != nil {
-			return fmt.Errorf("restart server after restore: %w", err)
+		startContext, cancelStart := context.WithTimeout(context.Background(), 90*time.Second)
+		startErr := manager.Start(startContext)
+		cancelStart()
+		if startErr != nil {
+			return fmt.Errorf("restart server after restore: %w", startErr)
 		}
 		return nil
 	}, nil
@@ -1134,8 +1394,8 @@ func restoreReferencedTLS(settings serverSettings, sourceRoot string) error {
 		key, fallback string
 		private       bool
 	}{
-		"cache-ca": {"cache.tls_ca", "", false}, "cache-cert": {"cache.tls_cert", "", false}, "cache-key": {"cache.tls_key", "", true},
-		"syslog-ca": {"log.syslog.tls_ca_file", "", false}, "syslog-client-cert": {"log.syslog.tls_client_cert_file", "", false}, "syslog-client-key": {"log.syslog.tls_client_key_file", "", true},
+		"cache-ca": {"db.cache.tls.ca", "", false}, "cache-cert": {"db.cache.tls.cert", "", false}, "cache-key": {"db.cache.tls.key", "", true},
+		"syslog-ca": {"logging.syslog.tls.ca", "", false}, "syslog-client-cert": {"logging.syslog.tls.cert", "", false}, "syslog-client-key": {"logging.syslog.tls.key", "", true},
 	}
 	entries, err := os.ReadDir(sourceRoot)
 	if err != nil {
@@ -1249,5 +1509,8 @@ func copyMaintenanceFile(source, destination string, private bool) error {
 	if err := temporary.Close(); err != nil {
 		return err
 	}
-	return os.Rename(temporaryPath, destination)
+	if err := os.Rename(temporaryPath, destination); err != nil {
+		return err
+	}
+	return syncMaintenanceDirectory(filepath.Dir(destination))
 }

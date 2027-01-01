@@ -23,7 +23,8 @@ func TestAuditSinkReceivesDatabaseEventsBeforeMirrorCommit(t *testing.T) {
 		entries = append(entries, entry)
 		return auditID, nil
 	})
-	if err := store.RecordBackupEvent(context.Background(), "backup.created", "info", "filename=backup.tar.gz"); err != nil {
+	ctx := WithAuditRequest(context.Background(), "web", "test-agent/1.0")
+	if err := store.RecordBackupEvent(ctx, "backup.created", "info", "filename=backup.tar.gz"); err != nil {
 		t.Fatal(err)
 	}
 	if len(entries) != 1 {
@@ -31,6 +32,12 @@ func TestAuditSinkReceivesDatabaseEventsBeforeMirrorCommit(t *testing.T) {
 	}
 	if entries[0].Action != "backup.created" || entries[0].Category != "backup" || !entries[0].Success {
 		t.Fatalf("audit entry = %#v", entries[0])
+	}
+	if entries[0].UserAgent != "test-agent/1.0" {
+		t.Fatalf("audit request user agent = %q, want test-agent/1.0", entries[0].UserAgent)
+	}
+	if entries[0].Source != "web" {
+		t.Fatalf("audit request source = %q, want web", entries[0].Source)
 	}
 	var count int
 	var details string

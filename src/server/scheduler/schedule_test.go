@@ -34,6 +34,32 @@ func TestEveryScheduleAndBounds(t *testing.T) {
 	if _, err := ParseSchedule("@every 5s"); !errors.Is(err, ErrInvalidSchedule) {
 		t.Fatalf("ParseSchedule() error = %v, want ErrInvalidSchedule", err)
 	}
+	for _, expression := range []string{"@every 0s", "@every -1s", "@every 999999999999999999h"} {
+		if _, err := ParseSchedule(expression); !errors.Is(err, ErrInvalidSchedule) {
+			t.Errorf("ParseSchedule(%q) error = %v, want ErrInvalidSchedule", expression, err)
+		}
+	}
+}
+
+func TestDefaultTimeoutUsesConfiguredScheduleGap(t *testing.T) {
+	now := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		expression string
+		want       time.Duration
+	}{
+		{expression: "@every 2m", want: time.Minute},
+		{expression: "@every 10s", want: 10 * time.Second},
+		{expression: "* * * * *", want: 30 * time.Second},
+		{expression: "0 2 * * *", want: time.Hour},
+	} {
+		schedule, err := ParseSchedule(test.expression)
+		if err != nil {
+			t.Fatalf("ParseSchedule(%q): %v", test.expression, err)
+		}
+		if got := DefaultTimeoutForSchedule(schedule, time.UTC, now); got != test.want {
+			t.Errorf("DefaultTimeoutForSchedule(%q) = %s, want %s", test.expression, got, test.want)
+		}
+	}
 }
 
 func TestCronRejectsInvalidFields(t *testing.T) {

@@ -18,6 +18,12 @@ type mirrorTestBroker struct {
 	failAck bool
 }
 
+type mirrorTestUIDResolver string
+
+func (resolver mirrorTestUIDResolver) UID(string) (string, error) {
+	return string(resolver), nil
+}
+
 func (broker *mirrorTestBroker) MirrorNext(_ context.Context, after uint64) (*instances.TokenMirrorEvent, error) {
 	broker.reads = append(broker.reads, after)
 	for _, event := range broker.events {
@@ -62,7 +68,7 @@ func (store *mirrorTestStore) ApplyTokenMirrorEvent(_ context.Context, event ins
 }
 
 func TestTokenMirrorSyncAppliesAtomicallyAndAcknowledgesInOrder(t *testing.T) {
-	broker := &mirrorTestBroker{events: []instances.TokenMirrorEvent{{Sequence: 1, Username: "alice", Scope: "web", Generation: 1, Enabled: true, CreatedAt: 100}}}
+	broker := &mirrorTestBroker{events: []instances.TokenMirrorEvent{{Sequence: 1, Username: "alice", UID: "1001", Scope: "web", Generation: 1, Enabled: true, CreatedAt: 100}}}
 	store := &mirrorTestStore{}
 	mirror := &TokenMirror{Broker: broker, Store: store}
 	applied, err := mirror.SyncOnce(context.Background())
@@ -79,7 +85,7 @@ func TestTokenMirrorSyncAppliesAtomicallyAndAcknowledgesInOrder(t *testing.T) {
 }
 
 func TestTokenMirrorRetainsCursorOnApplyFailureAndReacknowledgesAfterCommit(t *testing.T) {
-	event := instances.TokenMirrorEvent{Sequence: 1, Username: "alice", Scope: "web", Generation: 1, Enabled: true, CreatedAt: 100}
+	event := instances.TokenMirrorEvent{Sequence: 1, Username: "alice", UID: "1001", Scope: "web", Generation: 1, Enabled: true, CreatedAt: 100}
 	broker := &mirrorTestBroker{events: []instances.TokenMirrorEvent{event}}
 	store := &mirrorTestStore{failApply: true}
 	mirror := &TokenMirror{Broker: broker, Store: store}
@@ -113,7 +119,7 @@ func TestTokenMirrorRPCClientUsesPrivateBrokerMethods(t *testing.T) {
 		t.Fatal(err)
 	}
 	serverConnection, clientConnection := net.Pipe()
-	go (&instances.WebChildBroker{Registry: registry, System: instances.NewSystemWebChildBroker(registry, nil, nil)}).ServeConn(serverConnection)
+	go (&instances.WebChildBroker{Registry: registry, System: instances.NewSystemWebChildBroker(registry, mirrorTestUIDResolver("1001"), nil)}).ServeConn(serverConnection)
 	client, err := NewTokenMirrorRPCClient(clientConnection)
 	if err != nil {
 		t.Fatal(err)

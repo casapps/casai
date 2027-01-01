@@ -23,28 +23,16 @@ func EnsureBaseConfigFile(configDir string) error {
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("checking configuration file: %w", err)
 	}
-	legacy := filepath.Join(configDir, "server.yaml")
-	if _, err := os.Lstat(legacy); err == nil {
-		return nil
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("checking legacy configuration file: %w", err)
-	}
 	return atomicWritePrivate(current, []byte(baseConfigHeader+"\n{}\n"))
 }
 
 // SeedInitOnlyEnvironment saves init-only environment settings on the first run.
 func SeedInitOnlyEnvironment(configDir string, getenv func(string) string, warn func(string)) error {
 	current := filepath.Join(configDir, "server.yml")
-	legacy := filepath.Join(configDir, "server.yaml")
 	if _, err := os.Lstat(current); err == nil {
 		return nil
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("checking configuration file: %w", err)
-	}
-	if _, err := os.Lstat(legacy); err == nil {
-		return nil
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("checking legacy configuration file: %w", err)
 	}
 	settings := []struct {
 		variable string
@@ -53,13 +41,13 @@ func SeedInitOnlyEnvironment(configDir string, getenv func(string) string, warn 
 	}{
 		{"APPLICATION_NAME", "branding.title", false},
 		{"APPLICATION_TAGLINE", "branding.tagline", false},
-		{"SMTP_HOST", "notify.email.smtp_host", false},
-		{"SMTP_PORT", "notify.email.smtp_port", false},
-		{"SMTP_USERNAME", "notify.email.smtp_username", false},
-		{"SMTP_TLS", "notify.email.smtp_tls", false},
-		{"SMTP_PASSWORD", "notify.email.smtp_password", true},
-		{"SMTP_FROM_NAME", "notify.email.from_name", false},
-		{"SMTP_FROM_EMAIL", "notify.email.from_email", false},
+		{"SMTP_HOST", "notify.email.smtp.host", false},
+		{"SMTP_PORT", "notify.email.smtp.port", false},
+		{"SMTP_USERNAME", "notify.email.smtp.user", false},
+		{"SMTP_TLS", "notify.email.smtp.tls.mode", false},
+		{"SMTP_PASSWORD", "notify.email.smtp.password", true},
+		{"SMTP_FROM_NAME", "notify.email.from.name", false},
+		{"SMTP_FROM_EMAIL", "notify.email.from.address", false},
 	}
 	baseValues := make(map[string]any)
 	secretValues := make(map[string]any)
@@ -93,7 +81,7 @@ func SeedInitOnlyEnvironment(configDir string, getenv func(string) string, warn 
 		} else {
 			ignored = append(ignored, "DATABASE_URL")
 		}
-		for _, name := range []string{"DB_TYPE", "DATABASE_DRIVER", "DB_HOST", "DB_TOKEN", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"} {
+		for _, name := range []string{"DB_TYPE", "DB_HOST", "DB_TOKEN", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"} {
 			if getenv(name) != "" {
 				ignored = append(ignored, name)
 			}
@@ -102,9 +90,9 @@ func SeedInitOnlyEnvironment(configDir string, getenv func(string) string, warn 
 		seedDatabaseFields(baseValues, secretValues, getenv, &ignored)
 	}
 	if cacheURL != "" {
-		setSeedURL(baseValues, secretValues, "cache.url", cacheURL)
+		setSeedURL(baseValues, secretValues, "db.cache.url", cacheURL)
 		if cacheType := cacheTypeForURL(cacheURL); cacheType != "" {
-			setSeedValue(baseValues, "cache.type", cacheType)
+			setSeedValue(baseValues, "db.cache.type", cacheType)
 		} else {
 			ignored = append(ignored, "CACHE_URL")
 		}
@@ -132,6 +120,51 @@ func SeedInitOnlyEnvironment(configDir string, getenv func(string) string, warn 
 		return fmt.Errorf("writing first-run configuration: %w", err)
 	}
 	return nil
+}
+
+// InitOnlyConnectionValues returns the database and cache values that first
+// run seeding would save, without writing configuration files.
+func InitOnlyConnectionValues(getenv func(string) string, warn func(string)) (map[string]any, map[string]any) {
+	baseValues := make(map[string]any)
+	secretValues := make(map[string]any)
+	ignored := make([]string, 0)
+	databaseURL := getenv("DATABASE_URL")
+	cacheURL := getenv("CACHE_URL")
+	if databaseURL != "" {
+		seedDatabaseURL(baseValues, secretValues, databaseURL, &ignored)
+		if driver := databaseDriverForURL(databaseURL); driver != "" {
+			setSeedValue(baseValues, "db.driver", driver)
+		} else {
+			ignored = append(ignored, "DATABASE_URL")
+		}
+		for _, name := range []string{"DB_TYPE", "DB_HOST", "DB_TOKEN", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"} {
+			if getenv(name) != "" {
+				ignored = append(ignored, name)
+			}
+		}
+	} else {
+		seedDatabaseFields(baseValues, secretValues, getenv, &ignored)
+	}
+	if cacheURL != "" {
+		setSeedURL(baseValues, secretValues, "db.cache.url", cacheURL)
+		if cacheType := cacheTypeForURL(cacheURL); cacheType != "" {
+			setSeedValue(baseValues, "db.cache.type", cacheType)
+		} else {
+			ignored = append(ignored, "CACHE_URL")
+		}
+		for _, name := range []string{"CACHE_TYPE", "CACHE_HOST", "CACHE_PORT", "CACHE_DB", "CACHE_USER", "CACHE_PASSWORD"} {
+			if getenv(name) != "" {
+				ignored = append(ignored, name)
+			}
+		}
+	} else {
+		seedCacheFields(baseValues, secretValues, getenv, &ignored)
+	}
+	if len(ignored) > 0 {
+		sort.Strings(ignored)
+		warnConfig(warn, "ignoring or rejecting init-only connection variables: "+strings.Join(ignored, ", "))
+	}
+	return baseValues, secretValues
 }
 
 func writeSeedValues(filePath string, values map[string]any) error {
@@ -237,12 +270,6 @@ func setSeedURL(baseValues, secretValues map[string]any, key, value string) {
 
 func seedDatabaseFields(baseValues, secretValues map[string]any, getenv func(string) string, warnings *[]string) {
 	driver := strings.ToLower(strings.TrimSpace(getenv("DB_TYPE")))
-	legacyDriver := strings.ToLower(strings.TrimSpace(getenv("DATABASE_DRIVER")))
-	if driver == "" {
-		driver = legacyDriver
-	} else if legacyDriver != "" && legacyDriver != driver {
-		*warnings = append(*warnings, "DATABASE_DRIVER")
-	}
 	if driver != "" {
 		setSeedValue(baseValues, "db.driver", driver)
 	}
@@ -280,12 +307,12 @@ func seedCacheFields(baseValues, secretValues map[string]any, getenv func(string
 		numeric  bool
 		secret   bool
 	}{
-		{"CACHE_TYPE", "cache.type", false, false},
-		{"CACHE_HOST", "cache.host", false, false},
-		{"CACHE_PORT", "cache.port", true, false},
-		{"CACHE_DB", "cache.db", true, false},
-		{"CACHE_USER", "cache.username", false, false},
-		{"CACHE_PASSWORD", "cache.password", false, true},
+		{"CACHE_TYPE", "db.cache.type", false, false},
+		{"CACHE_HOST", "db.cache.host", false, false},
+		{"CACHE_PORT", "db.cache.port", true, false},
+		{"CACHE_DB", "db.cache.db", true, false},
+		{"CACHE_USER", "db.cache.user", false, false},
+		{"CACHE_PASSWORD", "db.cache.password", false, true},
 	}
 	for _, field := range fields {
 		value := getenv(field.variable)
@@ -308,7 +335,7 @@ func seedCacheFields(baseValues, secretValues map[string]any, getenv func(string
 		setSeedValue(target, field.key, value)
 	}
 	if getenv("CACHE_HOST") != "" && getenv("CACHE_TYPE") == "" {
-		setSeedValue(baseValues, "cache.type", "valkey")
+		setSeedValue(baseValues, "db.cache.type", "valkey")
 	}
 }
 

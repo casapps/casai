@@ -16,7 +16,6 @@ import (
 	"math/big"
 	"net"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
@@ -129,7 +128,9 @@ func TestMain(m *testing.M) {
 		http.DefaultTransport = transport
 	}
 	sessionStore := &e2eSessionStore{records: make(map[string]web.SystemSessionRecord)}
-	sessions, err := web.NewSystemSessions(web.SystemSessionOptions{Store: sessionStore, Resolver: e2eSessionResolver{}})
+	csrfSecret := []byte("casai-e2e-csrf-secret-0123456789")
+	csrfSecretFor := func() ([]byte, error) { return append([]byte(nil), csrfSecret...), nil }
+	sessions, err := web.NewSystemSessions(web.SystemSessionOptions{Store: sessionStore, Resolver: e2eSessionResolver{}, CSRFSecretFor: csrfSecretFor})
 	if err != nil {
 		_ = pageListener.Close()
 		_ = appProcess.Process.Signal(syscall.SIGTERM)
@@ -139,19 +140,9 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	instanceFixture = newE2EInstanceBackend()
-	applicationURL, err := url.Parse(baseURL)
-	if err != nil {
-		_ = pageListener.Close()
-		_ = appProcess.Process.Signal(syscall.SIGTERM)
-		_ = appProcess.Wait()
-		_ = logFile.Close()
-		fmt.Fprintln(os.Stderr, "E2E application URL is invalid")
-		os.Exit(1)
-	}
-	applicationAPI := httputil.NewSingleHostReverseProxy(applicationURL)
 	pageHandler := web.NewHandler(web.Options{
 		ProjectName:           "casai",
-		APIBaseURL:            "/api/v1",
+		CSRFSecretFor:         csrfSecretFor,
 		Version:               "e2e",
 		BuildTime:             "2026-12-27T00:00:00Z",
 		DebugEndpointsEnabled: true,
@@ -201,17 +192,11 @@ func TestMain(m *testing.M) {
 			}
 			return page
 		},
-		InstanceAction: web.NewInstanceActionHandler(instanceFixture, func(request *http.Request) (web.SystemSessionIdentity, bool) {
+		InstanceAction: web.NewInstanceActionHandlerWithCSRF(instanceFixture, func(request *http.Request) (web.SystemSessionIdentity, bool) {
 			return sessions.Identity(request)
-		}),
+		}, csrfSecretFor, nil),
 	})
-	pageServer = &http.Server{Handler: http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if request.URL.Path == "/api/v1/server/swagger" || request.URL.Path == "/api/v1/server/graphql" {
-			applicationAPI.ServeHTTP(writer, request)
-			return
-		}
-		pageHandler.ServeHTTP(writer, request)
-	})}
+	pageServer = &http.Server{Handler: pageHandler}
 	pageTLSListener := tls.NewListener(pageListener, &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12})
 	go func() { _ = pageServer.Serve(pageTLSListener) }()
 	code := m.Run()
@@ -239,7 +224,7 @@ func TestMain(m *testing.M) {
 }
 
 var publicPages = []string{
-	"/", "/server/contact", "/server/healthz", "/server/preferences", "/server/login",
+	"/", "/server/contact", "/server/healthz", "/server/preferences", "/server/auth/login",
 }
 
 func newE2EWebCertificate(rawURL string) (tls.Certificate, *x509.CertPool, error) {
@@ -438,14 +423,10 @@ func TestTier1IDEAHomepageFeatureContent(t *testing.T) {
 
 func TestTier1EveryImplementedWebAPIAndAsset(t *testing.T) {
 	client := &http.Client{Timeout: 5 * time.Second}
-	apiPages := []string{"about", "help", "help/mcp", "privacy", "terms", "contact", "dpo", "healthz", "docs/swagger", "docs/graphql"}
+	apiPages := []string{"about", "help", "help/mcp", "privacy", "terms", "contact", "dpo", "healthz"}
 	for _, slug := range apiPages {
 		t.Run("api/"+strings.ReplaceAll(slug, "/", "_"), func(t *testing.T) {
-			apiBase := pageBaseURL
-			if strings.HasPrefix(slug, "docs/") {
-				apiBase = baseURL
-			}
-			request, err := http.NewRequest(http.MethodGet, apiBase+"/api/v1/server/"+slug, nil)
+			request, err := http.NewRequest(http.MethodGet, pageBaseURL+"/api/v1/server/"+slug, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -528,7 +509,7 @@ func TestTier1EveryImplementedWebAPIAndAsset(t *testing.T) {
 
 func TestTier1WebErrorAndMutationContracts(t *testing.T) {
 	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
-	for _, path := range []string{"/api/v1/server/home", "/api/v1/server/preferences", "/api/v1/server/missing"} {
+	for _, path := range []string{"/api/v1/server/home", "/api/v1/server/missing"} {
 		request, err := http.NewRequest(http.MethodGet, pageBaseURL+path, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -546,12 +527,28 @@ func TestTier1WebErrorAndMutationContracts(t *testing.T) {
 			t.Errorf("GET %s = (%d, %v, %v), want canonical JSON 404", path, response.StatusCode, payload, decodeErr)
 		}
 	}
-	request, err := http.NewRequest(http.MethodGet, pageBaseURL+"/server/missing", nil)
+	request, err := http.NewRequest(http.MethodGet, pageBaseURL+"/api/v1/server/preferences", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Accept", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var preferences map[string]any
+	decodeErr := json.NewDecoder(response.Body).Decode(&preferences)
+	_ = response.Body.Close()
+	data, dataOK := preferences["data"].(map[string]any)
+	if response.StatusCode != http.StatusOK || decodeErr != nil || preferences["ok"] != true || !dataOK || data["theme"] == nil || data["lang"] == nil {
+		t.Errorf("GET /api/v1/server/preferences = (%d, %v, %v), want canonical preference JSON", response.StatusCode, preferences, decodeErr)
+	}
+	request, err = http.NewRequest(http.MethodGet, pageBaseURL+"/server/missing", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("Accept", "text/html")
-	response, err := client.Do(request)
+	response, err = client.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -579,12 +576,12 @@ func TestTier1WebErrorAndMutationContracts(t *testing.T) {
 		t.Fatal(err)
 	}
 	var payload map[string]any
-	decodeErr := json.NewDecoder(response.Body).Decode(&payload)
+	decodeErr = json.NewDecoder(response.Body).Decode(&payload)
 	_ = response.Body.Close()
 	if response.StatusCode != http.StatusMethodNotAllowed || decodeErr != nil || payload["error"] != "METHOD_NOT_ALLOWED" {
 		t.Errorf("POST read-only API = (%d, %v, %v), want 405 METHOD_NOT_ALLOWED", response.StatusCode, payload, decodeErr)
 	}
-	for _, path := range []string{"/server/preferences", "/server/consent", "/server/privacy/consent"} {
+	for _, path := range []string{"/server/preferences", "/server/consent"} {
 		request, err := http.NewRequest(http.MethodPost, pageBaseURL+path, strings.NewReader("theme=light&choice=accept"))
 		if err != nil {
 			t.Fatal(err)
@@ -599,6 +596,19 @@ func TestTier1WebErrorAndMutationContracts(t *testing.T) {
 			t.Errorf("POST %s without CSRF = %d, want 403", path, response.StatusCode)
 		}
 	}
+	request, err = http.NewRequest(http.MethodPost, pageBaseURL+"/server/privacy/consent", strings.NewReader("choice=accept"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response, err = client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("POST legacy /server/privacy/consent = %d, want 405", response.StatusCode)
+	}
 }
 
 func TestTier1Debug500PageRequiresOperatorAndRendersSafeSSR(t *testing.T) {
@@ -609,6 +619,7 @@ func TestTier1Debug500PageRequiresOperatorAndRendersSafeSSR(t *testing.T) {
 	}
 	request.Header.Set("Accept", "text/html")
 	request.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
+	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"essential":true}`)})
 	response, err := client.Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -710,7 +721,7 @@ func TestTier3InlineSystemTokenValidation(t *testing.T) {
 	ctx, cancel := browserContext(t)
 	defer cancel()
 	if err := chromedp.Do(ctx,
-		chromedp.Navigate(pageBaseURL+"/server/login"),
+		chromedp.Navigate(pageBaseURL+"/server/auth/login"),
 		chromedp.WaitVisible("#system-token"),
 	); err != nil {
 		captureFailure(t, ctx)
@@ -747,7 +758,7 @@ func TestApplicationServerHealthAndPageIntegration(t *testing.T) {
 		t.Errorf("application health API status=%d decodeErr=%v", response.StatusCode, decodeErr)
 	}
 	for _, route := range publicPages {
-		if route == "/server/login" {
+		if route == "/server/auth/login" {
 			continue
 		}
 		request, err := http.NewRequest(http.MethodGet, baseURL+route, nil)
@@ -772,7 +783,7 @@ func TestTier1SystemTokenLoginAndFixtureInstanceSwitch(t *testing.T) {
 	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
-	loginRequest, err := http.NewRequest(http.MethodGet, pageBaseURL+"/server/login", nil)
+	loginRequest, err := http.NewRequest(http.MethodGet, pageBaseURL+"/server/auth/login", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -829,18 +840,16 @@ func TestTier1SystemTokenLoginAndFixtureInstanceSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	request.Header.Set("Accept", "text/html")
 	request.AddCookie(sessionCookie)
 	response, err = client.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var instances struct {
-		Instances []web.InstanceData `json:"instances"`
-	}
-	err = json.NewDecoder(response.Body).Decode(&instances)
+	instanceHTML, err := io.ReadAll(response.Body)
 	_ = response.Body.Close()
-	if response.StatusCode != http.StatusOK || err != nil || len(instances.Instances) != 1 || instances.Instances[0].ID != "fixture-build" {
-		t.Fatalf("authenticated fixture list = (%d, %#v, %v)", response.StatusCode, instances.Instances, err)
+	if response.StatusCode != http.StatusOK || err != nil || !strings.Contains(string(instanceHTML), "Fixture Build Session") {
+		t.Fatalf("authenticated fixture page = (%d, %v)", response.StatusCode, err)
 	}
 
 	request, err = http.NewRequest(http.MethodGet, pageBaseURL+"/", nil)
@@ -969,7 +978,7 @@ func TestTier1RecursiveInternalLinkCrawlFromRoot(t *testing.T) {
 
 func TestTier2InvalidSystemTokenRendersGenericServerError(t *testing.T) {
 	client := &http.Client{Timeout: 5 * time.Second}
-	request, err := http.NewRequest(http.MethodGet, pageBaseURL+"/server/login", nil)
+	request, err := http.NewRequest(http.MethodGet, pageBaseURL+"/server/auth/login", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1011,6 +1020,47 @@ func TestTier2InvalidSystemTokenRendersGenericServerError(t *testing.T) {
 		if !strings.Contains(markup, "enter a system-user token to continue") || strings.Contains(markup, "e2e-user") || strings.Contains(markup, fixtureSystemToken) || strings.Contains(markup, "unknown user") || strings.Contains(markup, "user not found") {
 			t.Errorf("invalid token did not render a generic login failure page")
 		}
+	}
+}
+
+func TestTier3KeyboardCanUseSkipLinks(t *testing.T) {
+	ctx, cancel := browserContext(t)
+	defer cancel()
+	if err := chromedp.Do(ctx, chromedp.Navigate(pageBaseURL+"/"), chromedp.WaitVisible("body"), chromedp.KeyEvent("\t")); err != nil {
+		captureFailure(t, ctx)
+		t.Fatalf("focus the first skip link with Tab: %v", err)
+	}
+	activeHref, err := chromedp.Run(ctx, chromedp.Evaluate[string](`document.activeElement.getAttribute('href')`))
+	if err != nil || activeHref != "#main-content" {
+		t.Fatalf("first Tab focused %q, want #main-content (error: %v)", activeHref, err)
+	}
+	if err := chromedp.Do(ctx, chromedp.KeyEvent("\t")); err != nil {
+		captureFailure(t, ctx)
+		t.Fatalf("focus the second skip link with Tab: %v", err)
+	}
+	activeHref, err = chromedp.Run(ctx, chromedp.Evaluate[string](`document.activeElement.getAttribute('href')`))
+	if err != nil || activeHref != "#navigation" {
+		t.Fatalf("second Tab focused %q, want #navigation (error: %v)", activeHref, err)
+	}
+	if err := chromedp.Do(ctx, chromedp.KeyEvent("\t", chromedp.KeyModifiers(chromedp.ModifierShift))); err != nil {
+		captureFailure(t, ctx)
+		t.Fatalf("focus the previous skip link with Shift+Tab: %v", err)
+	}
+	activeHref, err = chromedp.Run(ctx, chromedp.Evaluate[string](`document.activeElement.getAttribute('href')`))
+	if err != nil || activeHref != "#main-content" {
+		t.Fatalf("Shift+Tab focused %q, want #main-content (error: %v)", activeHref, err)
+	}
+	if err := chromedp.Do(ctx, chromedp.KeyEvent("\t")); err != nil {
+		captureFailure(t, ctx)
+		t.Fatalf("return to the navigation skip link with Tab: %v", err)
+	}
+	if err := chromedp.Do(ctx, chromedp.KeyEvent("\r")); err != nil {
+		captureFailure(t, ctx)
+		t.Fatalf("activate the navigation skip link with Enter: %v", err)
+	}
+	hash, err := chromedp.Run(ctx, chromedp.Evaluate[string](`window.location.hash`))
+	if err != nil || hash != "#navigation" {
+		t.Fatalf("Enter activated navigation skip link to %q, want #navigation (error: %v)", hash, err)
 	}
 }
 
@@ -1174,7 +1224,7 @@ func TestTier3FullBrowserAssetsI18nAndResponsiveLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := chromedp.Do(ctx,
-		chromedp.Navigate(pageBaseURL+"/server/login"),
+		chromedp.Navigate(pageBaseURL+"/server/auth/login"),
 		chromedp.WaitVisible("#system-token"),
 		chromedp.SetValue("#system-token", fixtureSystemToken),
 		chromedp.Click("form[action='/server/auth/login'] button[type=submit]"),
@@ -1183,7 +1233,6 @@ func TestTier3FullBrowserAssetsI18nAndResponsiveLayout(t *testing.T) {
 		captureFailure(t, ctx)
 		t.Fatalf("browser system-token login: %v", err)
 	}
-
 	observedAssets := make(map[string]struct{})
 	for _, route := range append(append([]string{}, publicPages...), "/offline") {
 		if err := chromedp.Do(ctx, chromedp.Navigate(pageBaseURL+route), chromedp.WaitVisible("main h1")); err != nil {
@@ -1223,25 +1272,46 @@ func TestTier3FullBrowserAssetsI18nAndResponsiveLayout(t *testing.T) {
 			t.Errorf("browser API request %s returned %d, want 200", slug, status)
 		}
 	}
+	if err := chromedp.Do(ctx,
+		chromedp.Navigate(pageBaseURL+"/"),
+		chromedp.WaitVisible(".profile-menu"),
+	); err != nil {
+		captureFailure(t, ctx)
+		t.Fatalf("return to authenticated instance page: %v", err)
+	}
+	if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`new Promise((resolve) => {
+			if (document.readyState === "complete") resolve(true);
+			else window.addEventListener("load", () => resolve(true), {once: true});
+		})`, chromedp.EvalAwaitPromise)); err != nil {
+		captureFailure(t, ctx)
+		t.Fatalf("wait for authenticated instance page scripts: %v", err)
+	}
 	for _, path := range []string{"/server/instances/attach", "/server/instances/create", "/server/instances/close"} {
 		requestURL, err := json.Marshal(path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		status, err := chromedp.Run(ctx, chromedp.Evaluate[struct {
-			Status     int  `json:"status"`
-			Redirected bool `json:"redirected"`
+			Status       int  `json:"status"`
+			Redirected   bool `json:"redirected"`
+			HasToken     bool `json:"hasToken"`
+			HasCookie    bool `json:"hasCookie"`
+			TokenMatches bool `json:"tokenMatches"`
 		}](`(async (path) => {
-			const form = new URLSearchParams();
-			form.set("csrf_token", document.querySelector('form input[name="csrf_token"]').value);
-			if (path.endsWith("attach") || path.endsWith("close")) form.set("instance", "fixture-build");
-			const response = await fetch(path, {method: "POST", body: form});
-			return {status: response.status, redirected: response.redirected};
+			const form = document.querySelector('form[action="' + path + '"]');
+			if (!form) return {status: 0, redirected: false, hasToken: false, hasCookie: false, tokenMatches: false};
+			form.dispatchEvent(new Event("submit", {bubbles: true, cancelable: true}));
+			const token = form.querySelector('input[name="csrf_token"]')?.value || "";
+			const cookie = document.cookie.split("; ").find((value) => value.startsWith("csrf_token="))?.slice("csrf_token=".length) || "";
+			const fields = new URLSearchParams(new FormData(form));
+			if (path.endsWith("attach") || path.endsWith("close")) fields.set("instance", "fixture-build");
+			const response = await fetch(path, {method: "POST", body: fields, credentials: "same-origin"});
+			return {status: response.status, redirected: response.redirected, hasToken: token.length > 0, hasCookie: cookie.length > 0, tokenMatches: token === cookie};
 		})(`+string(requestURL)+`)`, chromedp.EvalAwaitPromise))
 		if err != nil {
 			t.Errorf("browser POST %s: %v", path, err)
 		} else if status.Status != http.StatusOK || !status.Redirected {
-			t.Errorf("browser POST %s returned (%d, redirected=%t), want followed 303", path, status.Status, status.Redirected)
+			t.Errorf("browser POST %s returned (%d, redirected=%t, token=%t, cookie=%t, match=%t), want followed 303", path, status.Status, status.Redirected, status.HasToken, status.HasCookie, status.TokenMatches)
 		}
 	}
 	contactStatus, err := chromedp.Run(ctx, chromedp.Evaluate[int](`(async () => (await fetch("/api/v1/server/contact", {method: "POST", body: "{}"})).status)()`, chromedp.EvalAwaitPromise))
@@ -1278,9 +1348,6 @@ func TestTier3FullBrowserAssetsI18nAndResponsiveLayout(t *testing.T) {
 				continue
 			}
 			visitedLinks[link] = struct{}{}
-			if link == "/api/v1/server/graphql" {
-				link += "?query=%7B%20health%20%7B%20status%20%7D%20%7D"
-			}
 			response, err := (&http.Client{Timeout: 5 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}).Get(pageBaseURL + link)
 			if err != nil {
 				t.Errorf("follow internal link %s: %v", link, err)
@@ -1317,6 +1384,63 @@ func TestTier3FullBrowserAssetsI18nAndResponsiveLayout(t *testing.T) {
 	}
 	if englishHeading == spanishHeading || spanishHeading == "" {
 		t.Errorf("language switch did not change page text: English %q, Spanish %q", englishHeading, spanishHeading)
+	}
+	type headerLayout struct {
+		Language     string  `json:"language"`
+		Direction    string  `json:"direction"`
+		HeaderDir    string  `json:"headerDir"`
+		Viewport     float64 `json:"viewport"`
+		ContentWidth float64 `json:"contentWidth"`
+		BrandLeft    float64 `json:"brandLeft"`
+		ActionsLeft  float64 `json:"actionsLeft"`
+	}
+	measureHeader := func(language string, width int) (headerLayout, error) {
+		if err := chromedp.Do(ctx,
+			chromedp.EmulateViewport(int64(width), 812),
+			chromedp.Navigate(pageBaseURL+"/server/about?lang="+language),
+			chromedp.WaitVisible("main h1"),
+		); err != nil {
+			return headerLayout{}, err
+		}
+		return chromedp.Run(ctx, chromedp.Evaluate[headerLayout](`(() => {
+            const brand = document.querySelector('.site-brand').getBoundingClientRect();
+            const actions = document.querySelector('.site-header-actions').getBoundingClientRect();
+            return {
+                language: document.documentElement.lang,
+                direction: document.documentElement.dir,
+                headerDir: getComputedStyle(document.querySelector('.site-header')).direction,
+                viewport: window.innerWidth,
+                contentWidth: document.documentElement.scrollWidth,
+                brandLeft: brand.left,
+                actionsLeft: actions.left,
+            };
+        })()`))
+	}
+	for _, width := range []int{320, 768, 1280} {
+		ltrLayout, err := measureHeader("en", width)
+		if err != nil {
+			captureFailure(t, ctx)
+			t.Errorf("measure LTR header at %dpx: %v", width, err)
+			continue
+		}
+		if ltrLayout.Language != "en" || ltrLayout.Direction != "ltr" || ltrLayout.HeaderDir != "ltr" {
+			t.Errorf("LTR document/header at %dpx = %q/%q/%q", width, ltrLayout.Language, ltrLayout.Direction, ltrLayout.HeaderDir)
+		}
+		if ltrLayout.ContentWidth > ltrLayout.Viewport || ltrLayout.BrandLeft >= ltrLayout.ActionsLeft {
+			t.Errorf("LTR header did not fit and align at %dpx: %+v", width, ltrLayout)
+		}
+		rtlLayout, err := measureHeader("ar", width)
+		if err != nil {
+			captureFailure(t, ctx)
+			t.Errorf("measure RTL header at %dpx: %v", width, err)
+			continue
+		}
+		if rtlLayout.Language != "ar" || rtlLayout.Direction != "rtl" || rtlLayout.HeaderDir != "rtl" {
+			t.Errorf("RTL document/header at %dpx = %q/%q/%q", width, rtlLayout.Language, rtlLayout.Direction, rtlLayout.HeaderDir)
+		}
+		if rtlLayout.ContentWidth > rtlLayout.Viewport || rtlLayout.BrandLeft <= rtlLayout.ActionsLeft {
+			t.Errorf("RTL header did not mirror and fit at %dpx: %+v", width, rtlLayout)
+		}
 	}
 	themeBackgrounds := make(map[string]string)
 	for _, theme := range []string{"dark", "light", "auto"} {
@@ -1399,9 +1523,6 @@ func TestTier3FullBrowserAssetsI18nAndResponsiveLayout(t *testing.T) {
 
 	client := &http.Client{Timeout: 5 * time.Second}
 	for asset := range observedAssets {
-		if asset == "/api/v1/server/graphql" {
-			asset += "?query=%7B%20health%20%7B%20status%20%7D%20%7D"
-		}
 		response, err := client.Get(pageBaseURL + asset)
 		if err != nil {
 			t.Errorf("GET %s: %v", asset, err)

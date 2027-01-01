@@ -12,12 +12,36 @@ import (
 	"time"
 )
 
+type testOpenAIRequest struct {
+	Model    string              `json:"model"`
+	Messages []testOpenAIMessage `json:"messages"`
+	Tools    []json.RawMessage   `json:"tools"`
+}
+
+type testOpenAIMessage struct {
+	Role       string            `json:"role"`
+	Content    string            `json:"content"`
+	ToolCallID string            `json:"tool_call_id"`
+	ToolCalls  []json.RawMessage `json:"tool_calls"`
+}
+
+type testAnthropicRequest struct {
+	Model    string                 `json:"model"`
+	Messages []testAnthropicMessage `json:"messages"`
+	Tools    []json.RawMessage      `json:"tools"`
+}
+
+type testAnthropicMessage struct {
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content"`
+}
+
 func TestProviderAgentOpenAICompatibleRequest(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/v1/chat/completions" || request.Header.Get("Authorization") != "Bearer test-key" || request.Header.Get("User-Agent") != "casai/devel" {
 			t.Errorf("request path/headers = %q/%v", request.URL.Path, request.Header)
 		}
-		var payload openAIRequest
+		var payload testOpenAIRequest
 		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
 			t.Error(err)
 		}
@@ -99,7 +123,7 @@ func TestProviderAgentExecutesOpenAIWorkspaceToolRoundTrip(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		requests++
-		var payload openAIRequest
+		var payload testOpenAIRequest
 		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
 			t.Error(err)
 			return
@@ -140,7 +164,7 @@ func TestProviderAgentSerializesAnthropicToolResults(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		requests++
-		var payload anthropicRequest
+		var payload testAnthropicRequest
 		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
 			t.Error(err)
 			return
@@ -155,9 +179,12 @@ func TestProviderAgentSerializesAnthropicToolResults(t *testing.T) {
 		if len(payload.Messages) != 3 || payload.Messages[2].Role != "user" {
 			t.Errorf("Anthropic continuation messages = %#v", payload.Messages)
 		} else {
-			blocks, ok := payload.Messages[2].Content.([]any)
-			if !ok || len(blocks) != 1 {
-				t.Errorf("Anthropic tool-result content = %#v", payload.Messages[2].Content)
+			var blocks []struct {
+				Type      string `json:"type"`
+				ToolUseID string `json:"tool_use_id"`
+			}
+			if json.Unmarshal(payload.Messages[2].Content, &blocks) != nil || len(blocks) != 1 || blocks[0].Type != "tool_result" || blocks[0].ToolUseID != "tool-read" {
+				t.Errorf("Anthropic tool-result content = %s", payload.Messages[2].Content)
 			}
 		}
 		_, _ = writer.Write([]byte(`{"content":[{"type":"text","text":"Reviewed."}]}`))
@@ -170,18 +197,5 @@ func TestProviderAgentSerializesAnthropicToolResults(t *testing.T) {
 	answer, err := NewWorkspaceSession(agent, workspace, nil).Send(context.Background(), "Inspect")
 	if err != nil || answer != "Reviewed." || requests != 2 {
 		t.Fatalf("Anthropic tool round trip = %q, requests=%d, err=%v", answer, requests, err)
-	}
-	messages := []Message{
-		{Role: "user", Content: "Inspect"},
-		{Role: "assistant", ToolCalls: []ToolCall{{ID: "tool-read", Name: "workspace_read_file", Arguments: json.RawMessage(`{"path":"main.go"}`)}}},
-		{Role: "tool", ToolCallID: "tool-read", Content: `{"path":"main.go","content":"package main"}`},
-	}
-	converted := anthropicMessages(messages)
-	if len(converted) != 3 || converted[2].Role != "user" {
-		t.Fatalf("Anthropic tool messages = %#v", converted)
-	}
-	blocks, ok := converted[2].Content.([]anthropicBlock)
-	if !ok || len(blocks) != 1 || blocks[0].Type != "tool_result" || blocks[0].ToolUseID != "tool-read" {
-		t.Fatalf("Anthropic tool-result blocks = %#v", converted[2].Content)
 	}
 }

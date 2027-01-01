@@ -53,22 +53,6 @@ func TestConfigApplicationModeDefaultsToProduction(t *testing.T) {
 	}
 }
 
-func TestConfigApplicationModeMigratesLegacyBaseFile(t *testing.T) {
-	configDir := t.TempDir()
-	legacy := filepath.Join(configDir, "server.yaml")
-	writeServerConfig(t, legacy, "server:\n  mode: development\n")
-	got, err := ConfigApplicationMode(configDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != "development" {
-		t.Fatalf("ConfigApplicationMode() = %q, want development", got)
-	}
-	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
-		t.Fatalf("legacy base file remains after application mode load: %v", err)
-	}
-}
-
 func TestConfigApplicationModeIgnoresTopLevelPersonaMode(t *testing.T) {
 	configDir := t.TempDir()
 	writeServerConfig(t, filepath.Join(configDir, "server.yml"), "mode: server\n")

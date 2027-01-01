@@ -32,9 +32,14 @@ type healthCache struct {
 	Fallback bool `json:"fallback"`
 }
 
+type healthDatabase struct {
+	Fallback bool `json:"fallback"`
+}
+
 type healthFeatures struct {
-	GeoIP string      `json:"geoip"`
-	Cache healthCache `json:"cache"`
+	GeoIP    string         `json:"geoip"`
+	Cache    healthCache    `json:"cache"`
+	Database healthDatabase `json:"database"`
 }
 
 type healthChecks struct {

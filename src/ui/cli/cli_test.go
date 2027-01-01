@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -38,6 +40,10 @@ func TestNewRootCommand(t *testing.T) {
 	if err != nil || configCommand.Use != "set <key> <yaml-value>" {
 		t.Fatalf("config command = %v, error = %v", configCommand, err)
 	}
+	rotateCommand, _, err := root.Find([]string{"token", "rotate"})
+	if err != nil || rotateCommand.Use != "rotate" {
+		t.Fatalf("token rotate command = %v, error = %v", rotateCommand, err)
+	}
 	if root.PersistentFlags().Lookup("shell") == nil {
 		t.Fatal("root command is missing --shell integration flag")
 	}
@@ -50,6 +56,129 @@ func TestNewRootCommand(t *testing.T) {
 	values, _ := root.ValidArgsFunction(root, []string{"completions"}, "")
 	if !containsShell(values, "bash") || !containsShell(values, "pwsh") {
 		t.Fatalf("shell argument completion values = %#v", values)
+	}
+}
+
+func TestRunTokenRotateRegistersAndStoresReplacementWithoutDisclosure(t *testing.T) {
+	paths := config.CLIPaths{ConfigDir: t.TempDir()}
+	current := "sys_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	replacement := "sys_abcdefghijklmnopqrstuvwxyz012345"
+	if err := os.WriteFile(filepath.Join(paths.ConfigDir, "user.token"), []byte(current), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setter := &fakeSystemTokenSetter{}
+	var output bytes.Buffer
+	err := runTokenRotate(context.Background(), paths, setter, func() (string, error) {
+		return replacement, nil
+	}, &output, "token rotated")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(setter.tokens) != 1 || setter.tokens[0] != replacement {
+		t.Fatalf("broker token calls = %#v", setter.tokens)
+	}
+	stored, err := os.ReadFile(filepath.Join(paths.ConfigDir, "user.token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(stored) != replacement {
+		t.Fatalf("stored system token = %q, want replacement", stored)
+	}
+	info, err := os.Stat(filepath.Join(paths.ConfigDir, "user.token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("user.token mode = %04o, want 0600", info.Mode().Perm())
+	}
+	if output.String() != "token rotated\n" || strings.Contains(output.String(), current) || strings.Contains(output.String(), replacement) {
+		t.Fatalf("rotation output disclosed token material: %q", output.String())
+	}
+}
+
+func TestRunTokenRotateLeavesFileAndDoesNotDiscloseOnBrokerFailure(t *testing.T) {
+	paths := config.CLIPaths{ConfigDir: t.TempDir()}
+	current := "sys_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	if err := os.WriteFile(filepath.Join(paths.ConfigDir, "user.token"), []byte(current), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setter := &fakeSystemTokenSetter{err: errors.New("broker unavailable")}
+	var output bytes.Buffer
+	err := runTokenRotate(context.Background(), paths, setter, func() (string, error) {
+		return "sys_abcdefghijklmnopqrstuvwxyz012345", nil
+	}, &output, "token rotated")
+	if err == nil || !strings.Contains(err.Error(), "broker unavailable") {
+		t.Fatalf("rotation error = %v", err)
+	}
+	stored, readErr := os.ReadFile(filepath.Join(paths.ConfigDir, "user.token"))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(stored) != current || output.Len() != 0 {
+		t.Fatalf("failed rotation changed or disclosed state: stored=%q output=%q", stored, output.String())
+	}
+}
+
+func TestRunTokenRotateSerializesBrokerAndFileUpdates(t *testing.T) {
+	paths := config.CLIPaths{ConfigDir: t.TempDir()}
+	current := "sys_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	firstReplacement := "sys_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	secondReplacement := "sys_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	if err := os.WriteFile(filepath.Join(paths.ConfigDir, "user.token"), []byte(current), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setter := &gatedSystemTokenSetter{firstEntered: make(chan struct{}), releaseFirst: make(chan struct{})}
+
+	firstDone := make(chan error, 1)
+	go func() {
+		firstDone <- runTokenRotate(context.Background(), paths, setter, func() (string, error) {
+			return firstReplacement, nil
+		}, &bytes.Buffer{}, "token rotated")
+	}()
+	select {
+	case <-setter.firstEntered:
+	case <-time.After(time.Second):
+		t.Fatal("first rotation did not reach the broker")
+	}
+
+	secondStarted := make(chan struct{})
+	secondDone := make(chan error, 1)
+	go func() {
+		close(secondStarted)
+		secondDone <- runTokenRotate(context.Background(), paths, setter, func() (string, error) {
+			return secondReplacement, nil
+		}, &bytes.Buffer{}, "token rotated")
+	}()
+	<-secondStarted
+	time.Sleep(50 * time.Millisecond)
+	setter.mu.Lock()
+	callsWhileFirstBlocked := setter.calls
+	setter.mu.Unlock()
+	if callsWhileFirstBlocked != 1 {
+		close(setter.releaseFirst)
+		t.Fatalf("second rotation reached the broker before the first file update: calls=%d", callsWhileFirstBlocked)
+	}
+	close(setter.releaseFirst)
+	for _, finished := range []<-chan error{firstDone, secondDone} {
+		select {
+		case err := <-finished:
+			if err != nil {
+				t.Fatalf("serialized rotation failed: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("serialized rotation did not finish")
+		}
+	}
+
+	stored, err := os.ReadFile(filepath.Join(paths.ConfigDir, "user.token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	setter.mu.Lock()
+	brokerToken := setter.current
+	setter.mu.Unlock()
+	if string(stored) != secondReplacement || brokerToken != secondReplacement {
+		t.Fatalf("broker and file diverged: broker=%q file=%q", brokerToken, stored)
 	}
 }
 
@@ -352,8 +481,8 @@ func TestResolveDebugPreferencePrecedence(t *testing.T) {
 }
 
 func TestPersistentPreRunAppliesConfigFormatAndEnvironmentDebug(t *testing.T) {
-	t.Setenv("CASAI_DEBUG", "oui")
-	t.Setenv("CASAI_OUTPUT_FORMAT", "")
+	t.Setenv("DEBUG", "oui")
+	t.Setenv("CASAI_OUTPUT_FORMAT", "plain")
 	root, paths := testRootCommand(t)
 	var stderr bytes.Buffer
 	root.SetErr(&stderr)
@@ -370,10 +499,10 @@ func TestPersistentPreRunAppliesConfigFormatAndEnvironmentDebug(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !support.Logger.Enabled(context.Background(), slog.LevelDebug) {
-		t.Fatal("CASAI_DEBUG did not override debug: false in cli.yml")
+		t.Fatal("DEBUG did not override debug: false in cli.yml")
 	}
 	if support.OutputFormat != "json" {
-		t.Fatalf("OutputFormat = %q, want configured json", support.OutputFormat)
+		t.Fatalf("OutputFormat = %q, want configured json after ignoring undeclared env override", support.OutputFormat)
 	}
 	tokenPath := filepath.Join(paths.ConfigDir, "user.token")
 	tokenInfo, err := os.Stat(tokenPath)
@@ -403,7 +532,7 @@ func TestPersistentPreRunAppliesConfigFormatAndEnvironmentDebug(t *testing.T) {
 }
 
 func TestPersistentPreRunDebugFlagOverridesEnvironmentAndFormatFlagOverridesConfig(t *testing.T) {
-	t.Setenv("CASAI_DEBUG", "true")
+	t.Setenv("DEBUG", "true")
 	root, paths := testRootCommand(t)
 	if err := os.MkdirAll(paths.ConfigDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -418,11 +547,42 @@ func TestPersistentPreRunDebugFlagOverridesEnvironmentAndFormatFlagOverridesConf
 		t.Fatal(err)
 	}
 	if support.Logger.Enabled(context.Background(), slog.LevelDebug) {
-		t.Fatal("--debug=false did not override CASAI_DEBUG and cli.yml")
+		t.Fatal("--debug=false did not override DEBUG and cli.yml")
 	}
 	if support.OutputFormat != "plain" {
 		t.Fatalf("OutputFormat = %q, want CLI override plain", support.OutputFormat)
 	}
+}
+
+type fakeSystemTokenSetter struct {
+	tokens []string
+	err    error
+}
+
+type gatedSystemTokenSetter struct {
+	mu           sync.Mutex
+	current      string
+	calls        int
+	firstEntered chan struct{}
+	releaseFirst chan struct{}
+}
+
+func (setter *gatedSystemTokenSetter) SetSystemToken(_ context.Context, token string) error {
+	setter.mu.Lock()
+	setter.calls++
+	call := setter.calls
+	setter.current = token
+	setter.mu.Unlock()
+	if call == 1 {
+		close(setter.firstEntered)
+		<-setter.releaseFirst
+	}
+	return nil
+}
+
+func (setter *fakeSystemTokenSetter) SetSystemToken(_ context.Context, token string) error {
+	setter.tokens = append(setter.tokens, token)
+	return setter.err
 }
 
 func testRootCommand(t *testing.T) (*cobra.Command, config.CLIPaths) {

@@ -15,7 +15,7 @@
   .page-header--hero .page-title { font-size: clamp(var(--font-size-3xl), 9vw, var(--font-size-4xl)); }
   .page-lead { min-width: 0; max-width: min(70ch, 100%); margin: 0; overflow-wrap: anywhere; color: var(--color-muted); }
   .breadcrumb { margin-block-end: var(--space-2); }
-  .section-card { margin-block-end: var(--space-6); padding: var(--space-4); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-bg-card); }
+  .section-card { min-width: 0; margin-block-end: var(--space-6); padding: var(--space-4); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-bg-card); }
   .section-card > :last-child { margin-block-end: 0; }
   .hub-list { display: grid; gap: var(--space-3); margin: var(--space-4) 0 0; padding: 0; list-style: none; }
   .hub-link { display: grid; min-height: var(--size-md); align-content: center; gap: var(--space-1); padding: var(--space-3); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); color: var(--color-text); text-decoration: none; }
@@ -137,8 +137,44 @@
   .skip-link:focus { inset-inline-start: var(--space-2); }
   .long-string, .ip-address, .onion-address, .api-token, .hash, .uuid { overflow-wrap: break-word; word-break: break-all; font-family: var(--font-mono); }
   .code-block { max-width: 100%; overflow-x: auto; }
+  .terminal-view { width: 100%; min-width: 0; }
   .code-content--wrap { white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: visible; }
+  .terminal-screen { display: none; width: 100%; min-width: 0; min-height: var(--container-aside); padding: var(--space-3); box-sizing: border-box; overflow-x: auto; }
+  .terminal-screen--active { display: block; }
+  .terminal-screen .xterm { height: var(--container-aside); }
+  .terminal-screen .xterm-viewport { overflow-y: auto; }
+  .terminal-screen:focus-within { box-shadow: var(--focus-ring-offset); }
+  .terminal-title { min-width: 0; overflow-wrap: anywhere; }
+  .page-agent { min-width: 0; }
+  .agent-session-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
+  .agent-session-heading h2, .agent-message-role { margin-block: 0; }
+  .agent-messages { display: grid; gap: var(--space-3); margin: var(--space-4) 0 0; padding: 0; list-style: none; }
+  .agent-message { min-width: 0; padding: var(--space-3); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-bg-secondary); }
+  .agent-message-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
+  .agent-message-role { font-size: var(--font-size-md); }
+  .agent-message-time { margin: 0; color: var(--color-muted); font-size: var(--font-size-sm); }
+  .agent-message-content, .agent-proposal-pane pre { max-width: 100%; margin: var(--space-2) 0 0; overflow-wrap: anywhere; white-space: pre-wrap; font-family: var(--font-mono); }
+  .agent-inline-proposal { margin-block-start: var(--space-3); padding: var(--space-3); border-inline-start: calc(var(--border-width) * 4) solid var(--color-primary); background: var(--color-bg-card); }
+  .agent-inline-proposal h4, .agent-proposal-pane h3, .agent-proposal-pane h5 { margin-block: 0; }
+  .agent-proposal-path { min-width: 0; overflow-wrap: anywhere; }
+  .agent-proposal-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+  .agent-proposal-pane { min-width: 0; padding: var(--space-3); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); }
+  .agent-proposal-pane pre { max-height: var(--container-lg); overflow: auto; }
+  .agent-approval-notice { padding: var(--space-3); border-inline-start: calc(var(--border-width) * 4) solid var(--color-warning); background: var(--color-bg-secondary); }
+  .agent-proposal-actions { align-items: stretch; }
+  .agent-proposal-actions form { display: flex; flex: 1 1 auto; }
+  .agent-proposal-actions .btn { width: 100%; }
+  .agent-prompt-input { min-height: var(--container-sm); resize: vertical; }
   .banner-dock { position: fixed; z-index: var(--z-banner); inset-inline: 0; inset-block-end: 0; display: flex; flex-direction: column; padding-block-end: env(safe-area-inset-bottom); }
+  .site-banner { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-block-end: var(--border-width) solid var(--color-border); background: var(--color-bg-card); color: var(--color-text); }
+  .site-banner-info { background: var(--color-info-bg); color: var(--color-info-text); }
+  .site-banner-warning { background: var(--color-warning-bg); color: var(--color-warning-text); }
+  .site-banner-error { background: var(--color-error-bg); color: var(--color-error-text); }
+  .site-banner-success { background: var(--color-success-bg); color: var(--color-success-text); }
+  .site-banner-text { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
+  .site-banner-dismiss { flex: 0 0 auto; }
+  .site-banner-close { display: inline-flex; min-width: var(--size-md); min-height: var(--size-md); align-items: center; justify-content: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; font: inherit; font-size: var(--font-size-xl); line-height: 1; cursor: pointer; }
+  .site-banner-close:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
   .cookie-banner { width: 100%; border-block-start: var(--border-width) solid var(--color-border-strong); background: var(--color-bg-card); color: var(--color-text); box-shadow: var(--shadow-lg); }
   .cookie-banner-content { display: flex; max-width: var(--container-xl); flex-direction: column; align-items: center; gap: var(--space-3); margin-inline: auto; padding: var(--space-3) var(--space-4); }
   .cookie-message { text-align: center; font-size: var(--font-size-sm); }
@@ -149,8 +185,14 @@
 
 /* sm */
 @media (min-width: 640px) {
+  .agent-message { padding: var(--space-4); }
+  .agent-proposal-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .agent-proposal-actions { align-items: center; }
+  .agent-proposal-actions form { flex: 0 1 auto; }
+  .agent-proposal-actions .btn { width: auto; }
   .cookie-banner-content { flex-direction: row; justify-content: space-between; gap: var(--space-6); }
   .cookie-message { text-align: start; }
+  .site-banner { padding-inline: var(--space-6); }
   .consent-layout { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 }
 

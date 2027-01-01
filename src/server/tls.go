@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/casapps/casai/src/config"
+	"github.com/casapps/casai/src/support"
 	"github.com/go-acme/lego/v5/challenge/tlsalpn01"
+	"golang.org/x/net/publicsuffix"
 )
 
 type tlsSettings struct {
@@ -35,6 +37,38 @@ type tlsSettings struct {
 }
 
 func readTLSSettings(configDir string) (tlsSettings, error) {
+	return readTLSSettingsForMode(configDir, "")
+}
+
+func acmeSettingsFromValues(values map[string]any, base tlsSettings, ports []int) (acmeSettings, error) {
+	ssl, _ := values["ssl"].(map[string]any)
+	letsEncrypt, _ := ssl["letsencrypt"].(map[string]any)
+	credentials, err := config.ResolveDNSCredentials(base.configDir, values)
+	if err != nil {
+		return acmeSettings{}, err
+	}
+	settings := base.letsEncrypt
+	settings.enabled = configBoolean(letsEncrypt["enabled"])
+	settings.staging = configBoolean(letsEncrypt["staging"])
+	settings.challenge = configString(letsEncrypt["challenge"], "http-01")
+	settings.email = configString(letsEncrypt["email"], "")
+	settings.domains = configStrings(letsEncrypt["domains"])
+	dns, _ := letsEncrypt["dns"].(map[string]any)
+	settings.dnsProvider = configString(dns["provider"], "")
+	settings.dnsCreds = credentials
+	if len(settings.domains) == 0 {
+		settings.domains = append([]string(nil), base.ownHosts...)
+		if len(settings.domains) == 0 && base.fqdn != "" {
+			settings.domains = []string{base.fqdn}
+		}
+	}
+	if settings.enabled && settings.challenge == "http-01" && len(ports) != 2 {
+		settings.challenge = "tls-alpn-01"
+	}
+	return normalizeACMESettings(settings)
+}
+
+func readTLSSettingsForMode(configDir, runtimeMode string) (tlsSettings, error) {
 	settings := tlsSettings{
 		minVersion:            tls.VersionTLS12,
 		hstsEnabled:           true,
@@ -68,14 +102,14 @@ func readTLSSettings(configDir string) (tlsSettings, error) {
 		challenge:   configString(letsencrypt["challenge"], "http-01"),
 		email:       configString(letsencrypt["email"], ""),
 		domains:     configStrings(letsencrypt["domains"]),
-		dnsProvider: configString(letsencrypt["dns_provider"], ""),
+		dnsProvider: configString(valueAtPath(values, "ssl.letsencrypt.dns.provider"), ""),
 		dnsCreds:    dnsCredentials,
 		configDir:   configDir,
-		userAgent:   "casai/devel",
+		userAgent:   "casai/" + support.Version,
 	}
 	if settings.letsEncrypt.enabled && strings.EqualFold(settings.letsEncrypt.challenge, "dns-01") {
 		if strings.TrimSpace(settings.letsEncrypt.dnsProvider) == "" {
-			return settings, errors.New("DNS-01 requires ssl.letsencrypt.dns_provider")
+			return settings, errors.New("DNS-01 requires ssl.letsencrypt.dns.provider")
 		}
 		if _, err := newDNSChallengeProvider(settings.letsEncrypt.dnsProvider, settings.letsEncrypt.dnsCreds); err != nil {
 			return settings, err
@@ -95,41 +129,65 @@ func readTLSSettings(configDir string) (tlsSettings, error) {
 	}
 	web, _ := values["web"].(map[string]any)
 	hsts, _ := web["hsts"].(map[string]any)
-	if value, ok := parseTLSBool(hsts["enabled"]); ok {
-		settings.hstsEnabled = value
-	}
-	if value, ok := parseTLSInt(hsts["max_age_seconds"]); ok && value >= 0 {
-		settings.hstsMaxAgeSeconds = value
-	}
+	settings.hstsMaxAgeSeconds = hstsMaxAgeSeconds(hsts["max_age"], settings.hstsMaxAgeSeconds)
+	settings.hstsEnabled = settings.hstsMaxAgeSeconds > 0
 	if value, ok := parseTLSBool(hsts["include_subdomains"]); ok {
 		settings.hstsIncludeSubdomains = value
 	}
 	if value, ok := parseTLSBool(hsts["preload"]); ok {
 		settings.hstsPreload = value
 	}
-	if domain := strings.TrimSpace(os.Getenv("DOMAIN")); domain != "" {
-		for _, candidate := range strings.Split(domain, ",") {
-			host := normalizeFQDN(candidate)
-			if host != "" && validRedirectHost(host) {
-				settings.ownHosts = append(settings.ownHosts, host)
-			}
+	mode := strings.ToLower(strings.TrimSpace(runtimeMode))
+	if mode == "" {
+		mode = strings.ToLower(strings.TrimSpace(stringValueAtPath(values, "server.mode", "production")))
+		if environmentMode := strings.ToLower(strings.TrimSpace(os.Getenv("MODE"))); environmentMode != "" {
+			mode = environmentMode
 		}
-		if len(settings.ownHosts) > 0 {
-			settings.fqdn = settings.ownHosts[0]
+	}
+	settings.ownHosts, _ = domainHostsForMode(os.Getenv("DOMAIN"), mode)
+	for _, host := range settings.ownHosts {
+		if !isLoopbackHostname(host) {
+			settings.fqdn = host
+			break
 		}
 	}
 	if settings.fqdn == "" {
-		host, _ := os.Hostname()
-		if host == "" {
-			host = os.Getenv("HOSTNAME")
+		if host, err := os.Hostname(); err == nil {
+			if normalized, valid := validatedSystemHostname(host, mode); valid && !isLoopbackHostname(normalized) {
+				settings.fqdn = normalized
+				settings.ownHosts = append(settings.ownHosts, normalized)
+			}
 		}
-		settings.fqdn = normalizeFQDN(host)
-		if settings.fqdn != "" && validRedirectHost(settings.fqdn) {
-			settings.ownHosts = append(settings.ownHosts, settings.fqdn)
+		if settings.fqdn == "" {
+			if normalized, valid := validatedSystemHostname(os.Getenv("HOSTNAME"), mode); valid && !isLoopbackHostname(normalized) {
+				settings.fqdn = normalized
+				settings.ownHosts = append(settings.ownHosts, normalized)
+			}
 		}
 	}
 	settings.letsEncrypt.fqdn = settings.fqdn
 	return settings, nil
+}
+
+func hstsMaxAgeSeconds(value any, fallback int64) int64 {
+	switch actual := value.(type) {
+	case int:
+		if actual >= 0 {
+			return int64(actual)
+		}
+	case int64:
+		if actual >= 0 {
+			return actual
+		}
+	case string:
+		if strings.TrimSpace(actual) == "0" {
+			return 0
+		}
+		if duration, err := config.ParseDuration(actual, time.Second); err == nil {
+			return int64(duration / time.Second)
+		}
+	}
+	return fallback
 }
 
 func parseTLSBool(value any) (bool, bool) {
@@ -141,17 +199,6 @@ func parseTLSBool(value any) (bool, bool) {
 		return parsed, err == nil
 	default:
 		return false, false
-	}
-}
-
-func parseTLSInt(value any) (int64, bool) {
-	switch typed := value.(type) {
-	case int:
-		return int64(typed), true
-	case int64:
-		return typed, true
-	default:
-		return 0, false
 	}
 }
 
@@ -169,10 +216,17 @@ func (settings *tlsSettings) configForListeners(ports []int) (*tls.Config, error
 		return nil, nil
 	}
 	if settings.letsEncrypt.enabled && settings.letsEncrypt.challenge == "http-01" && len(ports) != 2 {
-		return nil, errors.New("HTTP-01 requires a separate HTTP listener in the dual-port configuration")
+		fmt.Fprintln(os.Stderr, "WARN HTTP-01 has no HTTP listener; using TLS-ALPN-01")
+		settings.letsEncrypt.challenge = "tls-alpn-01"
 	}
-	certificate, certErr := settings.findCertificate(time.Now())
-	if settings.letsEncrypt.enabled && (certErr != nil || strings.Contains(certificateLeafPath(settings), "/letsencrypt/")) {
+	certificate, certificatePath, certErr := settings.findCertificate(time.Now())
+	manualCertificateSelected := settings.certPath != "" && certificatePath == settings.certPath
+	appManagedCertificateSelected := !manualCertificateSelected && isAppManagedACMECertificatePath(settings.configDir, certificatePath)
+	if (settings.letsEncrypt.enabled && certErr != nil) || appManagedCertificateSelected {
+		if settings.letsEncrypt.enabled && !validACMEHosts(settings.letsEncrypt, settings.fqdn, settings.ownHosts) {
+			fmt.Fprintln(os.Stderr, "WARN Let's Encrypt request skipped: configured host is not valid for a public certificate")
+			return nil, nil
+		}
 		settings.letsEncrypt.configDir = settings.configDir
 		settings.letsEncrypt.domains = append([]string(nil), settings.letsEncrypt.domains...)
 		if len(settings.letsEncrypt.domains) == 0 && settings.fqdn != "" {
@@ -182,6 +236,9 @@ func (settings *tlsSettings) configForListeners(ports []int) (*tls.Config, error
 			}
 		}
 		manager, managerErr := newACMEManager(settings.letsEncrypt)
+		if !settings.letsEncrypt.enabled && appManagedCertificateSelected {
+			manager, managerErr = newDormantACMEManager(settings.letsEncrypt)
+		}
 		if managerErr != nil {
 			return nil, managerErr
 		}
@@ -205,14 +262,48 @@ func (settings *tlsSettings) configForListeners(ports []int) (*tls.Config, error
 	return &tls.Config{MinVersion: minVersion, Certificates: []tls.Certificate{certificate}}, nil
 }
 
-func certificateLeafPath(settings *tlsSettings) string {
-	if settings.certPath != "" {
-		return settings.certPath
+func validACMEHosts(settings acmeSettings, fqdn string, ownHosts []string) bool {
+	domains := append([]string(nil), settings.domains...)
+	if len(domains) == 0 {
+		domains = append(domains, ownHosts...)
+		if len(domains) == 0 && fqdn != "" {
+			domains = append(domains, fqdn)
+		}
 	}
-	if settings.fqdn == "" {
-		return ""
+	if len(domains) == 0 {
+		return false
 	}
-	return filepath.Join(settings.configDir, "ssl", "letsencrypt", settings.fqdn, "fullchain.pem")
+	for _, domain := range domains {
+		domain = normalizeFQDN(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(domain)), "*."))
+		if !validRedirectHost(domain) || net.ParseIP(domain) != nil {
+			return false
+		}
+		for _, suffix := range []string{"local", "test", "example", "invalid", "localhost", "lan", "internal", "home", "localdomain", "home.arpa", "intranet", "corp", "private"} {
+			if domain == suffix || strings.HasSuffix(domain, "."+suffix) {
+				return false
+			}
+		}
+		if _, err := publicsuffix.EffectiveTLDPlusOne(domain); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func isAppManagedACMECertificatePath(configDir, certificatePath string) bool {
+	if configDir == "" || certificatePath == "" {
+		return false
+	}
+	root, err := filepath.Abs(filepath.Join(configDir, "ssl", "letsencrypt"))
+	if err != nil {
+		return false
+	}
+	path, err := filepath.Abs(certificatePath)
+	if err != nil {
+		return false
+	}
+	relative, err := filepath.Rel(root, path)
+	return err == nil && relative != "." && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
 func configString(value any, fallback string) string {
@@ -241,22 +332,22 @@ func configStrings(value any) []string {
 	return result
 }
 
-func (settings tlsSettings) findCertificate(now time.Time) (tls.Certificate, error) {
+func (settings tlsSettings) findCertificate(now time.Time) (tls.Certificate, string, error) {
 	if settings.certPath != "" {
 		keyPath := settings.keyPath
 		if keyPath == "" {
 			keyPath = settings.certPath
 		}
 		if certificate, err := readCertificate(settings.certPath, keyPath, settings.fqdn, now); err == nil {
-			return certificate, nil
-		} else {
-			fmt.Fprintf(os.Stderr, "warning: ignoring unusable manual TLS certificate %q: %v\n", settings.certPath, err)
+			return certificate, settings.certPath, nil
+		} else if err != nil {
+			fmt.Fprintln(os.Stderr, "warning: ignoring unusable manual TLS certificate")
 		}
 	} else if settings.keyPath != "" {
 		fmt.Fprintln(os.Stderr, "warning: ignoring ssl.key because ssl.cert is empty")
 	}
 	if settings.fqdn == "" {
-		return tls.Certificate{}, errors.New("no certificate hostname is available")
+		return tls.Certificate{}, "", errors.New("no certificate hostname is available")
 	}
 	candidates := []struct{ cert, key string }{
 		{cert: "/etc/letsencrypt/live/domain/fullchain.pem", key: "/etc/letsencrypt/live/domain/privkey.pem"},
@@ -267,10 +358,10 @@ func (settings tlsSettings) findCertificate(now time.Time) (tls.Certificate, err
 	for _, candidate := range candidates {
 		certificate, err := readCertificate(candidate.cert, candidate.key, settings.fqdn, now)
 		if err == nil {
-			return certificate, nil
+			return certificate, candidate.cert, nil
 		}
 	}
-	return tls.Certificate{}, fmt.Errorf("no readable, unexpired certificate matches %q", settings.fqdn)
+	return tls.Certificate{}, "", errors.New("no readable, unexpired certificate matches the configured hostname")
 }
 
 func readCertificate(certPath, keyPath, hostname string, now time.Time) (tls.Certificate, error) {

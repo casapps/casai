@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -28,6 +29,12 @@ type databaseSource struct {
 	probeIP      net.IP
 }
 
+type retryableRefreshError struct{ err error }
+
+func (err retryableRefreshError) Error() string { return err.err.Error() }
+func (err retryableRefreshError) Unwrap() error { return err.err }
+func (retryableRefreshError) Retryable() bool   { return true }
+
 var databaseSources = []databaseSource{
 	{id: "asn", filename: "origin-asn.mmdb", databaseType: "ASN (compat=GeoLite2-ASN)", probeIP: net.ParseIP("8.8.8.8")},
 	{id: "country", filename: "user-country.mmdb", databaseType: "Country (compat=GeoLite2-Country)", probeIP: net.ParseIP("8.8.8.8")},
@@ -47,16 +54,17 @@ type DatabaseStatus struct {
 }
 
 type Manager struct {
-	directory string
-	client    *http.Client
-	userAgent string
-	now       func() time.Time
-	refreshMu sync.Mutex
-	mu        sync.RWMutex
-	readers   map[string]*maxminddb.Reader
-	statuses  map[string]DatabaseStatus
-	warnMu    sync.Mutex
-	lastWarn  time.Time
+	directory    string
+	client       *http.Client
+	userAgent    string
+	now          func() time.Time
+	refreshMu    sync.Mutex
+	mu           sync.RWMutex
+	readers      map[string]*maxminddb.Reader
+	statuses     map[string]DatabaseStatus
+	warnMu       sync.Mutex
+	lastWarn     time.Time
+	sourceWarned map[string]time.Time
 }
 
 func NewManager(directory string, client *http.Client, userAgents ...string) (*Manager, error) {
@@ -76,7 +84,7 @@ func NewManager(directory string, client *http.Client, userAgents ...string) (*M
 	if len(userAgents) > 0 && strings.TrimSpace(userAgents[0]) != "" {
 		userAgent = userAgents[0]
 	}
-	manager := &Manager{directory: directory, client: client, userAgent: userAgent, now: time.Now, readers: make(map[string]*maxminddb.Reader), statuses: make(map[string]DatabaseStatus)}
+	manager := &Manager{directory: directory, client: client, userAgent: userAgent, now: time.Now, readers: make(map[string]*maxminddb.Reader), statuses: make(map[string]DatabaseStatus), sourceWarned: make(map[string]time.Time)}
 	for _, source := range databaseSources {
 		manager.statuses[source.id] = DatabaseStatus{ID: source.id, Status: "degraded"}
 		if err := manager.openExisting(source); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -118,16 +126,22 @@ func (manager *Manager) refreshOne(ctx context.Context, source databaseSource) e
 	response, err := manager.client.Do(request)
 	if err != nil {
 		manager.setStatus(source.id, "degraded", err)
-		return fmt.Errorf("download failed: %w", err)
+		return retryableRefreshError{err: fmt.Errorf("download failed: %w", err)}
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		status := "degraded"
-		if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusGone {
+		permanent := response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusGone
+		configurationFailure := response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusMethodNotAllowed
+		if permanent || configurationFailure {
 			status = "error"
+			manager.warnSourceFailure(source, response.StatusCode, permanent)
 		}
 		err = fmt.Errorf("download returned HTTP %d", response.StatusCode)
 		manager.setStatus(source.id, status, err)
+		if !permanent && !configurationFailure {
+			return retryableRefreshError{err: err}
+		}
 		return err
 	}
 	if response.ContentLength > maxDatabaseBytes {
@@ -168,13 +182,8 @@ func (manager *Manager) refreshOne(ctx context.Context, source databaseSource) e
 		return err
 	}
 	finalPath := filepath.Join(manager.directory, source.filename)
-	if err := os.Rename(temporaryPath, finalPath); err != nil {
-		_ = reader.Close()
-		manager.setStatus(source.id, "degraded", err)
-		return err
-	}
 	marker := filepath.Join(manager.directory, source.id+".last_updated")
-	if err := writeMarker(marker, manager.now().UTC()); err != nil {
+	if err := replaceDatabaseAndMarker(temporaryPath, finalPath, marker, manager.now().UTC()); err != nil {
 		_ = reader.Close()
 		manager.setStatus(source.id, "degraded", err)
 		return err
@@ -190,6 +199,28 @@ func (manager *Manager) refreshOne(ctx context.Context, source databaseSource) e
 	return nil
 }
 
+func (manager *Manager) warnSourceFailure(source databaseSource, status int, gone bool) {
+	if manager == nil {
+		return
+	}
+	now := manager.now().UTC()
+	manager.warnMu.Lock()
+	if manager.sourceWarned == nil {
+		manager.sourceWarned = make(map[string]time.Time)
+	}
+	if previous := manager.sourceWarned[source.id]; !previous.IsZero() && now.Sub(previous) < 24*time.Hour {
+		manager.warnMu.Unlock()
+		return
+	}
+	manager.sourceWarned[source.id] = now
+	manager.warnMu.Unlock()
+	message := fmt.Sprintf("Data source %s configuration failure: HTTP %d for %s", source.id, status, "https://github.com/sapics/ip-location-db/releases/download/latest/"+source.filename)
+	if gone {
+		message = fmt.Sprintf("Data source %s is gone: HTTP %d for %s", source.id, status, "https://github.com/sapics/ip-location-db/releases/download/latest/"+source.filename)
+	}
+	slog.Default().Warn(message)
+}
+
 func (manager *Manager) openExisting(source databaseSource) error {
 	path := filepath.Join(manager.directory, source.filename)
 	reader, err := validateDatabase(path, source)
@@ -203,19 +234,27 @@ func (manager *Manager) openExisting(source databaseSource) error {
 		manager.statuses[source.id] = databaseStatus(source, reader, path, time.Time{}, "degraded", err)
 		return nil
 	}
-	updatedAt, err := time.Parse(time.RFC3339, strings.TrimSpace(string(marker)))
-	if err != nil || updatedAt.After(manager.now().Add(24*time.Hour)) {
+	updatedAt, status, err := parseFreshnessMarker(marker, manager.now())
+	if err != nil {
 		manager.readers[source.id] = reader
-		manager.statuses[source.id] = databaseStatus(source, reader, path, time.Time{}, "degraded", errors.New("GeoIP update marker is invalid"))
+		manager.statuses[source.id] = databaseStatus(source, reader, path, time.Time{}, "degraded", err)
 		return nil
-	}
-	status := "ok"
-	if manager.now().Sub(updatedAt) > staleAfter {
-		status = "degraded"
 	}
 	manager.readers[source.id] = reader
 	manager.statuses[source.id] = databaseStatus(source, reader, path, updatedAt, status, nil)
 	return nil
+}
+
+func parseFreshnessMarker(marker []byte, now time.Time) (time.Time, string, error) {
+	updatedAt, err := time.Parse(time.RFC3339, strings.TrimSpace(string(marker)))
+	if err != nil || updatedAt.After(now.Add(24*time.Hour)) {
+		return time.Time{}, "degraded", errors.New("GeoIP update marker is invalid")
+	}
+	status := "ok"
+	if now.Sub(updatedAt) > staleAfter {
+		status = "degraded"
+	}
+	return updatedAt, status, nil
 }
 
 func databaseStatus(source databaseSource, reader *maxminddb.Reader, path string, updated time.Time, state string, statusErr error) DatabaseStatus {
@@ -248,6 +287,95 @@ func validateDatabase(path string, source databaseSource) (*maxminddb.Reader, er
 	return reader, nil
 }
 
+func replaceDatabaseAndMarker(stagedPath, finalPath, markerPath string, updated time.Time) error {
+	return replaceDatabaseAndMarkerWithRename(stagedPath, finalPath, markerPath, updated, os.Rename)
+}
+
+func replaceDatabaseAndMarkerWithRename(stagedPath, finalPath, markerPath string, updated time.Time, rename func(string, string) error) error {
+	if rename == nil {
+		return errors.New("GeoIP database rename operation is unavailable")
+	}
+	backupPath, hadPrevious, err := snapshotDatabase(finalPath)
+	if err != nil {
+		return fmt.Errorf("preserve previous GeoIP database: %w", err)
+	}
+	keepBackup := false
+	if hadPrevious {
+		defer func() {
+			if !keepBackup {
+				_ = os.Remove(backupPath)
+			}
+		}()
+	}
+	if err := rename(stagedPath, finalPath); err != nil {
+		return err
+	}
+	if err := writeMarker(markerPath, updated); err != nil {
+		rollbackErr := restoreDatabaseWithRename(finalPath, backupPath, hadPrevious, rename)
+		if hadPrevious && rollbackErr != nil {
+			keepBackup = true
+		}
+		return errors.Join(fmt.Errorf("write GeoIP freshness marker: %w", err), rollbackErr)
+	}
+	return nil
+}
+
+func snapshotDatabase(path string) (string, bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if !info.Mode().IsRegular() {
+		return "", false, errors.New("existing GeoIP database is not a regular file")
+	}
+	source, err := os.Open(path)
+	if err != nil {
+		return "", false, err
+	}
+	defer func() { _ = source.Close() }()
+	backup, err := os.CreateTemp(filepath.Dir(path), ".geoip-previous-*")
+	if err != nil {
+		return "", false, err
+	}
+	backupPath := backup.Name()
+	if err := backup.Chmod(info.Mode().Perm()); err != nil {
+		_ = backup.Close()
+		_ = os.Remove(backupPath)
+		return "", false, err
+	}
+	if _, err := io.Copy(backup, source); err != nil {
+		_ = backup.Close()
+		_ = os.Remove(backupPath)
+		return "", false, err
+	}
+	if err := backup.Sync(); err != nil {
+		_ = backup.Close()
+		_ = os.Remove(backupPath)
+		return "", false, err
+	}
+	if err := backup.Close(); err != nil {
+		_ = os.Remove(backupPath)
+		return "", false, err
+	}
+	return backupPath, true, nil
+}
+
+func restoreDatabaseWithRename(finalPath, backupPath string, hadPrevious bool, rename func(string, string) error) error {
+	if !hadPrevious {
+		if err := os.Remove(finalPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove uncommitted GeoIP database: %w", err)
+		}
+		return nil
+	}
+	if err := rename(backupPath, finalPath); err != nil {
+		return fmt.Errorf("restore previous GeoIP database: %w", err)
+	}
+	return nil
+}
+
 func writeMarker(path string, updated time.Time) error {
 	temporary, err := os.CreateTemp(filepath.Dir(path), ".geoip-marker-*")
 	if err != nil {
@@ -275,7 +403,11 @@ func writeMarker(path string, updated time.Time) error {
 
 func (manager *Manager) setStatus(id, status string, err error) {
 	manager.mu.Lock()
-	manager.statuses[id] = DatabaseStatus{ID: id, Status: status, Error: err}
+	current := manager.statuses[id]
+	current.ID = id
+	current.Status = status
+	current.Error = err
+	manager.statuses[id] = current
 	manager.mu.Unlock()
 }
 
@@ -304,6 +436,8 @@ func (manager *Manager) Statuses() []DatabaseStatus {
 		if !ok {
 			status = DatabaseStatus{ID: source.id, Status: "degraded"}
 		}
+		status.File = source.filename
+		status.DatabaseType = source.databaseType
 		statuses = append(statuses, status)
 	}
 	return statuses

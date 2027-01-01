@@ -17,7 +17,9 @@ func securityHeadersFor(request *http.Request, publicURLs func(*http.Request) []
 	crossDomainPolicies := allowedHeaderValue(stringValueAtPath(values, "web.headers.cross_domain_policies", "none"), "none", "master-only", "by-content-type", "all")
 	headers.Set("X-Permitted-Cross-Domain-Policies", crossDomainPolicies)
 	headers.Set("Permissions-Policy", permissionsPolicy)
-	headers.Set("Origin-Agent-Cluster", "?1")
+	if boolValueAtPath(values, "web.headers.origin_agent_cluster", true) {
+		headers.Set("Origin-Agent-Cluster", "?1")
+	}
 	coop := allowedHeaderValue(stringValueAtPath(values, "web.headers.coop", "unsafe-none"), "unsafe-none", "same-origin", "same-origin-allow-popups")
 	coep := allowedHeaderValue(stringValueAtPath(values, "web.headers.coep", "unsafe-none"), "unsafe-none", "require-corp", "credentialless")
 	corp := allowedHeaderValue(stringValueAtPath(values, "web.headers.corp", "cross-origin"), "cross-origin", "same-site", "same-origin")
@@ -29,7 +31,7 @@ func securityHeadersFor(request *http.Request, publicURLs func(*http.Request) []
 			headers.Set("X-DNS-Prefetch-Control", dnsPrefetch)
 		}
 	}
-	if boolValueAtPath(values, "web.csp.enabled", true) {
+	if !strings.EqualFold(stringValueAtPath(values, "web.csp.mode", "enforce"), "off") {
 		policy := contentSecurityPolicy(request, publicURLs, values)
 		name := "Content-Security-Policy"
 		if strings.EqualFold(stringValueAtPath(values, "web.csp.mode", "enforce"), "report-only") {
@@ -52,17 +54,19 @@ func contentSecurityPolicy(request *http.Request, publicURLs func(*http.Request)
 			if err != nil || origin.Host == "" || origin.User != nil || (origin.Scheme != "https" && origin.Scheme != "http") {
 				continue
 			}
-			sources = append(sources, origin.Scheme+"://"+origin.Host)
-			connectSources = append(connectSources, origin.Scheme+"://"+origin.Host)
+			if normalized, ok := canonicalCORSOrigin(origin.Scheme + "://" + origin.Host); ok {
+				connectSources = append(connectSources, normalized)
+			}
 			if origin.Scheme == "https" {
 				https = true
 			}
 		}
 	}
+	connectSources = append(connectSources, sharedCORSOrigins()...)
 	if request != nil && request.URL != nil && request.URL.Path == "/server/contact" {
-		provider := strings.ToLower(strings.TrimSpace(stringValueAtPath(values, "page.contact.captcha", "simple")))
-		siteKey := strings.TrimSpace(stringValueAtPath(values, "page.contact.captcha_site_key", ""))
-		secretKey := strings.TrimSpace(stringValueAtPath(values, "page.contact.captcha_secret_key", ""))
+		provider := strings.ToLower(strings.TrimSpace(stringValueAtPath(values, "page.contact.captcha.provider", "simple")))
+		siteKey := strings.TrimSpace(stringValueAtPath(values, "page.contact.captcha.site_key", ""))
+		secretKey := strings.TrimSpace(stringValueAtPath(values, "page.contact.captcha.secret_key", ""))
 		if siteKey != "" && secretKey != "" {
 			switch provider {
 			case "recaptcha":

@@ -45,6 +45,46 @@ func TestSeedInitOnlyEnvironmentRunsOnlyWhenNoBaseConfigExists(t *testing.T) {
 	}
 }
 
+func TestSeedSMTPEnvironmentUsesCanonicalNestedKeys(t *testing.T) {
+	configDir := t.TempDir()
+	values := map[string]string{
+		"SMTP_HOST": "mail.example.test", "SMTP_PORT": "2525", "SMTP_USERNAME": "mailer",
+		"SMTP_TLS": "starttls", "SMTP_PASSWORD": "secret-value", "SMTP_FROM_NAME": "CASAI",
+		"SMTP_FROM_EMAIL": "sender@example.test",
+	}
+	if err := SeedInitOnlyEnvironment(configDir, func(name string) string { return values[name] }, nil); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadFiles(configDir, DefaultValues(), ExplicitEmptyKeys(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]any{
+		"notify.email.smtp.host": "mail.example.test", "notify.email.smtp.port": 2525,
+		"notify.email.smtp.user": "mailer", "notify.email.smtp.tls.mode": "starttls",
+		"notify.email.smtp.password": "secret-value", "notify.email.from.name": "CASAI",
+		"notify.email.from.address": "sender@example.test",
+	} {
+		if got := configValueAtPath(loaded, key); got != want {
+			t.Errorf("seeded %s = %#v, want %#v", key, got, want)
+		}
+	}
+	serverBytes, err := os.ReadFile(filepath.Join(configDir, "server.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(serverBytes), "secret-value") {
+		t.Fatal("SMTP password was written to server.yml")
+	}
+	secretBytes, err := os.ReadFile(filepath.Join(configDir, "secrets.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(secretBytes), "password: secret-value") {
+		t.Fatalf("SMTP password missing from secrets.yml: %s", secretBytes)
+	}
+}
+
 func TestEnsureBaseConfigFileCreatesPrivateDefaultFile(t *testing.T) {
 	configDir := t.TempDir()
 	if err := EnsureBaseConfigFile(configDir); err != nil {
@@ -64,17 +104,6 @@ func TestEnsureBaseConfigFileCreatesPrivateDefaultFile(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("new base config mode = %o, want 600", info.Mode().Perm())
-	}
-}
-
-func TestSeedInitOnlyEnvironmentDoesNotSeedOverLegacyConfig(t *testing.T) {
-	configDir := t.TempDir()
-	writeConfigFile(t, filepath.Join(configDir, "server.yaml"), "branding:\n  title: Existing\n")
-	if err := SeedInitOnlyEnvironment(configDir, func(string) string { return "New" }, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(configDir, "server.yml")); !os.IsNotExist(err) {
-		t.Fatalf("seed created server.yml beside legacy config: %v", err)
 	}
 }
 
@@ -119,7 +148,7 @@ func TestSeedInitOnlyEnvironmentSeedsDatabaseAndCacheConnections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, expected := range []string{"driver: libsql", "url: libsql://db.example.test", "type: redis", "host: cache.internal", "port: 6380", "db: 2", "username: worker"} {
+	for _, expected := range []string{"driver: libsql", "url: libsql://db.example.test", "type: redis", "host: cache.internal", "port: 6380", "db: 2", "user: worker"} {
 		if !strings.Contains(string(base), expected) {
 			t.Errorf("server.yml missing %q:\n%s", expected, base)
 		}
@@ -140,8 +169,38 @@ func TestSeedInitOnlyEnvironmentSeedsDatabaseAndCacheConnections(t *testing.T) {
 }
 
 func TestConnectionURLWithMalformedEscapeStillStaysSecret(t *testing.T) {
-	if !isSecretConfigKey("cache.url", "redis://user:secret@cache.invalid/%ZZ") {
+	if !isSecretConfigKey("db.cache.url", "redis://user:secret@cache.invalid/%ZZ") {
 		t.Fatal("malformed URL with userinfo was not classified as a secret")
+	}
+}
+
+func TestContactWebhookConfigKeysAreSecrets(t *testing.T) {
+	defaults := DefaultValues()
+	for _, key := range []string{
+		"contact.admin.webhooks.telegram",
+		"contact.admin.webhooks.discord",
+		"contact.admin.webhooks.slack",
+		"contact.admin.webhooks.generic",
+	} {
+		if valueAtPath(defaults, key) != "" {
+			t.Errorf("canonical contact webhook key %s has default %#v, want empty", key, valueAtPath(defaults, key))
+		}
+	}
+	for _, key := range []string{
+		"contact.admin.webhooks.telegram",
+		"contact.admin.webhooks.telegram_secret",
+		"contact.security.webhooks.generic",
+		"contact.abuse.webhooks.discord_secret",
+		"contact.general.webhooks.slack",
+	} {
+		if !isSecretConfigKey(key, "https://hooks.example.test/credential") {
+			t.Errorf("%s was not classified as a secret", key)
+		}
+	}
+	for _, key := range []string{"contact.admin.webhooks_telegram", "contact.security.webhooks_generic"} {
+		if valueAtPath(DefaultValues(), key) != nil {
+			t.Errorf("legacy contact webhook key %s remains in the schema", key)
+		}
 	}
 }
 

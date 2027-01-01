@@ -188,3 +188,5 @@
   svg { width: 1em; height: 1em; }
   @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before, *::after { animation-duration: var(--duration-none) !important; transition-duration: var(--duration-none) !important; } }
 }
+
+[hidden] { display: none; }

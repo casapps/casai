@@ -1,16 +1,19 @@
 # Docker
 
-casai provides one application binary with native CLI/TUI and server modes.
+casai provides one application binary with native CLI/TUI/GUI and server modes.
 The production image runs the server mode. Docker is used to
-build, test, and run the server. The compose service binds to loopback on host
-port `64580` by default and forwards it to container port `80`; set
-`CASAI_BIND_ADDRESS` and `CASAI_PORT` to change the published host endpoint.
-Configuration and data use named Docker volumes.
+build, test, and run the server. The production compose service binds to host
+gateway `172.17.0.1` on port `64580` by default and forwards it to container
+port `80`; set `CASAI_PORT` to change the host port. The development compose
+service publishes port `64580` on all host interfaces and uses the same fixed
+project, network, and container names, so Docker rejects a development launch
+while the production service is present. Configuration and data use relative
+bind mounts under `./volumes/` beside the compose file.
 
 ## Build
 
-    make build      # debug build, host-arch, via casjaysdev/go:latest
-    make release     # all platforms in PART 5's binary matrix
+    make build       # debug binaries for all platforms
+    make release     # release binaries, source archive, SBOM and checksums
     make docker      # multi-arch runtime image via docker buildx
 
 ## Test
@@ -35,7 +38,7 @@ Both Required".
 | File | Tag | Purpose |
 |------|-----|---------|
 | `Dockerfile` | `:latest`, `:VERSION` | production release binary |
-| `Dockerfile.dev` | `:devel` | debug build, `MODE=devel` |
+| `Dockerfile.dev` | `:devel` | development build, `MODE=development` |
 
-Toolchain image for all builds: `casjaysdev/go:latest` (AI.md PART 5 →
+Toolchain image for all builds: `casjaysdev/go:latest` (AI.md PART 6 →
 "Toolchain Image").

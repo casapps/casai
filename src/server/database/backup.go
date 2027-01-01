@@ -93,7 +93,7 @@ func (store *Store) HasApplicationData(ctx context.Context) (bool, error) {
 		return false, errors.New("database unavailable")
 	}
 	tables := []string{
-		"security_thanks", "security_reports", "health_state", "health_hourly",
+		"security_thanks", "security_reports", "security_pgp_key_metadata", "health_state", "health_hourly",
 		"rate_limits", "ip_blocks", "audit_log", "learned_origins", "scheduler_tasks",
 		"scheduler_history", "update_check_state", "backups", "owners", "api_tokens", "captcha_challenges",
 	}
@@ -116,16 +116,29 @@ func (store *Store) HasApplicationData(ctx context.Context) (bool, error) {
 
 // SeedFromSQLite copies application table rows from a verified SQLite backup into an empty remote store.
 func (store *Store) SeedFromSQLite(ctx context.Context, sourcePath string) error {
+	_, err := store.seedFromSQLite(ctx, sourcePath, false)
+	return err
+}
+
+// SeedFromSQLiteIfEmpty seeds application tables only while the remote is empty.
+func (store *Store) SeedFromSQLiteIfEmpty(ctx context.Context, sourcePath string) (bool, error) {
+	return store.seedFromSQLite(ctx, sourcePath, true)
+}
+
+func (store *Store) seedFromSQLite(ctx context.Context, sourcePath string, onlyIfEmpty bool) (bool, error) {
 	if store == nil || store.driver == "sqlite" {
-		return errors.New("SQLite seeding requires a remote database store")
+		return false, errors.New("SQLite seeding requires a remote database store")
+	}
+	if store.isDegraded() {
+		return false, errors.New("SQLite restore seeding requires a reachable remote database")
 	}
 	absolutePath, err := filepath.Abs(sourcePath)
 	if err != nil {
-		return err
+		return false, err
 	}
 	source, err := Open(ctx, Config{Driver: "sqlite", Path: absolutePath})
 	if err != nil {
-		return fmt.Errorf("open SQLite backup for remote seeding: %w", err)
+		return false, fmt.Errorf("open SQLite backup for remote seeding: %w", err)
 	}
 	defer func() { _ = source.Close() }()
 	tables := []string{
@@ -133,7 +146,26 @@ func (store *Store) SeedFromSQLite(ctx context.Context, sourcePath string) error
 		"rate_limits", "ip_blocks", "audit_log", "learned_origins", "scheduler_tasks",
 		"scheduler_history", "update_check_state", "backups", "owners", "api_tokens", "captcha_challenges",
 	}
-	return store.Write(ctx, func(tx *sql.Tx) error {
+	seeded := false
+	err = store.Write(ctx, func(tx *sql.Tx) error {
+		if onlyIfEmpty {
+			var hasPGPMetadata bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+store.table("security_pgp_key_metadata")+" LIMIT 1)").Scan(&hasPGPMetadata); err != nil {
+				return fmt.Errorf("check remote PGP metadata before restore seeding: %w", err)
+			}
+			if hasPGPMetadata {
+				return nil
+			}
+			for _, name := range tables {
+				var hasRows bool
+				if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+store.table(name)+" LIMIT 1)").Scan(&hasRows); err != nil {
+					return fmt.Errorf("check remote table %s before restore seeding: %w", name, err)
+				}
+				if hasRows {
+					return nil
+				}
+			}
+		}
 		for _, name := range tables {
 			query := "SELECT * FROM " + source.table(name)
 			rows, err := source.readDB.QueryContext(ctx, query)
@@ -178,8 +210,10 @@ func (store *Store) SeedFromSQLite(ctx context.Context, sourcePath string) error
 				return fmt.Errorf("seed remote database table %s: %w", name, err)
 			}
 		}
+		seeded = true
 		return nil
 	})
+	return seeded, err
 }
 
 func isMissingTable(err error) bool {

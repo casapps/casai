@@ -1,6 +1,6 @@
 module github.com/casapps/casai
 
-go 1.27.0
+go 1.27.5
 
 require (
 	charm.land/bubbles/v2 v2.2.2
@@ -10,12 +10,16 @@ require (
 	github.com/chromedp/cdproto v0.162.7
 	github.com/chromedp/chromedp v0.25.0
 	github.com/go-acme/lego/v5 v5.10.3
+	github.com/gofrs/flock v0.13.2
+	github.com/gogpu/gg v0.52.14
 	github.com/gogpu/gogpu v0.56.6
+	github.com/gogpu/gpucontext v0.32.3
 	github.com/gogpu/ui v0.1.59
-	github.com/graphql-go/graphql v0.8.1
+	github.com/jezek/xgb v1.3.1
 	github.com/oschwald/maxminddb-golang v1.13.1
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
+	github.com/rajveermalviya/go-wayland/wayland v0.0.0-20230130181619-0ad78d1310b2
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/shirou/gopsutil/v3 v3.24.5
 	github.com/spf13/cobra v1.10.2
@@ -129,11 +133,8 @@ require (
 	github.com/go-webgpu/goffi v0.6.10 // indirect
 	github.com/go-webgpu/webgpu v0.6.3 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect
-	github.com/gofrs/flock v0.13.2 // indirect
 	github.com/gofrs/uuid v4.4.0+incompatible // indirect
 	github.com/gofrs/uuid/v5 v5.5.1 // indirect
-	github.com/gogpu/gg v0.52.14 // indirect
-	github.com/gogpu/gpucontext v0.32.3 // indirect
 	github.com/gogpu/gputypes v0.9.3 // indirect
 	github.com/gogpu/naga v0.22.11 // indirect
 	github.com/gogpu/wgpu v0.35.15 // indirect

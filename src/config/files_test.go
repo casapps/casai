@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadFilesMergesOrderedLayers(t *testing.T) {
@@ -55,52 +56,26 @@ func TestLoadFilesMergesOrderedLayers(t *testing.T) {
 	}
 }
 
-func TestLoadFilesMigratesLegacyServerFile(t *testing.T) {
-	configDir := t.TempDir()
-	legacy := filepath.Join(configDir, "server.yaml")
-	writeConfigFile(t, legacy, "server:\n  port: 64569\n")
-	got, err := LoadFiles(configDir, map[string]any{"server": map[string]any{"port": 64000}}, nil, func(string) {})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got["server"].(map[string]any)["port"] != 64569 {
-		t.Fatalf("merged server port = %#v, want legacy value", got["server"].(map[string]any)["port"])
-	}
-	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
-		t.Fatalf("legacy file remains after migration: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(configDir, "server.yml")); err != nil {
-		t.Fatalf("migrated server.yml missing: %v", err)
-	}
-}
-
-func TestLoadEffectiveWithSourcesReadOnlyDoesNotMigrateLegacyPaths(t *testing.T) {
-	configDir := t.TempDir()
-	legacyServer := filepath.Join(configDir, "server.yaml")
-	legacyDropIn := filepath.Join(configDir, "yaml.d", "10-override.yml")
-	writeConfigFile(t, legacyServer, "server:\n  port: 64569\n")
-	if err := os.MkdirAll(filepath.Dir(legacyDropIn), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	writeConfigFile(t, legacyDropIn, "server:\n  port: 64570\n")
-	values, sources, err := LoadEffectiveWithSourcesReadOnly(configDir, map[string]any{"server": map[string]any{"port": 64000}}, nil, nil, nil, func(string) {})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := values["server"].(map[string]any)["port"]; got != 64570 {
-		t.Fatalf("effective port = %#v, want legacy drop-in value", got)
-	}
-	if sources["server.port"].Name != legacyDropIn {
-		t.Fatalf("winning source = %#v, want %q", sources["server.port"], legacyDropIn)
-	}
-	for _, path := range []string{legacyServer, legacyDropIn} {
-		if _, err := os.Stat(path); err != nil {
-			t.Fatalf("read-only load changed legacy path %q: %v", path, err)
+func TestSecurityReportRetentionUsesSharedDurationUnits(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"365d", 365 * 24 * time.Hour},
+		{"1y", 365 * 24 * time.Hour},
+		{"12mo", 360 * 24 * time.Hour},
+	} {
+		got, err := ParseDuration(test.value, 24*time.Hour)
+		if err != nil || got != test.want {
+			t.Errorf("ParseDuration(%q) = %s, %v; want %s", test.value, got, err, test.want)
 		}
 	}
-	for _, path := range []string{filepath.Join(configDir, "server.yml"), filepath.Join(configDir, "server.d")} {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatalf("read-only load created migrated path %q: %v", path, err)
+	if !validateConfigSetting("security.reports.retention", "365d") || !validateConfigSetting("security.reports.retention", 365) {
+		t.Fatal("valid security report retention values were rejected")
+	}
+	for _, value := range []any{"0d", "forever", -1, true} {
+		if validateConfigSetting("security.reports.retention", value) {
+			t.Errorf("invalid security report retention %#v was accepted", value)
 		}
 	}
 }
@@ -120,25 +95,6 @@ func TestLoadEffectiveWithSourcesReadOnlyDoesNotChangeFilePermissions(t *testing
 	}
 	if info.Mode().Perm() != 0o644 {
 		t.Fatalf("read-only config load changed permissions to %o", info.Mode().Perm())
-	}
-}
-
-func TestLoadFilesPrefersServerYMLWhenLegacyFileAlsoExists(t *testing.T) {
-	configDir := t.TempDir()
-	writeConfigFile(t, filepath.Join(configDir, "server.yaml"), "server:\n  port: 64569\n")
-	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "server:\n  port: 64570\n")
-	var warnings []string
-	got, err := LoadFiles(configDir, map[string]any{"server": map[string]any{"port": 64000}}, nil, func(message string) {
-		warnings = append(warnings, message)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got["server"].(map[string]any)["port"] != 64570 {
-		t.Fatalf("merged server port = %#v, want server.yml value", got["server"].(map[string]any)["port"])
-	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "server.yaml") {
-		t.Fatalf("warnings = %#v, want one server.yaml warning", warnings)
 	}
 }
 
@@ -173,55 +129,6 @@ func TestLoadFilesExpandsReferencesBeforeValidation(t *testing.T) {
 	address := got["server"].(map[string]any)["address"]
 	if address != "127.0.0.1" {
 		t.Fatalf("loaded server.address = %#v, want expanded value", address)
-	}
-}
-
-func TestLoadFilesMigratesLegacyDropInDirectory(t *testing.T) {
-	configDir := t.TempDir()
-	legacyDir := filepath.Join(configDir, "yaml.d")
-	if err := os.Mkdir(legacyDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	writeConfigFile(t, filepath.Join(legacyDir, "10-port.yml"), "server:\n  port: 64567\n")
-	got, err := LoadFiles(configDir, map[string]any{"server": map[string]any{"port": 64000}}, nil, func(string) {})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got["server"].(map[string]any)["port"] != 64567 {
-		t.Fatalf("merged server port = %#v, want legacy drop-in value", got["server"].(map[string]any)["port"])
-	}
-	if _, err := os.Stat(filepath.Join(configDir, "yaml.d")); !os.IsNotExist(err) {
-		t.Fatalf("legacy directory remains after successful migration: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(configDir, "server.d", "10-port.yml")); err != nil {
-		t.Fatalf("migrated drop-in missing: %v", err)
-	}
-}
-
-func TestLoadFilesPrefersCurrentDropInsAndWarnsAboutLegacyDirectory(t *testing.T) {
-	configDir := t.TempDir()
-	for name, contents := range map[string]string{
-		"server.d/10-port.yml": "server:\n  port: 64567\n",
-		"yaml.d/10-port.yml":   "server:\n  port: 64568\n",
-	} {
-		path := filepath.Join(configDir, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		writeConfigFile(t, path, contents)
-	}
-	var warnings []string
-	got, err := LoadFiles(configDir, map[string]any{"server": map[string]any{"port": 64000}}, nil, func(message string) {
-		warnings = append(warnings, message)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got["server"].(map[string]any)["port"] != 64567 {
-		t.Fatalf("merged server port = %#v, want server.d value", got["server"].(map[string]any)["port"])
-	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "yaml.d") {
-		t.Fatalf("warnings = %#v, want one legacy-directory warning", warnings)
 	}
 }
 
@@ -265,7 +172,9 @@ func TestLoadFilesSkipsMalformedLayer(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "server:\n  port: 64500\n")
-	writeConfigFile(t, filepath.Join(dropInDir, "10-bad.yml"), "server: [invalid\n")
+	malformedPath := filepath.Join(dropInDir, "10-bad.yml")
+	malformedContents := "server: [invalid\n"
+	writeConfigFile(t, malformedPath, malformedContents)
 	var warnings []string
 	defaults := map[string]any{"server": map[string]any{"port": 64000}}
 	got, err := LoadFiles(configDir, defaults, nil, func(message string) {
@@ -279,6 +188,42 @@ func TestLoadFilesSkipsMalformedLayer(t *testing.T) {
 	}
 	if len(warnings) != 1 {
 		t.Fatalf("got %d warnings, want one", len(warnings))
+	}
+	contents, err := os.ReadFile(malformedPath)
+	if err != nil || string(contents) != malformedContents {
+		t.Fatalf("malformed file changed: %q, err=%v", contents, err)
+	}
+	if _, err := os.Stat(malformedPath + ".bak"); !os.IsNotExist(err) {
+		t.Fatalf("malformed file received a cleanup backup: %v", err)
+	}
+}
+
+func TestLoadFilesIgnoresUnknownKeysFromReadOnlySymlinkedDropIn(t *testing.T) {
+	configDir := t.TempDir()
+	dropInDir := filepath.Join(configDir, "server.d")
+	if err := os.Mkdir(dropInDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "read-only-source.yml")
+	original := "server:\n  mode: development\n  unknown: true\n"
+	writeConfigFile(t, target, original)
+	if err := os.Symlink(target, filepath.Join(dropInDir, "10-linked.yml")); err != nil {
+		t.Skipf("file symlinks are unavailable: %v", err)
+	}
+	var warnings []string
+	values, err := LoadFiles(configDir, DefaultValues(), ExplicitEmptyKeys(), func(message string) { warnings = append(warnings, message) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if valueAtPath(values, "server.mode") != "development" || len(warnings) != 0 {
+		t.Fatalf("effective mode=%#v warnings=%v", valueAtPath(values, "server.mode"), warnings)
+	}
+	contents, err := os.ReadFile(target)
+	if err != nil || string(contents) != original {
+		t.Fatalf("read-only source changed: %q, err=%v", contents, err)
+	}
+	if _, err := os.Stat(target + ".bak"); !os.IsNotExist(err) {
+		t.Fatalf("read-only source received a cleanup backup: %v", err)
 	}
 }
 
@@ -350,8 +295,68 @@ func TestLoadEffectiveWithSourcesStrictFallsThroughInvalidValueAndReappliesOverl
 	if got := sources["server.port"].Kind; got != "flag" {
 		t.Fatalf("effective source kind = %q, want flag", got)
 	}
-	if len(warnings) != 1 {
-		t.Fatalf("invalid file value warnings = %#v, want one", warnings)
+	if len(warnings) != 0 {
+		t.Fatalf("shadowed invalid file value warnings = %#v, want none", warnings)
+	}
+}
+
+func TestLoadEffectiveWithSourcesInvalidEnvironmentDoesNotShadowFileWarnings(t *testing.T) {
+	configDir := t.TempDir()
+	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "server:\n  port: 64003\n")
+	var warnings []string
+	values, sources, err := LoadEffectiveWithSourcesStrict(configDir,
+		map[string]any{"server": map[string]any{"port": 64000}}, nil,
+		map[string]any{"server": map[string]any{"port": 0}}, nil,
+		func(message string) { warnings = append(warnings, message) },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := values["server"].(map[string]any)["port"]; got != 64003 {
+		t.Fatalf("effective port = %#v, want file value", got)
+	}
+	if got := sources["server.port"].Kind; got != "file" {
+		t.Fatalf("effective source kind = %q, want file", got)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "environment") {
+		t.Fatalf("invalid environment warnings = %#v, want one environment warning", warnings)
+	}
+}
+
+func TestLoadEffectiveWithSourcesEmptyEnvironmentDoesNotShadowFileWarnings(t *testing.T) {
+	configDir := t.TempDir()
+	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "server:\n  port: 0\n")
+	var warnings []string
+	_, _, err := LoadEffectiveWithSourcesStrict(configDir,
+		map[string]any{"server": map[string]any{"port": 64000}}, nil,
+		map[string]any{"server": map[string]any{"port": ""}}, nil,
+		func(message string) { warnings = append(warnings, message) },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "server.yml") {
+		t.Fatalf("empty environment warnings = %#v, want one file warning", warnings)
+	}
+}
+
+func TestLoadEffectiveWithSourcesDoesNotSuppressSecretsPolicyWarnings(t *testing.T) {
+	configDir := t.TempDir()
+	writeConfigFile(t, filepath.Join(configDir, "secrets.yml"), "web:\n  enabled: true\n")
+	var warnings []string
+	values, _, err := LoadEffectiveWithSourcesStrict(configDir,
+		map[string]any{"web": map[string]any{"enabled": true}}, nil,
+		map[string]any{"web": map[string]any{"enabled": false}}, nil,
+		func(message string) { warnings = append(warnings, message) },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := values["web"].(map[string]any)["enabled"]; got != false {
+		t.Fatalf("effective web.enabled = %#v, want environment override", got)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "non-credential setting in") {
+		t.Fatalf("secrets policy warnings = %#v, want the non-credential warning", warnings)
 	}
 }
 
@@ -407,9 +412,9 @@ func TestLoadEffectiveWithSourcesReportsWinningLayer(t *testing.T) {
 	secretsPath := filepath.Join(configDir, "secrets.yml")
 	writeConfigFile(t, basePath, "server:\n  mode: development\n  port: 64001\n")
 	writeConfigFile(t, dropInPath, "server:\n  mode: debug\n  port: 64002\nweb:\n  cors: https://drop-in.example.test\n")
-	writeConfigFile(t, secretsPath, "server:\n  token: saved-secret\n")
+	writeConfigFile(t, secretsPath, "server:\n  operator_token: saved-secret\n")
 	defaults := map[string]any{
-		"server": map[string]any{"mode": "production", "port": "{random}", "token": "", "address": "[::]"},
+		"server": map[string]any{"mode": "production", "port": "{random}", "operator_token": "", "address": "[::]"},
 		"web":    map[string]any{"cors": "*"},
 	}
 	values, sources, err := LoadEffectiveWithSources(
@@ -423,15 +428,15 @@ func TestLoadEffectiveWithSourcesReportsWinningLayer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if valueAtPath(values, "server.mode") != "production" || valueAtPath(values, "server.port") != "64003" || valueAtPath(values, "server.token") != "saved-secret" || valueAtPath(values, "web.cors") != "https://drop-in.example.test" {
+	if valueAtPath(values, "server.mode") != "production" || valueAtPath(values, "server.port") != "64003" || valueAtPath(values, "server.operator_token") != "saved-secret" || valueAtPath(values, "web.cors") != "https://drop-in.example.test" {
 		t.Fatalf("effective values = %#v", values)
 	}
 	wants := map[string]ConfigSource{
-		"server.mode":    {Kind: "flag"},
-		"server.port":    {Kind: "environment"},
-		"server.token":   {Kind: "secrets", Name: secretsPath},
-		"server.address": {Kind: "default"},
-		"web.cors":       {Kind: "file", Name: dropInPath},
+		"server.mode":           {Kind: "flag"},
+		"server.port":           {Kind: "environment"},
+		"server.operator_token": {Kind: "secrets", Name: secretsPath},
+		"server.address":        {Kind: "default"},
+		"web.cors":              {Kind: "file", Name: dropInPath},
 	}
 	for key, want := range wants {
 		if got := sources[key]; got != want {
@@ -462,10 +467,10 @@ func TestLoadFilesSkipsInvalidAndUnknownSettings(t *testing.T) {
 	if _, exists := server["unknown"]; exists {
 		t.Fatal("unknown setting was not ignored")
 	}
-	if len(warnings) != 2 {
-		t.Fatalf("got %d warnings, want 2: %v", len(warnings), warnings)
+	if len(warnings) != 1 {
+		t.Fatalf("got %d warnings, want one invalid known-value warning: %v", len(warnings), warnings)
 	}
-	for _, part := range []string{filePath, ":2", "server.port", ":4", "server.unknown"} {
+	for _, part := range []string{filePath, ":2", "server.port"} {
 		found := false
 		for _, warning := range warnings {
 			if strings.Contains(warning, part) {
@@ -476,6 +481,10 @@ func TestLoadFilesSkipsInvalidAndUnknownSettings(t *testing.T) {
 		if !found {
 			t.Errorf("warnings do not include %q: %v", part, warnings)
 		}
+	}
+	updated, err := os.ReadFile(filePath)
+	if err != nil || strings.Contains(string(updated), "unknown:") {
+		t.Fatalf("unknown key remains in source: %s, err=%v", updated, err)
 	}
 }
 
@@ -551,7 +560,7 @@ func TestSecretsFileLoadsOnlyCredentialDatabaseURLs(t *testing.T) {
 
 func TestLoadFilesUsesCompleteSchemaAndIgnoresInvalidEnumsAndRanges(t *testing.T) {
 	configDir := t.TempDir()
-	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "server:\n  mode: fast\ncompression:\n  level: 10\nbackup:\n  retention:\n    max_backups: 366\n")
+	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "server:\n  mode: fast\n  obsolete: true\nunrecognized_group:\n  value: ignored\nbackup:\n  retention:\n    daily: 366\n")
 	var warnings []string
 	got, err := LoadFiles(configDir, DefaultValues(), ExplicitEmptyKeys(), func(message string) {
 		warnings = append(warnings, message)
@@ -559,11 +568,46 @@ func TestLoadFilesUsesCompleteSchemaAndIgnoresInvalidEnumsAndRanges(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if valueAtPath(got, "server.mode") != "production" || valueAtPath(got, "compression.level") != 5 || valueAtPath(got, "backup.retention.max_backups") != 1 {
+	if valueAtPath(got, "server.mode") != "production" || valueAtPath(got, "backup.retention.daily") != 1 {
 		t.Fatalf("invalid settings replaced their defaults: %#v", got)
 	}
-	if len(warnings) != 3 {
-		t.Fatalf("got %d warnings, want 3: %v", len(warnings), warnings)
+	if len(warnings) != 2 {
+		t.Fatalf("got %d warnings, want 2 for invalid known values: %v", len(warnings), warnings)
+	}
+	updated, err := os.ReadFile(filepath.Join(configDir, "server.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(updated), "unrecognized_group:") || strings.Contains(string(updated), "obsolete:") {
+		t.Fatalf("unknown keys remain in server.yml: %s", updated)
+	}
+}
+
+func TestLoadFilesRemovesUnknownKeysWithBackupAndKeepsComments(t *testing.T) {
+	configDir := t.TempDir()
+	filePath := filepath.Join(configDir, "server.yml")
+	original := "# kept header\nserver:\n  # kept setting comment\n  mode: production\n  obsolete: true # removed key comment\n"
+	writeConfigFile(t, filePath, original)
+	var warnings []string
+	if _, err := LoadFiles(configDir, DefaultValues(), ExplicitEmptyKeys(), func(message string) { warnings = append(warnings, message) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("unknown setting emitted a warning: %v", warnings)
+	}
+	updated, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(updated), "obsolete:") || !strings.Contains(string(updated), "kept header") || !strings.Contains(string(updated), "kept setting comment") || !strings.Contains(string(updated), "removed key comment") {
+		t.Fatalf("unknown-key cleanup did not preserve required content/comments: %s", updated)
+	}
+	backup, err := os.ReadFile(filePath + ".bak")
+	if err != nil || string(backup) != original {
+		t.Fatalf("backup = %q, err=%v; want byte-for-byte original", backup, err)
+	}
+	if info, err := os.Stat(filePath + ".bak"); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("backup mode = %v, err=%v; want 0600", info, err)
 	}
 }
 
@@ -588,8 +632,15 @@ func TestLoadFilesValidatesDynamicBrandingAndExplicitEmptyBody(t *testing.T) {
 	if valueAtPath(got, "web.cors") != "*" {
 		t.Fatalf("invalid CORS list replaced the default: %#v", valueAtPath(got, "web.cors"))
 	}
-	if len(warnings) != 3 {
-		t.Fatalf("got %d warnings, want 3: %v", len(warnings), warnings)
+	if len(warnings) != 2 {
+		t.Fatalf("got %d warnings, want 2 for invalid known values: %v", len(warnings), warnings)
+	}
+	cleaned, err := os.ReadFile(filepath.Join(dropInDir, "10-branding.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(cleaned), "unknown:") {
+		t.Fatalf("unknown branding key remains in drop-in: %s", cleaned)
 	}
 }
 
@@ -631,9 +682,84 @@ func TestLoadFilesSkipsInvalidAllowlistEntries(t *testing.T) {
 	}
 }
 
+func TestLoadFilesAcceptsConfiguredBlockedIPDescriptionsAndSkipsInvalidEntries(t *testing.T) {
+	configDirectory := t.TempDir()
+	writeConfigFile(t, filepath.Join(configDirectory, "server.yml"), "security:\n  ip_block:\n    addresses:\n      - cidr: 198.51.100.0/24\n        description: Scraper network\n      - cidr: invalid\n      - 2001:db8::1\n")
+	var warnings []string
+	values, err := LoadFiles(configDirectory, DefaultValues(), ExplicitEmptyKeys(), func(message string) {
+		warnings = append(warnings, message)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, ok := valueAtPath(values, "security.ip_block.addresses").([]any)
+	if !ok || len(entries) != 2 {
+		t.Fatalf("security.ip_block.addresses = %#v, want the valid CIDR object and address", valueAtPath(values, "security.ip_block.addresses"))
+	}
+	entry, ok := entries[0].(map[string]any)
+	if !ok || entry["cidr"] != "198.51.100.0/24" || entry["description"] != "Scraper network" {
+		t.Fatalf("configured blocked-IP entry = %#v", entries[0])
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "invalid blocked IP entry") {
+		t.Fatalf("warnings = %v, want one warning for the invalid entry", warnings)
+	}
+}
+
+func TestLoadFilesValidatesComplianceStandards(t *testing.T) {
+	configDirectory := t.TempDir()
+	writeConfigFile(t, filepath.Join(configDirectory, "server.yml"), "compliance:\n  standards: [gdpr, soc2]\n")
+	values, err := LoadFiles(configDirectory, DefaultValues(), ExplicitEmptyKeys(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	standards, ok := valueAtPath(values, "compliance.standards").([]any)
+	if !ok || len(standards) != 2 || standards[0] != "gdpr" || standards[1] != "soc2" {
+		t.Fatalf("compliance.standards = %#v, want [gdpr soc2]", valueAtPath(values, "compliance.standards"))
+	}
+
+	writeConfigFile(t, filepath.Join(configDirectory, "server.yml"), "compliance:\n  standards: [gdpr, unknown]\n")
+	warnings := make([]string, 0, 1)
+	values, err = LoadFiles(configDirectory, DefaultValues(), ExplicitEmptyKeys(), func(message string) {
+		warnings = append(warnings, message)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	standards, ok = valueAtPath(values, "compliance.standards").([]any)
+	if !ok || len(standards) != 0 || len(warnings) != 1 {
+		t.Fatalf("invalid compliance standards = %#v, warnings = %v", standards, warnings)
+	}
+}
+
+func TestLoadFilesValidatesNotificationEvents(t *testing.T) {
+	configDirectory := t.TempDir()
+	writeConfigFile(t, filepath.Join(configDirectory, "server.yml"), "notify:\n  email:\n    events: [startup, backup_failed]\n")
+	values, err := LoadFiles(configDirectory, DefaultValues(), ExplicitEmptyKeys(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, ok := valueAtPath(values, "notify.email.events").([]any)
+	if !ok || len(events) != 2 || events[0] != "startup" || events[1] != "backup_failed" {
+		t.Fatalf("notify.email.events = %#v, want [startup backup_failed]", valueAtPath(values, "notify.email.events"))
+	}
+
+	writeConfigFile(t, filepath.Join(configDirectory, "server.yml"), "notify:\n  email:\n    events: [startup, unknown]\n")
+	warnings := make([]string, 0, 1)
+	values, err = LoadFiles(configDirectory, DefaultValues(), ExplicitEmptyKeys(), func(message string) {
+		warnings = append(warnings, message)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, ok = valueAtPath(values, "notify.email.events").([]any)
+	if !ok || len(events) != 10 || len(warnings) != 1 {
+		t.Fatalf("invalid notification events = %#v, warnings = %v", events, warnings)
+	}
+}
+
 func TestLoadFilesRejectsConfiguredNumericAndDurationOutOfRange(t *testing.T) {
 	configDir := t.TempDir()
-	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "url_detection:\n  min_samples: 0\n  sample_window: 30s\nnotify:\n  email:\n    ssl_expiring_days: 2\n")
+	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "url_detection:\n  min_samples: 0\n  sample_window: 30s\n")
 	var warnings []string
 	got, err := LoadFiles(configDir, DefaultValues(), ExplicitEmptyKeys(), func(message string) {
 		warnings = append(warnings, message)
@@ -642,16 +768,73 @@ func TestLoadFilesRejectsConfiguredNumericAndDurationOutOfRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	for key, want := range map[string]any{
-		"url_detection.min_samples":      3,
-		"url_detection.sample_window":    "5m",
-		"notify.email.ssl_expiring_days": 7,
+		"url_detection.min_samples":   3,
+		"url_detection.sample_window": "5m",
 	} {
 		if valueAtPath(got, key) != want {
 			t.Errorf("%s = %#v, want %#v", key, valueAtPath(got, key), want)
 		}
 	}
-	if len(warnings) != 3 {
-		t.Fatalf("got %d warnings, want 3: %v", len(warnings), warnings)
+	if len(warnings) != 2 {
+		t.Fatalf("got %d warnings, want 2: %v", len(warnings), warnings)
+	}
+}
+
+func TestUpdateDeferAcceptsBoundedDurationValues(t *testing.T) {
+	configDir := t.TempDir()
+	filePath := filepath.Join(configDir, "server.yml")
+	writeConfigFile(t, filePath, "update:\n  defer: 365\n  unknown_setting: 30\n")
+	var warnings []string
+	values, err := LoadFiles(configDir, DefaultValues(), ExplicitEmptyKeys(), func(message string) {
+		warnings = append(warnings, message)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if valueAtPath(values, "update.defer") != 365 {
+		t.Fatalf("update.defer = %#v, want maximum bare duration value 365 days", valueAtPath(values, "update.defer"))
+	}
+	if valueAtPath(values, "update.unknown_setting") != nil {
+		t.Fatalf("unknown update setting was retained: %#v", valueAtPath(values, "update.unknown_setting"))
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("unknown-key cleanup emitted warnings: %v", warnings)
+	}
+
+	durationDir := t.TempDir()
+	writeConfigFile(t, filepath.Join(durationDir, "server.yml"), "update:\n  defer: 30d\n")
+	durationValues, err := LoadFiles(durationDir, DefaultValues(), ExplicitEmptyKeys(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if valueAtPath(durationValues, "update.defer") != "30d" {
+		t.Fatalf("duration-form update.defer = %#v, want 30d", valueAtPath(durationValues, "update.defer"))
+	}
+	updated, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(updated), "unknown_setting") {
+		t.Fatalf("unknown update setting remains in config: %s", updated)
+	}
+
+	for _, test := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{value: "30d", want: 30 * 24 * time.Hour},
+		{value: "12h", want: 12 * time.Hour},
+		{value: "0", want: 0},
+	} {
+		parsed, err := ParseBoundedDuration(test.value, 24*time.Hour, 365*24*time.Hour)
+		if err != nil || parsed != test.want {
+			t.Errorf("ParseBoundedDuration(%q) = %s, %v; want %s", test.value, parsed, err, test.want)
+		}
+	}
+	for _, invalid := range []string{"366", "366d", "-1", "1.5d"} {
+		if _, err := ParseBoundedDuration(invalid, 24*time.Hour, 365*24*time.Hour); err == nil {
+			t.Errorf("ParseBoundedDuration(%q) succeeded beyond the 365-day limit", invalid)
+		}
 	}
 }
 
@@ -671,6 +854,56 @@ func TestLoadFilesMergesRepeatedMapsAndRejectsRepeatedScalars(t *testing.T) {
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "server.port") {
 		t.Fatalf("warnings = %v, want one duplicate scalar warning", warnings)
 	}
+}
+
+func TestLoadFilesRemovesUnknownConfigurationKeys(t *testing.T) {
+	configDir := t.TempDir()
+	writeConfigFile(t, filepath.Join(configDir, "server.yml"), "notify:\n  email:\n    unknown_setting: stale.example.test\nmetrics:\n  enabled: false\n")
+	values, err := LoadFiles(configDir, DefaultValues(), ExplicitEmptyKeys(), func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := configValueAtPath(values, "notify.email.unknown_setting"); got != nil {
+		t.Fatalf("unknown email setting = %#v, want absent", got)
+	}
+	if got := configValueAtPath(values, "metric.enabled"); got != true {
+		t.Fatalf("canonical metrics enabled = %#v, want default true", got)
+	}
+}
+
+func TestLoadFilesLeavesDNSCredentialInConfiguredFile(t *testing.T) {
+	configDir := t.TempDir()
+	serverPath := filepath.Join(configDir, "server.yml")
+	writeConfigFile(t, serverPath, "ssl:\n  letsencrypt:\n    dns:\n      credentials:\n        CF_DNS_API_TOKEN: dns-secret\n")
+	values, err := LoadFiles(configDir, DefaultValues(), ExplicitEmptyKeys(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := configValueAtPath(values, "ssl.letsencrypt.dns.credentials.CF_DNS_API_TOKEN"); got != "dns-secret" {
+		t.Fatalf("DNS credential = %#v", got)
+	}
+	serverContents, err := os.ReadFile(serverPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(serverContents), "dns-secret") {
+		t.Fatal("generic config loading changed the configured DNS credential")
+	}
+	if _, err := os.Lstat(filepath.Join(configDir, "secrets.yml")); !os.IsNotExist(err) {
+		t.Fatalf("generic config loading created secrets.yml for plaintext DNS credential: %v", err)
+	}
+}
+
+func configValueAtPath(values map[string]any, dotted string) any {
+	var current any = values
+	for _, segment := range strings.Split(dotted, ".") {
+		mapping, ok := current.(map[string]any)
+		if !ok {
+			return nil
+		}
+		current = mapping[segment]
+	}
+	return current
 }
 
 func TestLoadFilesDecodesAndMergesDeepNestedMappings(t *testing.T) {

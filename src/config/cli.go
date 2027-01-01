@@ -84,11 +84,10 @@ func DefaultCLIValues() map[string]any {
 	return map[string]any{
 		"output": map[string]any{
 			"format":  "table",
-			"color":   "auto",
-			"pager":   "auto",
 			"quiet":   false,
 			"verbose": false,
 		},
+		"terminal": map[string]any{"color": "auto", "pager": "auto"},
 		"tui": map[string]any{
 			"enabled": true,
 			"mouse":   true,
@@ -97,7 +96,7 @@ func DefaultCLIValues() map[string]any {
 		},
 		"display":  map[string]any{"mode": "auto"},
 		"provider": map[string]any{"type": "openai-compatible", "base_url": "", "model": "", "timeout": "2m"},
-		"log": map[string]any{
+		"logging": map[string]any{
 			"level":    "warn",
 			"file":     "",
 			"rotate":   "weekly,50MB",
@@ -196,10 +195,26 @@ func WriteCLIConfigValue(filePath, dottedKey string, value any) error {
 	if !ok {
 		return fmt.Errorf("invalid CLI configuration value for %q", dottedKey)
 	}
+	return WriteCLIConfigValues(filePath, map[string]any{dottedKey: validated})
+}
+
+// WriteCLIConfigValues atomically applies validated CLI settings while preserving unrelated configuration.
+func WriteCLIConfigValues(filePath string, values map[string]any) error {
+	if len(values) == 0 {
+		return errors.New("CLI configuration values are required")
+	}
+	validatedValues := make(map[string]any, len(values))
+	for key, value := range values {
+		validated, ok := validateCLISetting(key, value)
+		if !ok {
+			return fmt.Errorf("invalid CLI configuration value for %q", key)
+		}
+		validatedValues[key] = validated
+	}
 	if err := validateConfigWriteTarget(filePath); err != nil {
 		return err
 	}
-	return WriteConfigValue(filePath, dottedKey, validated, "casai CLI preferences; see the casai documentation")
+	return WriteConfigValues(filePath, validatedValues, "casai CLI preferences; see the casai documentation")
 }
 
 func ensureCLIConfigFile(configDir, filePath string) error {
@@ -214,10 +229,11 @@ func ensureCLIConfigFile(configDir, filePath string) error {
 		contents := []byte("# User CLI preferences. Uncomment only settings you want to change.\n" +
 			"# output:\n" +
 			"#   format: table\n" +
-			"#   color: auto\n" +
-			"#   pager: auto\n" +
 			"#   quiet: false\n" +
 			"#   verbose: false\n" +
+			"# terminal:\n" +
+			"#   color: auto\n" +
+			"#   pager: auto\n" +
 			"# tui:\n" +
 			"#   enabled: true\n" +
 			"#   mouse: true\n" +
@@ -230,7 +246,7 @@ func ensureCLIConfigFile(configDir, filePath string) error {
 			"#   base_url: \"\"\n" +
 			"#   model: \"\"\n" +
 			"#   timeout: 2m\n" +
-			"# log:\n" +
+			"# logging:\n" +
 			"#   level: warn\n" +
 			"#   file: \"\"\n" +
 			"#   rotate: weekly,50MB\n" +
@@ -355,7 +371,7 @@ func validateCLISetting(key string, value any) (any, bool) {
 		setting, ok := value.(string)
 		setting = strings.ToLower(strings.TrimSpace(setting))
 		return setting, ok && oneOf(setting, "table", "json", "plain")
-	case "output.color":
+	case "terminal.color":
 		if setting, ok := value.(string); ok && strings.EqualFold(strings.TrimSpace(setting), "auto") {
 			return "auto", true
 		}
@@ -367,9 +383,9 @@ func validateCLISetting(key string, value any) (any, bool) {
 			return "on", true
 		}
 		return "off", true
-	case "output.emoji", "output.quiet", "output.verbose", "tui.enabled", "tui.mouse", "tui.unicode", "log.compress", "debug":
+	case "terminal.emoji", "output.quiet", "output.verbose", "tui.enabled", "tui.mouse", "tui.unicode", "logging.compress", "debug":
 		return cliBoolean(value)
-	case "output.pager":
+	case "terminal.pager":
 		setting, ok := value.(string)
 		setting = strings.ToLower(strings.TrimSpace(setting))
 		return setting, ok && oneOf(setting, "auto", "always", "never")
@@ -387,18 +403,18 @@ func validateCLISetting(key string, value any) (any, bool) {
 		setting, ok := value.(string)
 		setting = strings.ToLower(strings.TrimSpace(setting))
 		return setting, ok && oneOf(setting, "auto", "gui", "tui")
-	case "log.level":
+	case "logging.level":
 		setting, ok := value.(string)
 		setting = strings.ToLower(strings.TrimSpace(setting))
 		return setting, ok && oneOf(setting, "debug", "info", "warn", "error")
-	case "log.file":
+	case "logging.file":
 		setting, ok := value.(string)
 		return setting, ok
-	case "log.rotate":
+	case "logging.rotate":
 		setting, ok := value.(string)
 		setting = strings.ToLower(strings.TrimSpace(setting))
 		return setting, ok && validCLIRotation(setting)
-	case "log.keep":
+	case "logging.retention":
 		setting, ok := value.(string)
 		setting = strings.ToLower(strings.TrimSpace(setting))
 		return setting, ok && validCLIKeep(setting)
@@ -444,7 +460,7 @@ func validCLIKeep(value string) bool {
 }
 
 func cliFlagOverrideKey(key string) bool {
-	return oneOf(key, "output.format", "output.color", "debug", "defaults.lang")
+	return oneOf(key, "output.format", "terminal.color", "debug", "defaults.lang")
 }
 
 func applyCLIEnvironment(values map[string]any, sources map[string]ConfigSource, getenv func(string) string, warnings *[]string) {
@@ -452,14 +468,9 @@ func applyCLIEnvironment(values map[string]any, sources map[string]ConfigSource,
 		name string
 		key  string
 	}{
-		{name: "CASAI_OUTPUT_FORMAT", key: "output.format"},
-		{name: "CASAI_OUTPUT_COLOR", key: "output.color"},
-		{name: "CASAI_OUTPUT_EMOJI", key: "output.emoji"},
-		{name: "CASAI_DEBUG", key: "debug"},
-		{name: "CASAI_PROVIDER_TYPE", key: "provider.type"},
-		{name: "CASAI_PROVIDER_BASE_URL", key: "provider.base_url"},
-		{name: "CASAI_PROVIDER_MODEL", key: "provider.model"},
-		{name: "CASAI_PROVIDER_TIMEOUT", key: "provider.timeout"},
+		{name: "CASAI_OUTPUT_COLOR", key: "terminal.color"},
+		{name: "CASAI_OUTPUT_EMOJI", key: "terminal.emoji"},
+		{name: "DEBUG", key: "debug"},
 	}
 	for _, setting := range settings {
 		value := getenv(setting.name)

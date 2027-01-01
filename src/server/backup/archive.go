@@ -640,14 +640,9 @@ func RestoreIncremental(baseReader, incrementalReader io.Reader, baseName string
 	if maxExpanded <= 0 {
 		maxExpanded = 50 << 30
 	}
-	expanded := int64(0)
-	for _, entry := range baseManifest.Files {
-		expanded += entry.Size
-	}
-	for _, entry := range incrementalManifest.Files {
-		expanded += entry.Size
-	}
-	if expanded > maxExpanded || len(baseManifest.Files)+len(incrementalManifest.Files) > maxFiles {
+	_, expandedErr := totalExpandedSize(maxExpanded, baseManifest.Files, incrementalManifest.Files)
+	tooManyFiles := len(baseManifest.Files) > maxFiles || len(incrementalManifest.Files) > maxFiles-len(baseManifest.Files)
+	if expandedErr != nil || tooManyFiles {
 		return Manifest{}, errors.New("ERR_RESTORE_LIMIT: combined incremental expansion exceeds limit")
 	}
 	root, err := OpenDirectory(destination)
@@ -674,6 +669,19 @@ func RestoreIncremental(baseReader, incrementalReader io.Reader, baseName string
 		}
 	}
 	return incrementalManifest, nil
+}
+
+func totalExpandedSize(limit int64, files ...[]FileEntry) (int64, error) {
+	var total int64
+	for _, group := range files {
+		for _, entry := range group {
+			if entry.Size < 0 || entry.Size > limit || total > limit-entry.Size {
+				return 0, errors.New("expanded size exceeds limit")
+			}
+			total += entry.Size
+		}
+	}
+	return total, nil
 }
 
 func readLimited(reader io.Reader, limit int64) ([]byte, error) {

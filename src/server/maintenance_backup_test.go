@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/casapps/casai/src/config"
+	servercontact "github.com/casapps/casai/src/server/contact"
 	"github.com/casapps/casai/src/server/database"
 	"github.com/casapps/casai/src/server/service"
 )
@@ -26,6 +27,10 @@ func TestParseMaintenanceBackupCommand(t *testing.T) {
 		{name: "default backup test", args: []string{"--maintenance", "backup", "test"}, wantAction: "test"},
 		{name: "named restore with server paths", args: []string{"--server", "user", "--maintenance", "restore", "archive.tar.gz", "--config", "/etc/casai"}, wantAction: "restore", wantFile: "archive.tar.gz"},
 		{name: "extra filename rejected", args: []string{"--maintenance", "restore", "one.tar.gz", "two.tar.gz"}, wantError: true},
+		{name: "unknown maintenance command rejected", args: []string{"--maintenance", "unknown-command"}, wantError: true},
+		{name: "disabled setup command rejected", args: []string{"--maintenance", "setup"}, wantError: true},
+		{name: "disabled setup-token command rejected", args: []string{"--maintenance", "setup-token"}, wantError: true},
+		{name: "explicit help", args: []string{"--maintenance", "--help"}, wantAction: "help"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -40,6 +45,23 @@ func TestParseMaintenanceBackupCommand(t *testing.T) {
 				t.Fatalf("parsed command = %#v", got)
 			}
 		})
+	}
+}
+
+func TestMaintenanceRestoreConfirmationIsExact(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		valid bool
+	}{
+		{value: "RESTORE\n", valid: true},
+		{value: "RESTORE\r\n", valid: true},
+		{value: " restore\n"},
+		{value: "RESTORE \n"},
+		{value: "restore\n"},
+	} {
+		if got := validMaintenanceRestoreConfirmation(test.value); got != test.valid {
+			t.Errorf("validMaintenanceRestoreConfirmation(%q) = %t; want %t", test.value, got, test.valid)
+		}
 	}
 }
 
@@ -200,6 +222,77 @@ func TestApplyPreparedBackupReplacesSelectedDirectories(t *testing.T) {
 	}
 }
 
+func TestInterruptedRestoreRecoversBeforeStartupContinues(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	cacheDir := filepath.Join(root, "cache")
+	stage := filepath.Join(root, "archive")
+	target := filepath.Join(configDir, "server.yml")
+	for _, directory := range []string{configDir, filepath.Join(cacheDir, "tmp"), stage} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(target, []byte("before: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "server.yml"), []byte("after: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings := serverSettings{directories: config.Directories{Config: configDir, Cache: cacheDir}}
+	transaction, err := beginPreparedRestore(settings, stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := transaction.apply(settings, stage); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverInterruptedRestores(cacheDir); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(target)
+	if err != nil || string(content) != "before: true\n" {
+		t.Fatalf("interrupted restore target = %q, %v; want original content", content, err)
+	}
+}
+
+func TestCommittedRestoreSurvivesStartupRecovery(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	cacheDir := filepath.Join(root, "cache")
+	stage := filepath.Join(root, "archive")
+	target := filepath.Join(configDir, "server.yml")
+	for _, directory := range []string{configDir, filepath.Join(cacheDir, "tmp"), stage} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(target, []byte("before: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "server.yml"), []byte("after: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings := serverSettings{directories: config.Directories{Config: configDir, Cache: cacheDir}}
+	transaction, err := beginPreparedRestore(settings, stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := transaction.apply(settings, stage); err != nil {
+		t.Fatal(err)
+	}
+	if err := transaction.commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverInterruptedRestores(cacheDir); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(target)
+	if err != nil || string(content) != "after: true\n" {
+		t.Fatalf("committed restore target = %q, %v; want restored content", content, err)
+	}
+}
+
 func TestPGPKeyMaterialMismatchIncludesMissingOrRevokedKey(t *testing.T) {
 	tests := []struct {
 		name                 string
@@ -277,16 +370,28 @@ func TestRenderMaintenanceBackupNoticeUsesConfiguredTemplate(t *testing.T) {
 		directories: config.Directories{Config: configDir},
 		values: map[string]any{
 			"branding": map[string]any{"title": "Configured Casai"},
-			"server":   map[string]any{"fqdn": "backup.example.test"},
-			"notify":   map[string]any{"email": map[string]any{"events_backup_failed": true}},
+			"notify":   map[string]any{"email": map[string]any{"events": []any{"backup_failed"}}},
 		},
 	}
+	t.Setenv("DOMAIN", "backup.example.com")
+	setURLResolver(settings)
 	subject, body, enabled, err := renderMaintenanceBackupNotice(settings, "backup.failed", "filename=nightly.tar.gz permission denied")
 	if err != nil || !enabled {
 		t.Fatalf("renderMaintenanceBackupNotice() enabled=%t err=%v", enabled, err)
 	}
 	if subject != "Configured Casai failed: nightly.tar.gz" || !strings.Contains(body, "permission denied") {
 		t.Fatalf("rendered notice = (%q, %q)", subject, body)
+	}
+}
+
+func TestMaintenanceBackupNoticeSkipsUnavailableSMTP(t *testing.T) {
+	settings := serverSettings{values: map[string]any{
+		"contact": map[string]any{"admin": map[string]any{"email": "operator@example.test"}},
+		"notify":  map[string]any{"email": map[string]any{"events": []any{"backup_complete"}}},
+	}}
+	notifier := servercontact.NewAdminNotifier(func() map[string]any { return settings.values })
+	if err := sendMaintenanceBackupNotice(context.Background(), settings, notifier, "backup_complete", "filename=manual.tar.gz size=1"); err != nil {
+		t.Fatalf("unavailable SMTP changed backup result: %v", err)
 	}
 }
 
@@ -402,7 +507,7 @@ func TestRestoreReferencedTLSCopiesOnlyConfiguredRegularFiles(t *testing.T) {
 	}
 	settings := serverSettings{
 		directories: config.Directories{Config: configDir},
-		values:      map[string]any{"cache": map[string]any{"tls_key": "tls/cache.key", "tls_ca": "tls/ca.pem"}},
+		values:      map[string]any{"db": map[string]any{"cache": map[string]any{"tls": map[string]any{"key": "tls/cache.key", "ca": "tls/ca.pem"}}}},
 	}
 	if err := restoreReferencedTLS(settings, stage); err != nil {
 		t.Fatal(err)
@@ -480,7 +585,7 @@ func TestPreparedBackupTargetsCoverSelectedRestoreContent(t *testing.T) {
 	settings := serverSettings{
 		directories:    config.Directories{Config: configDir, Data: dataDir},
 		databaseDriver: "sqlite", databaseDir: dataDir,
-		values:  map[string]any{"cache": map[string]any{"tls_key": "ssl/cache.key"}},
+		values:  map[string]any{"db": map[string]any{"cache": map[string]any{"tls": map[string]any{"key": "ssl/cache.key"}}}},
 		sources: map[string]config.ConfigSource{"ssl.cert": {Kind: "file", Name: filepath.Join(root, "operator.yml")}},
 	}
 	targets, err := preparedBackupTargets(settings, stage)
@@ -584,10 +689,10 @@ func TestMaintenanceBackupPathAndKeyHelpers(t *testing.T) {
 func TestBackupPasswordsFailClosedWithoutInteractiveInput(t *testing.T) {
 	t.Setenv("CASAI_BACKUP_PASSWORD", "")
 	t.Setenv("CASAI_BACKUP_PASSWORD_NEW", "")
-	if _, err := maintenanceArchivePassword("backup.tar.gz.enc"); err == nil {
-		t.Fatal("encrypted archive password prompt succeeded without a terminal")
+	if _, err := maintenanceArchivePassword("backup.tar.gz.enc"); err == nil || !strings.Contains(err.Error(), "CASAI_BACKUP_PASSWORD") {
+		t.Fatalf("encrypted archive password error = %v; want non-interactive environment guidance", err)
 	}
-	if _, err := maintenanceNewBackupPassword(); err == nil {
-		t.Fatal("new encrypted backup password prompt succeeded without a terminal")
+	if _, err := maintenanceNewBackupPassword(); err == nil || !strings.Contains(err.Error(), "CASAI_BACKUP_PASSWORD_NEW") {
+		t.Fatalf("new scheduled password error = %v; want non-interactive environment guidance", err)
 	}
 }
