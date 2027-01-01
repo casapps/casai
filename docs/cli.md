@@ -27,7 +27,7 @@
 | `casai --server {user\|system} --daemon` | On Unix, detach a manual server start and continue in the background; this flag overrides `server.daemonize`. Service-manager starts and containers stay in the foreground. Without the flag, manual starts follow `server.daemonize` (default `false`). On Windows, print a warning and remain in the foreground; use `--service --install` to install, enable, and start the Windows service. |
 | `casai --server {user\|system} --pid FILE` | Override the server PID file path; takes precedence over `PID_FILE`. |
 | `casai --server {user\|system} --baseurl PATH` | Set the server URL path prefix for this start; overrides `server.base_path`. |
-| `casai --server {user\|system} --service --install` | Install, enable, and start the service. |
+| `casai --server {user\|system} --service --install` | Install, enable, and start the service. System installs create or verify the restricted service account before starting the manager. |
 | `casai --server {user\|system} --service {start\|stop\|restart\|reload\|status}` | Manage or inspect the installed service. |
 | `casai --server {user\|system} --service --disable` | Stop and disable the service while keeping its data. |
 | `casai --server {user\|system} --service --uninstall` | Remove the service and its data after confirmation. |

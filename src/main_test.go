@@ -81,13 +81,13 @@ func TestInternalChildFlagsAndInvalidInvocation(t *testing.T) {
 
 func TestSystemWebChildArgumentsPreserveFirstStartTokenState(t *testing.T) {
 	args := []string{"--server", "system", instances.SystemWebChildMode, instances.SystemWebChildTokenCreated}
-	filtered, tokenCreated := filterSystemWebChildArguments(args)
-	if !tokenCreated || strings.Join(filtered, " ") != "--server system" {
-		t.Fatalf("filtered child args=%v tokenCreated=%t", filtered, tokenCreated)
+	filtered, tokenCreated, remoteResetRequired := filterSystemWebChildArguments(args)
+	if !tokenCreated || remoteResetRequired || strings.Join(filtered, " ") != "--server system" {
+		t.Fatalf("filtered child args=%v tokenCreated=%t remoteResetRequired=%t", filtered, tokenCreated, remoteResetRequired)
 	}
-	filtered, tokenCreated = filterSystemWebChildArguments([]string{"--server", "system", instances.SystemWebChildMode})
-	if tokenCreated || strings.Join(filtered, " ") != "--server system" {
-		t.Fatalf("existing-token child args=%v tokenCreated=%t", filtered, tokenCreated)
+	filtered, tokenCreated, remoteResetRequired = filterSystemWebChildArguments([]string{"--server", "system", instances.SystemWebChildMode, instances.SystemWebChildRemoteResetRequired})
+	if tokenCreated || !remoteResetRequired || strings.Join(filtered, " ") != "--server system" {
+		t.Fatalf("existing-token child args=%v tokenCreated=%t remoteResetRequired=%t", filtered, tokenCreated, remoteResetRequired)
 	}
 }
 

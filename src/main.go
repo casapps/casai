@@ -109,7 +109,7 @@ func hasSystemWebChildFlag(args []string) bool {
 }
 
 func runSystemWebChild(ctx context.Context, args []string) (runErr error) {
-	filtered, tokenCreated := filterSystemWebChildArguments(args)
+	filtered, tokenCreated, remoteResetRequired := filterSystemWebChildArguments(args)
 	if len(filtered) < 2 || filtered[0] != "--server" || filtered[1] != "system" {
 		return fmt.Errorf("invalid internal system web-child invocation")
 	}
@@ -131,22 +131,25 @@ func runSystemWebChild(ctx context.Context, args []string) (runErr error) {
 	if err != nil {
 		return err
 	}
-	return server.RunSystemWebChildContext(ctx, filtered, client, listeners, tokenCreated)
+	return server.RunSystemWebChildContext(ctx, filtered, client, listeners, tokenCreated, remoteResetRequired)
 }
 
-func filterSystemWebChildArguments(args []string) ([]string, bool) {
+func filterSystemWebChildArguments(args []string) ([]string, bool, bool) {
 	filtered := make([]string, 0, len(args))
 	tokenCreated := false
+	remoteResetRequired := false
 	for _, arg := range args {
 		switch arg {
 		case instances.SystemWebChildMode:
 		case instances.SystemWebChildTokenCreated:
 			tokenCreated = true
+		case instances.SystemWebChildRemoteResetRequired:
+			remoteResetRequired = true
 		default:
 			filtered = append(filtered, arg)
 		}
 	}
-	return filtered, tokenCreated
+	return filtered, tokenCreated, remoteResetRequired
 }
 
 func hasSystemRelayChildFlag(args []string) bool {

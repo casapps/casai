@@ -110,6 +110,13 @@ func checkEarlyServerPID(overrides startupOverrides, container bool) error {
 	return nil
 }
 
+func checkRuntimeEarlyServerPID(overrides startupOverrides, container bool, systemChild *systemWebChildRuntime) error {
+	if systemChild != nil {
+		return nil
+	}
+	return checkEarlyServerPID(overrides, container)
+}
+
 func checkServerPIDFile(path string) (bool, int, error) {
 	return inspectServerPIDFile(path, true)
 }

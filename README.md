@@ -40,6 +40,8 @@ This release uses a destructive configuration and data reset at specification
 cutoff `202701010229`; existing installations must be configured again after
 the reset. No old configuration or database migrations are provided. See the
 [installation guide](docs/installation.md) for details.
+System service installation creates or verifies the restricted service account
+before starting the service manager, including on OpenRC.
 
 ## Usage
 

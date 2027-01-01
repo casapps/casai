@@ -57,6 +57,9 @@ sudo systemctl enable casai
 ```
 
 These commands install and control the service on the target Linux machine.
+System service installation creates or verifies the restricted service account
+before starting the manager, so OpenRC can prepare its owned runtime and log
+directories on the first install.
 The same `--service` commands detect and manage OpenRC, SysVinit, runit, and
 s6 on Linux; rc.d on BSD; launchd on macOS; and the Windows Service Control
 Manager. For unprivileged installs, systemd user units, macOS LaunchAgents,

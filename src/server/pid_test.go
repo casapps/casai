@@ -83,6 +83,20 @@ func TestServerPIDRecognizesCurrentProcess(t *testing.T) {
 	}
 }
 
+func TestSystemWebChildDoesNotRejectItsParentPID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.pid")
+	if err := os.WriteFile(path, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	overrides := startupOverrides{serverScope: "system", pidFile: path, pidFileSet: true}
+	if err := checkRuntimeEarlyServerPID(overrides, false, nil); err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("parent PID check error = %v, want already running", err)
+	}
+	if err := checkRuntimeEarlyServerPID(overrides, false, &systemWebChildRuntime{}); err != nil {
+		t.Fatalf("system web child rejected parent PID: %v", err)
+	}
+}
+
 func TestAcquireServerPIDLeavesWrongTypeInPlace(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server.pid")
 	if err := os.Mkdir(path, 0o700); err != nil {

@@ -38,6 +38,11 @@ func RunService(args []string) error {
 	if err != nil {
 		return err
 	}
+	if settings.serverScope == "system" && request.action != "uninstall" && request.action != "disable" && request.action != "stop" {
+		if err := prepareSystemServiceAccount(context.Background(), settings); err != nil {
+			return fmt.Errorf("prepare system service account: %w", err)
+		}
+	}
 	binaryPath, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("locate service executable: %w", err)

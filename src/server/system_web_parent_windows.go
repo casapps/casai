@@ -84,7 +84,11 @@ func runPlatformSystemWebParent(ctx context.Context, overrides startupOverrides)
 	if settings.operatorTokenCreated {
 		arguments = append(arguments, instances.SystemWebChildTokenCreated)
 	}
+	if settings.remoteResetRequired {
+		arguments = append(arguments, instances.SystemWebChildRemoteResetRequired)
+	}
 	command := exec.Command(binary, arguments...)
+	inheritSystemWebChildStderr(command)
 	command.Env = os.Environ()
 	command.Dir = settings.directories.Data
 	command.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(restrictedToken)}
@@ -161,21 +165,35 @@ func prepareWindowsSystemWebParent(overrides startupOverrides) (serverSettings, 
 	if err := config.EnforceConfigPermissions(filepath.Join(overrides.configDir, "server.yml"), false, startupPermissionWarning); err != nil {
 		return serverSettings{}, commandError{code: 78, err: fmt.Errorf("system server configuration is not private: %w", err)}
 	}
-	if err := config.SeedInitOnlyEnvironment(overrides.configDir, os.Getenv, func(message string) { fmt.Fprintf(os.Stderr, "warning: %s\n", message) }); err != nil {
-		return serverSettings{}, err
-	}
-	if err := config.EnsureBaseConfigFile(overrides.configDir); err != nil {
-		return serverSettings{}, err
-	}
-	if err := config.EnsureEncryptionKey(overrides.configDir); err != nil {
-		return serverSettings{}, err
-	}
-	settings, err := resolveSettings(overrides, os.Getenv("LISTEN"), os.Getenv("PORT"), isAppContainer())
+	remoteResetRequired, err := prepareSystemWebParentTemplateReset(overrides)
 	if err != nil {
 		return serverSettings{}, err
 	}
-	if err := ensureMetricsTokens(&settings); err != nil {
+	if !remoteResetRequired {
+		if err := config.SeedInitOnlyEnvironment(overrides.configDir, os.Getenv, func(message string) { fmt.Fprintf(os.Stderr, "warning: %s\n", message) }); err != nil {
+			return serverSettings{}, err
+		}
+		if err := config.EnsureBaseConfigFile(overrides.configDir); err != nil {
+			return serverSettings{}, err
+		}
+		if err := config.EnsureEncryptionKey(overrides.configDir); err != nil {
+			return serverSettings{}, err
+		}
+	}
+	var settings serverSettings
+	if remoteResetRequired {
+		settings, err = resolveSettingsReadOnly(overrides, os.Getenv("LISTEN"), os.Getenv("PORT"), isAppContainer())
+	} else {
+		settings, err = resolveSettings(overrides, os.Getenv("LISTEN"), os.Getenv("PORT"), isAppContainer())
+	}
+	if err != nil {
 		return serverSettings{}, err
+	}
+	settings.remoteResetRequired = remoteResetRequired
+	if !remoteResetRequired {
+		if err := ensureMetricsTokens(&settings); err != nil {
+			return serverSettings{}, err
+		}
 	}
 	if err := prepareServerDirectories(settings); err != nil {
 		return serverSettings{}, err

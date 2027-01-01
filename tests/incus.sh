@@ -133,9 +133,24 @@ wait_openrc_active() {
   iexec "${INCUS_OP_TIMEOUT:-60}" "${name}" rc-status -a || true
   iexec "${INCUS_OP_TIMEOUT:-60}" "${name}" rc-service casai start || true
   iexec "${INCUS_OP_TIMEOUT:-60}" "${name}" rc-service casai status || true
-  iexec "${INCUS_OP_TIMEOUT:-60}" "${name}" tail -n 80 /var/log/casapps/casai/server.log || true
-  iexec "${INCUS_OP_TIMEOUT:-60}" "${name}" tail -n 80 /var/log/casapps/casai/error.log || true
+  iexec "${INCUS_OP_TIMEOUT:-60}" "${name}" sh -c 'tail -n 80 /var/log/casapps/casai/server.log /var/log/casapps/casai/error.log 2>/dev/null | grep -Ei "ERROR|WARN|panic|failed|permission|denied|unavailable|bind|address" | sed -E "s/((token|secret|password|credential)[^[:space:]:=]*[=:][[:space:]]*)[^[:space:],}]+/\\1xxxxx/Ig; s/(adm|sys|own)_[[:alnum:]_-]{20,}/xxxxx/g"' || true
   return 1
+}
+
+report_health_diagnostics() {
+  local name=$1 init=$2
+  printf 'Health diagnostics for %s (%s):\n' "${name}" "${init}" >&2
+  if [[ ${init} == systemd ]]; then
+    iexec "${INCUS_OP_TIMEOUT:-60}" "${name}" systemctl show -p ActiveState -p SubState -p MainPID -p ExecMainCode -p ExecMainStatus casai || true
+    iexec "${INCUS_OP_TIMEOUT:-60}" "${name}" sh -c 'systemctl status --full --no-pager casai 2>&1 | sed -E "s/((token|secret|password|credential)[^[:space:]:=]*[=:][[:space:]]*)[^[:space:],}]+/\\1xxxxx/Ig; s/(adm|sys|own)_[[:alnum:]_-]{20,}/xxxxx/g"'
+    iexec "${INCUS_OP_TIMEOUT:-60}" "${name}" sh -c 'journalctl -u casai -n 80 --no-pager -o cat | grep -Ei "ERROR|WARN|panic|failed|permission|denied|unavailable" | sed -E "s/((token|secret|password|credential)[^[:space:]:=]*[=:][[:space:]]*)[^[:space:]]+/\\1xxxxx/Ig; s/(adm|sys|own)_[[:alnum:]_-]{20,}/xxxxx/g" || true'
+    iexec "${INCUS_OP_TIMEOUT:-60}" "${name}" sh -c 'tail -n 80 /var/log/casapps/casai/server.log /var/log/casapps/casai/error.log 2>/dev/null | grep -Ei "ERROR|WARN|panic|failed|permission|denied|unavailable|bind|address" | sed -E "s/((token|secret|password|credential)[^[:space:]:=]*[=:][[:space:]]*)[^[:space:],}]+/\\1xxxxx/Ig; s/(adm|sys|own)_[[:alnum:]_-]{20,}/xxxxx/g"' || true
+  else
+    iexec "${INCUS_OP_TIMEOUT:-60}" "${name}" rc-service casai status || true
+    iexec "${INCUS_OP_TIMEOUT:-60}" "${name}" cat /var/run/casapps-casai.pid || true
+  fi
+  iexec "${INCUS_OP_TIMEOUT:-60}" "${name}" ss -ltnp || true
+  iexec "${INCUS_OP_TIMEOUT:-60}" "${name}" curl -q -sS -D - -o /dev/null -w 'Health HTTP status: %{http_code}\n' --max-time 3 http://127.0.0.1:64580/server/healthz || true
 }
 
 run_mode() {
@@ -210,6 +225,7 @@ run_mode() {
   done
   ((install_run < 60)) || {
     printf 'ERROR: server health unavailable in %s\n' "${name}" >&2
+    report_health_diagnostics "${name}" "${init}"
     return 1
   }
   iexec "${INCUS_RUN_TIMEOUT:-3600}" "${name}" env CASAI_SERVER_RUNNING=1 CASAI_BINARY=/usr/local/bin/casai \
@@ -259,6 +275,7 @@ run_mode() {
   done
   ((install_run < 120)) || {
     printf 'ERROR: service did not recover after reboot in %s\n' "${name}" >&2
+    report_health_diagnostics "${name}" "${init}"
     return 1
   }
   iexec "${INCUS_RUN_TIMEOUT:-3600}" "${name}" env CONFIG_DIR=/etc/casapps/casai PORT=64580 casai --server system --service --disable
@@ -295,6 +312,7 @@ run_mode() {
   done
   ((install_run < 60)) || {
     printf 'ERROR: reinstalled service did not return health in %s\n' "${name}" >&2
+    report_health_diagnostics "${name}" "${init}"
     return 1
   }
   iexec "${INCUS_RUN_TIMEOUT:-3600}" "${name}" sh -c 'printf "y\\n" | CONFIG_DIR=/etc/casapps/casai PORT=64580 casai --server system --service --uninstall'

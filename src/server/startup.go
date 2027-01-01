@@ -108,6 +108,7 @@ type systemWebChildRuntime struct {
 	brokerClient         *instances.SystemWebChildRPCClient
 	listeners            []net.Listener
 	operatorTokenCreated bool
+	remoteResetRequired  bool
 }
 
 type serverSettings struct {
@@ -132,6 +133,7 @@ type serverSettings struct {
 	environmentOverrides map[string]any
 	flagOverrides        map[string]any
 	portSource           config.ConfigSource
+	remoteResetRequired  bool
 }
 
 type commandError struct {
@@ -259,7 +261,7 @@ func startupHelpLanguage(args []string) string {
 
 // RunSystemWebChildContext runs the system-mode web process with a private
 // broker client and listeners inherited from the root broker parent.
-func RunSystemWebChildContext(ctx context.Context, args []string, brokerClient *instances.SystemWebChildRPCClient, listeners []net.Listener, tokenCreated ...bool) error {
+func RunSystemWebChildContext(ctx context.Context, args []string, brokerClient *instances.SystemWebChildRPCClient, listeners []net.Listener, childState ...bool) error {
 	if ctx == nil || brokerClient == nil || len(listeners) == 0 {
 		return errors.New("system web child runtime is incomplete")
 	}
@@ -273,8 +275,9 @@ func RunSystemWebChildContext(ctx context.Context, args []string, brokerClient *
 	if overrides.serverScope != "system" {
 		return commandError{code: 2, err: errors.New("internal web child requires system server mode")}
 	}
-	created := len(tokenCreated) > 0 && tokenCreated[0]
-	return runWithRuntimeContext(ctx, overrides, &systemWebChildRuntime{brokerClient: brokerClient, listeners: listeners, operatorTokenCreated: created})
+	created := len(childState) > 0 && childState[0]
+	remoteResetRequired := len(childState) > 1 && childState[1]
+	return runWithRuntimeContext(ctx, overrides, &systemWebChildRuntime{brokerClient: brokerClient, listeners: listeners, operatorTokenCreated: created, remoteResetRequired: remoteResetRequired})
 }
 
 // RunWithOptions starts the server with the supplied command-line settings.
@@ -360,7 +363,7 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 			fmt.Fprintf(os.Stderr, "WARN could not release instance lock: %v\n", err)
 		}
 	}()
-	if err := checkEarlyServerPID(overrides, isAppContainer()); err != nil {
+	if err := checkRuntimeEarlyServerPID(overrides, isAppContainer(), systemChild); err != nil {
 		return err
 	}
 	if err := enforceStartupConfigPermissions(overrides.configDir, startupPermissionWarning); err != nil {
@@ -375,13 +378,21 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 		return fmt.Errorf("checking template reset cache configuration: %w", err)
 	}
 	cutoffWarningLogged := false
-	reset, recordedVersion, err := prepareSpecVersionWithResetLock(overrides.configDir, preflightSettings.databaseDir, preflightSettings.databaseDriver, preflightSettings.databaseURL, preflightSettings.databaseToken, preflightCacheConfig, instanceLock.acquireExclusiveForReset, preflightSettings.directories)
-	remoteResetRequired := errors.Is(err, errRemoteTemplateResetRequired)
-	if err != nil {
-		if !remoteResetRequired {
-			return fmt.Errorf("template reset cutoff: %w", err)
-		}
+	var reset bool
+	var recordedVersion string
+	remoteResetRequired := systemChild != nil && systemChild.remoteResetRequired
+	if remoteResetRequired {
 		fmt.Fprintln(os.Stderr, "ERROR required remote application reset could not complete; entering maintenance mode")
+	}
+	if systemChild == nil {
+		reset, recordedVersion, err = prepareSpecVersionWithResetLock(overrides.configDir, preflightSettings.databaseDir, preflightSettings.databaseDriver, preflightSettings.databaseURL, preflightSettings.databaseToken, preflightCacheConfig, instanceLock.acquireExclusiveForReset, preflightSettings.directories)
+		remoteResetRequired = errors.Is(err, errRemoteTemplateResetRequired)
+		if err != nil {
+			if !remoteResetRequired {
+				return fmt.Errorf("template reset cutoff: %w", err)
+			}
+			fmt.Fprintln(os.Stderr, "ERROR required remote application reset could not complete; entering maintenance mode")
+		}
 	}
 	if reset {
 		fmt.Fprintf(os.Stderr, "WARN installation reset: recorded specification version %q is older than required %s\n", recordedVersion, requiredSpecVersion())
@@ -442,7 +453,12 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 		if cacheConfigErr != nil {
 			return fmt.Errorf("checking reset cache configuration: %w", cacheConfigErr)
 		}
-		resetAfterSeed, recordedAfterSeed, cutoffErr := prepareSpecVersionWithResetLock(overrides.configDir, settings.databaseDir, settings.databaseDriver, settings.databaseURL, settings.databaseToken, resetCacheConfig, instanceLock.acquireExclusiveForReset, settings.directories)
+		resetAfterSeed := false
+		var recordedAfterSeed string
+		var cutoffErr error
+		if systemChild == nil {
+			resetAfterSeed, recordedAfterSeed, cutoffErr = prepareSpecVersionWithResetLock(overrides.configDir, settings.databaseDir, settings.databaseDriver, settings.databaseURL, settings.databaseToken, resetCacheConfig, instanceLock.acquireExclusiveForReset, settings.directories)
+		}
 		if errors.Is(cutoffErr, errRemoteTemplateResetRequired) {
 			remoteResetRequired = true
 			fmt.Fprintln(os.Stderr, "ERROR required remote application reset could not complete; entering maintenance mode")
