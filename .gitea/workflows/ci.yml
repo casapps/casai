@@ -53,11 +53,9 @@ jobs:
         env:
           COVERAGE_MINIMUM: "60"
         run: |
-          expected_go="$(cat .go-version)"
           module_go="go$(sed -n 's/^go //p' go.mod)"
           actual_go="$(go env GOVERSION)"
-          test "$actual_go" = "$expected_go"
-          test "$module_go" = "$expected_go"
+          test "$actual_go" = "$module_go"
           linux_deps=$(GOOS=linux GOARCH=amd64 go list -deps ./src)
           if printf '%s\n' "$linux_deps" | grep -Eq '(^|/)goffi$'; then
             echo 'Linux GUI dependency graph must not contain goffi.' >&2

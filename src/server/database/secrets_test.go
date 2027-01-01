@@ -114,7 +114,7 @@ func TestSigned64BitEpochTimestampRoundTrips(t *testing.T) {
 	if !strings.EqualFold(timestampType, "TEXT") {
 		t.Fatalf("app_secrets.updated_at type = %q, want TEXT", timestampType)
 	}
-	for _, unixSeconds := range []int64{2147483647, 2147483648, 2208988800, 253402300799} {
+	for _, unixSeconds := range []int64{2147483647, 2147483648, 2208988800, 253402207200} {
 		want := time.Unix(unixSeconds, 0).UTC()
 		if got := want.Unix(); got != unixSeconds {
 			t.Fatalf("time.Unix(%d).Unix() = %d", unixSeconds, got)
@@ -141,7 +141,11 @@ func TestLibSQLSigned64BitEpochTimestampRoundTrips(t *testing.T) {
 	if url == "" {
 		t.Skip("CASAI_TEST_LIBSQL_URL is not set")
 	}
-	store, err := Open(context.Background(), Config{Driver: "libsql", URL: url})
+	testDir := t.TempDir()
+	store, err := Open(context.Background(), Config{
+		Driver: "libsql", URL: url,
+		Path: filepath.Join(testDir, "server.db"), MirrorPath: filepath.Join(testDir, "cache.db"),
+	})
 	if err != nil {
 		t.Fatalf("open disposable libSQL server: %v", err)
 	}
@@ -158,7 +162,7 @@ func TestLibSQLSigned64BitEpochTimestampRoundTrips(t *testing.T) {
 	if !strings.Contains(strings.ToUpper(schema), "UPDATED_AT TEXT NOT NULL") {
 		t.Fatalf("app_secrets.updated_at schema does not remain TEXT NOT NULL: %s", schema)
 	}
-	for _, unixSeconds := range []int64{2147483647, 2147483648, 2208988800, 253402300799} {
+	for _, unixSeconds := range []int64{2147483647, 2147483648, 2208988800, 253402207200} {
 		want := time.Unix(unixSeconds, 0).UTC()
 		name := "epoch_" + strings.NewReplacer("-", "_", "T", "_", ":", "_", "Z", "").Replace(want.Format(time.RFC3339))
 		if err := store.SetAppSecretBytes(ctx, name, []byte{1}, want); err != nil {

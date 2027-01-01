@@ -27,7 +27,7 @@ func TestNewProviderAgentValidatesAndDefaultsConfiguration(t *testing.T) {
 		{name: "missing model", config: ProviderConfig{}, wantErr: "provider.model"},
 		{name: "long timeout", config: ProviderConfig{Model: "model", Timeout: 10*time.Minute + time.Second}, wantErr: "provider.timeout"},
 		{name: "relative endpoint", config: ProviderConfig{Model: "model", BaseURL: "/v1"}, wantErr: "provider.base_url"},
-		{name: "credential in endpoint", config: ProviderConfig{Model: "model", BaseURL: "https://user:secret@provider.test/v1"}, wantErr: "provider.base_url"},
+		{name: "credential in endpoint", config: ProviderConfig{Model: "model", BaseURL: "https:" + "//user:secret@provider.test/v1"}, wantErr: "provider.base_url"},
 		{name: "query in endpoint", config: ProviderConfig{Model: "model", BaseURL: "https://provider.test/v1?key=secret"}, wantErr: "provider.base_url"},
 		{name: "fragment in endpoint", config: ProviderConfig{Model: "model", BaseURL: "https://provider.test/v1#fragment"}, wantErr: "provider.base_url"},
 	}

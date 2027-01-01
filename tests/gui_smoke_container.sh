@@ -20,6 +20,8 @@ run_gui_smoke() {
   backend=$1
   shift
   log="/tmp/gui-${backend}.log"
+  # The child shell must expand its own variables after the timeout starts.
+  # shellcheck disable=SC2016
   if env "$@" timeout -k 2s 15s sh -c '
     /usr/local/bin/casai &
     child=$!

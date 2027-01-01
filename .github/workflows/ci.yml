@@ -53,11 +53,9 @@ jobs:
         env:
           COVERAGE_MINIMUM: "60"
         run: |
-          expected_go="$(cat .go-version)"
           module_go="go$(sed -n 's/^go //p' go.mod)"
           actual_go="$(go env GOVERSION)"
-          test "$actual_go" = "$expected_go"
-          test "$module_go" = "$expected_go"
+          test "$actual_go" = "$module_go"
           linux_deps=$(GOOS=linux GOARCH=amd64 go list -deps ./src)
           if printf '%s\n' "$linux_deps" | grep -Eq '(^|/)goffi$'; then
             echo 'Linux GUI dependency graph must not contain goffi.' >&2
@@ -107,11 +105,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: .go-version
+          go-version-file: go.mod
       - name: Build and verify macOS static binaries
         run: |
-          test "$(go env GOVERSION)" = "$(cat .go-version)"
-          test "go$(sed -n 's/^go //p' go.mod)" = "$(cat .go-version)"
+          module_go="go$(sed -n 's/^go //p' go.mod)"
+          test "$(go env GOVERSION)" = "$module_go"
           project_tmp="${TMPDIR:-$HOME/.local/tmp}/casapps/casai/runs"
           mkdir -p "$project_tmp"
           run_dir=$(mktemp -d "$project_tmp/static-macos-XXXXXX")
@@ -141,13 +139,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: .go-version
+          go-version-file: go.mod
       - name: Build and verify Windows static binaries
         shell: pwsh
         run: |
-          if ((go env GOVERSION) -ne (Get-Content .go-version -Raw).Trim()) { throw 'Go toolchain does not match .go-version' }
           $moduleVersion = (Select-String -Path go.mod -Pattern '^go (.+)$').Matches[0].Groups[1].Value
-          if ("go$moduleVersion" -ne (Get-Content .go-version -Raw).Trim()) { throw 'go.mod does not match .go-version' }
+          $moduleGo = "go$moduleVersion"
+          if ((go env GOVERSION) -ne $moduleGo) { throw 'Go toolchain does not match go.mod' }
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $visualStudio = & $vswhere -latest -products '*' -property installationPath
           if (-not $visualStudio) { throw 'Visual Studio Build Tools were not found' }

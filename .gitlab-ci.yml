@@ -337,7 +337,7 @@ test:
   <<: *go-build
   stage: test
   script:
-    - test "$(go env GOVERSION)" = "$(cat .go-version)" && test "go$(sed -n 's/^go //p' go.mod)" = "$(cat .go-version)"
+    - test "$(go env GOVERSION)" = "go$(sed -n 's/^go //p' go.mod)"
     - linux_deps=$(GOOS=linux GOARCH=amd64 go list -deps ./src) && if printf '%s\n' "$linux_deps" | grep -Eq '(^|/)goffi$'; then echo "Linux GUI dependency graph must not contain goffi" >&2; exit 1; fi
     - mkdir -p "${TMPDIR:-$HOME/.local/tmp}/${CI_PROJECT_NAMESPACE}/${INTERNAL_NAME}/runs"
     - COVDIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/${CI_PROJECT_NAMESPACE}/${INTERNAL_NAME}/runs/${INTERNAL_NAME}-XXXXXX")
