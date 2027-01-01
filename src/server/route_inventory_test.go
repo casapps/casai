@@ -94,6 +94,10 @@ func TestSpecRouteInventoryDriftsAgainstRegisteredRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	docsAPIText, err := os.ReadFile(filepath.Join(root, "docs", "api.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	aiRoutes, err := parseSpecRouteTables("AI.md", string(aiText), false)
 	if err != nil {
 		t.Fatal(err)
@@ -114,6 +118,10 @@ func TestSpecRouteInventoryDriftsAgainstRegisteredRoutes(t *testing.T) {
 	}
 	if len(ideaPageRoutes) == 0 {
 		t.Fatal("IDEA.md: ### Page routes has no methoded route rows")
+	}
+	docsAPIRoutes, err := parseSpecRouteTables("docs/api.md", string(docsAPIText), true)
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, route := range ideaPageRoutes {
 		registeredAuth, ok := web.PageRouteAuth(normalizeSpecPath(route.Path), route.Method)
@@ -146,6 +154,21 @@ func TestSpecRouteInventoryDriftsAgainstRegisteredRoutes(t *testing.T) {
 	actualAPIRouteByKey := make(map[string]api.Route, len(actualAPIRoutes))
 	for _, actualRoute := range actualAPIRoutes {
 		actualAPIRouteByKey[actualRoute.Method+" "+normalizeSpecPath(actualRoute.Path)] = actualRoute
+	}
+	for _, route := range docsAPIRoutes {
+		key := route.Method + " " + normalizeSpecPath(route.Path)
+		lookupKey := key
+		if route.Method == http.MethodHead {
+			lookupKey = http.MethodGet + " " + normalizeSpecPath(route.Path)
+		}
+		registered, ok := actualAPIRouteByKey[lookupKey]
+		if !ok {
+			t.Errorf("%s:%d: documented API route %s is not registered", route.Source, route.Line, key)
+			continue
+		}
+		if route.Auth != "" && !routeAuthMatches(route.Auth, registered.Auth) {
+			t.Errorf("%s:%d: documented API route %s auth %q differs from registered auth %q", route.Source, route.Line, key, route.Auth, registered.Auth)
+		}
 	}
 	ownerTokensEnabled := strings.Contains(strings.ToLower(string(ideaText)), "owner-managed resources")
 	agentComponentEnabled := strings.Contains(string(ideaText), "Component: agent")
