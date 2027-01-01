@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -264,11 +265,12 @@ func fetchLimited(ctx context.Context, client *http.Client, address string, limi
 		}
 		response, err := client.Do(req)
 		retryAfter := time.Duration(0)
+		hasRetryAfter := false
 		if err != nil {
 			lastErr = err
 		} else {
 			lastStatus = response.StatusCode
-			retryAfter = parseRetryAfter(response.Header.Get("Retry-After"), time.Now())
+			retryAfter, hasRetryAfter = parseRetryAfter(response.Header.Get("Retry-After"), time.Now())
 			data, readErr := io.ReadAll(io.LimitReader(response.Body, limit+1))
 			closeErr := response.Body.Close()
 			if readErr == nil && closeErr == nil && int64(len(data)) <= limit && response.StatusCode == http.StatusOK {
@@ -292,11 +294,8 @@ func fetchLimited(ctx context.Context, client *http.Client, address string, limi
 			wait = 30 * time.Second
 		}
 		wait = wait/2 + time.Duration(rand.Int63n(int64(wait/2)+1))
-		if retryAfter > 0 {
+		if hasRetryAfter {
 			wait = retryAfter
-			if wait > 5*time.Minute {
-				wait = 5 * time.Minute
-			}
 		}
 		if deadline, ok := ctx.Deadline(); ok && time.Now().Add(wait).After(deadline) {
 			return nil, lastStatus, lastErr
@@ -314,18 +313,23 @@ func fetchLimited(ctx context.Context, client *http.Client, address string, limi
 
 func retryableHTTP(status int, err error) bool {
 	if err != nil {
-		return true
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return false
+		}
+		var networkError net.Error
+		return errors.As(err, &networkError)
 	}
 	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
 }
 
-func parseRetryAfter(value string, now time.Time) time.Duration {
+func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
 	trimmed := strings.TrimSpace(value)
 	if seconds, err := strconv.ParseUint(trimmed, 10, 64); err == nil {
-		if seconds >= uint64((5*time.Minute)/time.Second) {
-			return 5 * time.Minute
+		maxSeconds := uint64((time.Duration(1<<63 - 1)) / time.Second)
+		if seconds > maxSeconds {
+			return time.Duration(1<<63 - 1), true
 		}
-		return time.Duration(seconds) * time.Second
+		return time.Duration(seconds) * time.Second, true
 	} else if trimmed != "" {
 		digitsOnly := true
 		for _, digit := range trimmed {
@@ -335,13 +339,16 @@ func parseRetryAfter(value string, now time.Time) time.Duration {
 			}
 		}
 		if digitsOnly {
-			return 5 * time.Minute
+			return time.Duration(1<<63 - 1), true
 		}
 	}
-	if date, err := http.ParseTime(value); err == nil && date.After(now) {
-		return date.Sub(now)
+	if date, err := http.ParseTime(value); err == nil {
+		if date.Before(now) {
+			return 0, true
+		}
+		return date.Sub(now), true
 	}
-	return 0
+	return 0, false
 }
 
 func readCVEArray(path string) ([]json.RawMessage, error) {

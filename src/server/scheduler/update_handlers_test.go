@@ -7,7 +7,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -29,12 +31,25 @@ func TestValidNVDTimeAcceptsUTCWithoutZoneAndOffsets(t *testing.T) {
 	}
 }
 
-func TestParseRetryAfterCapsLargeNumericDelay(t *testing.T) {
+func TestParseRetryAfterPreservesServerDelay(t *testing.T) {
 	now := time.Date(2026, time.December, 30, 12, 0, 0, 0, time.UTC)
-	for _, value := range []string{"300", "999999999999999999999999999999999999"} {
-		if got := parseRetryAfter(value, now); got != 5*time.Minute {
-			t.Errorf("parseRetryAfter(%q) = %s, want five-minute cap", value, got)
+	for _, test := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{value: "0", want: 0},
+		{value: "300", want: 5 * time.Minute},
+		{value: "999999999999999999999999999999999999", want: time.Duration(1<<63 - 1)},
+		{value: now.Add(10 * time.Minute).Format(http.TimeFormat), want: 10 * time.Minute},
+		{value: now.Add(-time.Minute).Format(http.TimeFormat), want: 0},
+	} {
+		got, ok := parseRetryAfter(test.value, now)
+		if !ok || got != test.want {
+			t.Errorf("parseRetryAfter(%q) = (%s, %t), want (%s, true)", test.value, got, ok, test.want)
 		}
+	}
+	if got, ok := parseRetryAfter("not a delay", now); ok || got != 0 {
+		t.Errorf("parseRetryAfter(invalid) = (%s, %t), want (0, false)", got, ok)
 	}
 }
 
@@ -337,8 +352,16 @@ func TestCVEUpdateHelpersRejectInvalidFilesAndBoundResponses(t *testing.T) {
 	if _, status, err := fetchLimited(context.Background(), server.Client(), server.URL, 4); err == nil || status != http.StatusOK {
 		t.Fatalf("oversized response = status %d, error %v", status, err)
 	}
-	if !retryableHTTP(http.StatusServiceUnavailable, nil) || retryableHTTP(http.StatusBadRequest, nil) || !retryableHTTP(0, context.Canceled) {
-		t.Fatal("retryableHTTP() misclassified a status or transport failure")
+	if !retryableHTTP(http.StatusServiceUnavailable, nil) || retryableHTTP(http.StatusBadRequest, nil) {
+		t.Fatal("retryableHTTP() misclassified an HTTP status")
+	}
+	if !retryableHTTP(0, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}) {
+		t.Fatal("retryableHTTP() did not classify a network error as retryable")
+	}
+	for _, err := range []error{context.Canceled, context.DeadlineExceeded, errors.New("local validation failure")} {
+		if retryableHTTP(0, err) {
+			t.Errorf("retryableHTTP() classified %v as retryable", err)
+		}
 	}
 }
 

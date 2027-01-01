@@ -3,14 +3,25 @@ package metrics
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+type failingLokiRoundTripper struct {
+	attempts int
+}
+
+func (transport *failingLokiRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	transport.attempts++
+	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+}
 
 func TestLokiSinkRequestAndRedaction(t *testing.T) {
 	requestSeen := make(chan *http.Request, 1)
@@ -181,7 +192,7 @@ func TestLokiSinkTransportFailureIsSanitized(t *testing.T) {
 		t.Fatal(err)
 	}
 	sink.Write(LokiEvent{Line: "event"})
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	err = sink.Close(ctx)
 	if err == nil || strings.Contains(err.Error(), "private-token") || strings.Contains(err.Error(), "do-not-leak") {
@@ -190,6 +201,48 @@ func TestLokiSinkTransportFailureIsSanitized(t *testing.T) {
 	status := sink.Status()
 	if status.State != "error" || status.LastFailureCode == nil || *status.LastFailureCode != "transport" {
 		t.Fatalf("unexpected sanitized failure status: %#v", status)
+	}
+}
+
+func TestLokiSinkDoesNotRetryHTTPFailureAfterPost(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests++
+		writer.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	sink := &LokiSink{client: server.Client(), url: server.URL + "/loki/api/v1/push"}
+	sink.deliver([]LokiEvent{{Timestamp: time.Unix(1, 0), Line: "event", Level: "info", Stream: "server"}})
+	if requests != 1 {
+		t.Fatalf("HTTP 503 POST attempts = %d, want 1", requests)
+	}
+	if status := sink.Status(); status.State != "error" || status.LastFailureCode == nil || *status.LastFailureCode != "http_5xx" {
+		t.Fatalf("unexpected failed delivery status: %#v", status)
+	}
+}
+
+func TestRetryableLokiPostErrorRequiresConnectionEstablishmentFailure(t *testing.T) {
+	dialFailure := &url.Error{Op: http.MethodPost, URL: "https://loki.example.test", Err: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}}
+	writeFailure := &url.Error{Op: http.MethodPost, URL: "https://loki.example.test", Err: &net.OpError{Op: "write", Net: "tcp", Err: errors.New("connection reset")}}
+	if !retryableLokiPostError(dialFailure) {
+		t.Fatal("connection establishment failure was not retryable")
+	}
+	for _, err := range []error{writeFailure, context.Canceled, errors.New("local failure")} {
+		if retryableLokiPostError(err) {
+			t.Errorf("ambiguous or local failure %v was retryable", err)
+		}
+	}
+}
+
+func TestLokiRetryWaitHonorsCallDeadline(t *testing.T) {
+	transport := &failingLokiRoundTripper{}
+	sink := &LokiSink{client: &http.Client{Transport: transport, Timeout: 10 * time.Millisecond}, url: "https://loki.example.test/loki/api/v1/push"}
+	sink.deliver([]LokiEvent{{Timestamp: time.Unix(1, 0), Line: "event", Level: "info", Stream: "server"}})
+	if transport.attempts != 1 {
+		t.Fatalf("requests after call deadline = %d, want 1", transport.attempts)
+	}
+	if status := sink.Status(); status.State != "error" || status.LastFailureCode == nil || *status.LastFailureCode != "transport" {
+		t.Fatalf("unexpected deadline failure status: %#v", status)
 	}
 }
 

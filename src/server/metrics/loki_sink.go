@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/rand"
 	"net"
 	"net/http"
 	"net/netip"
@@ -257,6 +258,12 @@ func (sink *LokiSink) run() {
 
 func (sink *LokiSink) deliver(events []LokiEvent) {
 	sink.updateStatus("sending", "")
+	callTimeout := sink.client.Timeout
+	if callTimeout <= 0 {
+		callTimeout = 10 * time.Second
+	}
+	callContext, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
 	streams := make(map[string]*lokiStream)
 	for _, event := range events {
 		labels := map[string]string{"service": "casai", "level": safeLokiLevel(event.Level), "stream": event.Stream}
@@ -282,7 +289,7 @@ func (sink *LokiSink) deliver(events []LokiEvent) {
 	}
 	var response *http.Response
 	for attempt := 0; attempt < 4; attempt++ {
-		request, requestErr := http.NewRequest(http.MethodPost, sink.url, bytes.NewReader(body))
+		request, requestErr := http.NewRequestWithContext(callContext, http.MethodPost, sink.url, bytes.NewReader(body))
 		if requestErr != nil {
 			sink.updateStatus("error", "request")
 			return
@@ -309,7 +316,7 @@ func (sink *LokiSink) deliver(events []LokiEvent) {
 			sink.publishStatus()
 			return
 		}
-		retryable := err != nil || response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500
+		retryable := retryableLokiPostError(err)
 		if response != nil {
 			_ = response.Body.Close()
 		}
@@ -325,8 +332,32 @@ func (sink *LokiSink) deliver(events []LokiEvent) {
 			sink.updateStatus("error", code)
 			return
 		}
-		time.Sleep(time.Duration(1<<attempt) * 100 * time.Millisecond)
+		wait := time.Second << attempt
+		if wait > 30*time.Second {
+			wait = 30 * time.Second
+		}
+		wait = wait/2 + time.Duration(rand.Int63n(int64(wait/2)+1))
+		timer := time.NewTimer(wait)
+		select {
+		case <-callContext.Done():
+			timer.Stop()
+			sink.updateStatus("error", "transport")
+			return
+		case <-timer.C:
+		}
 	}
+}
+
+func retryableLokiPostError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var requestError *url.Error
+	if !errors.As(err, &requestError) {
+		return false
+	}
+	var networkError *net.OpError
+	return errors.As(requestError.Err, &networkError) && networkError.Op == "dial"
 }
 
 func safeLokiStream(stream, level string, debug bool) string {

@@ -501,6 +501,10 @@ Each task deadline is fixed by the scheduler: the smaller of one hour and half t
 
 Retries are fixed per task and are not configuration keys: GeoIP and blocklist updates retry transient failures three times at one-hour intervals; CVE updates retry at 5, 10, and 20 minutes. Cancellation and permanent HTTP errors are not retried.
 
+Each NVD and Trivy HTTP `GET` also makes at most three in-call retries for network errors and HTTP 408, 429, 502, 503, or 504. Exponential waits include jitter and honor a valid `Retry-After` value; a wait beyond the request deadline ends the call. Cancellation, local request errors, and other HTTP statuses are final.
+
+Remote Loki log delivery retries only connection-establishment failures, because its `POST` has no receiver-supported idempotency key. HTTP responses and failures after sending the request are not retried; the retry waits share the one-second exponential schedule and stay within a 10-second call deadline.
+
 | `maintenance.self_healing.retry_interval` | duration string | `30s` | Live | Time between recovery attempts |
 | `maintenance.self_healing.max_attempts` | integer | `0` | Live | Attempts before giving up; 0 = unlimited |
 | `maintenance.cleanup.disk_threshold` | integer | `90` | Live | Start cleanup above this used-disk percent |
