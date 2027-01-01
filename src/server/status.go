@@ -122,6 +122,7 @@ func readServerHealthDocument(ctx context.Context, settings serverSettings) (ser
 			lastErr = err
 			continue
 		}
+		request.Header.Set("Accept", "application/json")
 		response, err := client.Do(request)
 		if err != nil {
 			lastErr = err

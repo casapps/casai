@@ -29,10 +29,11 @@ func daemonizeServer(args []string) (bool, error) {
 		return false, fmt.Errorf("start daemon: %w", err)
 	}
 	_ = devNull.Close()
+	pid := command.Process.Pid
 	if err := command.Process.Release(); err != nil {
 		return false, fmt.Errorf("detach daemon process: %w", err)
 	}
-	_, _ = fmt.Fprintf(os.Stdout, "Daemon started with PID %d\n", command.Process.Pid)
+	_, _ = fmt.Fprintf(os.Stdout, "Daemon started with PID %d\n", pid)
 	return true, nil
 }
 
