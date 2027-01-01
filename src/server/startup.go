@@ -1808,12 +1808,17 @@ func runWithRuntimeContext(ctx context.Context, overrides startupOverrides, syst
 		}
 	}
 	var updateRestart atomic.Bool
+	var startupWork sync.WaitGroup
 	if store != nil {
 		var schedulerLog *os.File
-		taskScheduler, schedulerLog, err = startServerScheduler(settings, store, userStore, monitor, geoIPManager, blocklistManager, tlsSettings.acme, pgpManager, pgpPublisher, pgpKeyservers, metricsRuntime, listeners, tlsConfig, func() map[string]any { return configState.Snapshot().Values }, smtpRuntime, startedElevated, func() { updateRestart.Store(true); stopServer() }, "", warmDatasetCache)
+		taskScheduler, schedulerLog, err = startServerScheduler(settings, store, userStore, monitor, geoIPManager, blocklistManager, tlsSettings.acme, pgpManager, pgpPublisher, pgpKeyservers, metricsRuntime, listeners, tlsConfig, func() map[string]any { return configState.Snapshot().Values }, smtpRuntime, startedElevated, func() { updateRestart.Store(true); stopServer() }, "", warmDatasetCache, serverContext, &startupWork)
 		if err != nil {
 			return fmt.Errorf("start scheduler: %w", err)
 		}
+		defer func() {
+			stopServer()
+			startupWork.Wait()
+		}()
 		defer func() {
 			if err := schedulerLog.Close(); err != nil {
 				fmt.Fprintln(os.Stderr, "WARN scheduler.log.close_failed")
@@ -2927,7 +2932,7 @@ func configuredLokiURL(values map[string]any) string {
 	return strings.TrimSpace(stringValueAtPath(values, "metric.loki.url", ""))
 }
 
-func startServerScheduler(settings serverSettings, store, userStore *database.Store, monitor *HealthMonitor, geoIPManager *geoip.Manager, blocklistManager *blocklist.Manager, acme *acmeManager, pgpManager *security.PGPManager, pgpPublisher *PGPKeyserverPublisher, pgpKeyservers []string, metricsRuntime *servermetrics.Metrics, listeners []net.Listener, tlsConfig *tls.Config, currentValues func() map[string]any, smtpRuntime *servercontact.SMTPRuntime, startedElevated bool, requestUpdateRestart func(), manualRunTaskID string, warmDatasetCache func(context.Context) error) (*serverscheduler.Scheduler, *os.File, error) {
+func startServerScheduler(settings serverSettings, store, userStore *database.Store, monitor *HealthMonitor, geoIPManager *geoip.Manager, blocklistManager *blocklist.Manager, acme *acmeManager, pgpManager *security.PGPManager, pgpPublisher *PGPKeyserverPublisher, pgpKeyservers []string, metricsRuntime *servermetrics.Metrics, listeners []net.Listener, tlsConfig *tls.Config, currentValues func() map[string]any, smtpRuntime *servercontact.SMTPRuntime, startedElevated bool, requestUpdateRestart func(), manualRunTaskID string, warmDatasetCache func(context.Context) error, backgroundContext context.Context, backgroundWork *sync.WaitGroup) (*serverscheduler.Scheduler, *os.File, error) {
 	if store == nil {
 		return nil, nil, errors.New("scheduler requires the server database")
 	}
@@ -3951,13 +3956,15 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 	if enabled["public_ip_refresh"] {
 		go func() { _ = engine.RunNow(context.Background(), "public_ip_refresh") }()
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := backupRuntime.SyncBackContext(ctx); err != nil {
-			logger.Warn("backup startup sync failed", "error", err)
-		}
-	}()
+	if backgroundContext != nil && backgroundWork != nil {
+		startStartupWork(backgroundContext, backgroundWork, 30*time.Second, func(ctx context.Context) error {
+			return backupRuntime.SyncBackContext(ctx)
+		}, func(err error) {
+			if !errors.Is(err, context.Canceled) {
+				logger.Warn("backup startup sync failed", "error", err)
+			}
+		})
+	}
 	if geoIPManager != nil && enabled["geoip_update"] {
 		go func() { _ = engine.RunNow(context.Background(), "geoip_update") }()
 	}
@@ -3965,14 +3972,34 @@ func startServerScheduler(settings serverSettings, store, userStore *database.St
 		go func() { _ = engine.RunNow(context.Background(), "cve_update") }()
 	}
 	if blocklistManager != nil && boolValueAtPath(settings.values, "security.blocklists.enabled", true) {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-			defer cancel()
-			_ = blocklistManager.Refresh(ctx, false)
-			monitor.Refresh(context.Background())
-		}()
+		if backgroundContext != nil && backgroundWork != nil {
+			startStartupWork(backgroundContext, backgroundWork, 30*time.Minute, func(ctx context.Context) error {
+				if err := blocklistManager.Refresh(ctx, false); err != nil {
+					return err
+				}
+				if ctx.Err() == nil {
+					monitor.Refresh(ctx)
+				}
+				return nil
+			}, nil)
+		}
 	}
 	return engine, logFile, nil
+}
+
+func startStartupWork(parent context.Context, workers *sync.WaitGroup, timeout time.Duration, run func(context.Context) error, onError func(error)) {
+	if parent == nil || workers == nil || run == nil || timeout <= 0 {
+		return
+	}
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		ctx, cancel := context.WithTimeout(parent, timeout)
+		defer cancel()
+		if err := run(ctx); err != nil && !errors.Is(err, context.Canceled) && onError != nil {
+			onError(err)
+		}
+	}()
 }
 
 func shouldRefreshCVEAtStartup(enabled bool, cveDirectory, trivyDirectory string, trivyEnabled bool) bool {

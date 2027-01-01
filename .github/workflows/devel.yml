@@ -121,7 +121,7 @@ jobs:
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src
-          CASAI_RELEASE_GOOS="${{ matrix.goos }}" CASAI_RELEASE_GOARCH="${{ matrix.goarch }}" CASAI_RELEASE_BINARY="${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+          CASAI_RELEASE_GOOS="${{ matrix.goos }}" CASAI_RELEASE_GOARCH="${{ matrix.goarch }}" CASAI_RELEASE_BINARY="$PWD/${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
 
       - name: Upload application artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1

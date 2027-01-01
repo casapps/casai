@@ -91,7 +91,7 @@ jobs:
           go build -buildvcs=false -trimpath -o "$run_dir/casai" ./src
           ldd_output="$run_dir/ldd.txt"
           ldd "$run_dir/casai" > "$ldd_output" 2>&1 || true
-          if ! grep -Eq 'not a dynamic executable|statically linked' "$ldd_output"; then
+          if ! grep -Eiq 'not a dynamic executable|statically linked|not a valid dynamic program' "$ldd_output"; then
             cat "$ldd_output"
             echo 'Static binary linkage check failed.' >&2
             exit 1
@@ -149,7 +149,7 @@ jobs:
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $visualStudio = & $vswhere -latest -products '*' -property installationPath
           if (-not $visualStudio) { throw 'Visual Studio Build Tools were not found' }
-          $dumpbin = Get-ChildItem (Join-Path $visualStudio 'VC/Tools/MSVC') -Filter dumpbin.exe -Recurse | Where-Object { $_.FullName -match 'bin/Hostx64/x64/dumpbin.exe$' } | Sort-Object FullName -Descending | Select-Object -First 1
+          $dumpbin = Get-ChildItem (Join-Path $visualStudio 'VC/Tools/MSVC') -Filter dumpbin.exe -Recurse | Where-Object { $_.FullName -match '[\\/]bin[\\/]Hostx64[\\/]x64[\\/]dumpbin\.exe$' } | Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $dumpbin) { throw 'dumpbin.exe was not found' }
           $projectTemp = Join-Path ([IO.Path]::GetTempPath()) 'casapps/casai/runs'
           New-Item -ItemType Directory -Path $projectTemp -Force | Out-Null

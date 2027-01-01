@@ -194,7 +194,7 @@ build:linux-amd64:
   script:
     - mkdir -p binaries
     - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-linux-amd64 ./src
-    - CASAI_RELEASE_GOOS=linux CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-linux-amd64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=linux CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-linux-amd64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
   needs: *quality-gates
   artifacts:
     paths:
@@ -212,7 +212,7 @@ build:linux-arm64:
   script:
     - mkdir -p binaries
     - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-linux-arm64 ./src
-    - CASAI_RELEASE_GOOS=linux CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-linux-arm64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=linux CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-linux-arm64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
   needs: *quality-gates
   artifacts:
     paths:
@@ -230,7 +230,7 @@ build:darwin-amd64:
   script:
     - mkdir -p binaries
     - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-darwin-amd64 ./src
-    - CASAI_RELEASE_GOOS=darwin CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-darwin-amd64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=darwin CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-darwin-amd64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
   needs: *quality-gates
   artifacts:
     paths:
@@ -248,7 +248,7 @@ build:darwin-arm64:
   script:
     - mkdir -p binaries
     - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-darwin-arm64 ./src
-    - CASAI_RELEASE_GOOS=darwin CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-darwin-arm64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=darwin CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-darwin-arm64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
   needs: *quality-gates
   artifacts:
     paths:
@@ -266,7 +266,7 @@ build:windows-amd64:
   script:
     - mkdir -p binaries
     - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-windows-amd64.exe ./src
-    - CASAI_RELEASE_GOOS=windows CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-windows-amd64.exe" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=windows CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-windows-amd64.exe" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
   needs: *quality-gates
   artifacts:
     paths:
@@ -284,7 +284,7 @@ build:windows-arm64:
   script:
     - mkdir -p binaries
     - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-windows-arm64.exe ./src
-    - CASAI_RELEASE_GOOS=windows CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-windows-arm64.exe" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=windows CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-windows-arm64.exe" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
   needs: *quality-gates
   artifacts:
     paths:
@@ -302,7 +302,7 @@ build:freebsd-amd64:
   script:
     - mkdir -p binaries
     - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-freebsd-amd64 ./src
-    - CASAI_RELEASE_GOOS=freebsd CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-freebsd-amd64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=freebsd CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-freebsd-amd64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
   needs: *quality-gates
   artifacts:
     paths:
@@ -320,7 +320,7 @@ build:freebsd-arm64:
   script:
     - mkdir -p binaries
     - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-freebsd-arm64 ./src
-    - CASAI_RELEASE_GOOS=freebsd CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-freebsd-arm64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=freebsd CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-freebsd-arm64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
   needs: *quality-gates
   artifacts:
     paths:
@@ -454,21 +454,21 @@ build:beta:
     - mkdir -p binaries
     # Build all 8 platforms
     - GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-linux-amd64 ./src
-    - CASAI_RELEASE_GOOS=linux CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-linux-amd64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=linux CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-linux-amd64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
     - GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-linux-arm64 ./src
-    - CASAI_RELEASE_GOOS=linux CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-linux-arm64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=linux CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-linux-arm64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
     - GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-darwin-amd64 ./src
-    - CASAI_RELEASE_GOOS=darwin CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-darwin-amd64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=darwin CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-darwin-amd64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
     - GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-darwin-arm64 ./src
-    - CASAI_RELEASE_GOOS=darwin CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-darwin-arm64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=darwin CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-darwin-arm64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
     - GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-windows-amd64.exe ./src
-    - CASAI_RELEASE_GOOS=windows CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-windows-amd64.exe" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=windows CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-windows-amd64.exe" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
     - GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-windows-arm64.exe ./src
-    - CASAI_RELEASE_GOOS=windows CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-windows-arm64.exe" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=windows CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-windows-arm64.exe" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
     - GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-freebsd-amd64 ./src
-    - CASAI_RELEASE_GOOS=freebsd CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-freebsd-amd64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=freebsd CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-freebsd-amd64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
     - GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-freebsd-arm64 ./src    # Pass the same version used in the binaries to the release job through dotenv.
-    - CASAI_RELEASE_GOOS=freebsd CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-freebsd-arm64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=freebsd CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-freebsd-arm64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
     - echo "RELEASE_VERSION=${VERSION}" > release.env
   needs: *quality-gates
   artifacts:
@@ -574,21 +574,21 @@ build:devel:
     - mkdir -p binaries
     # Build all 8 platforms
     - GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-linux-amd64 ./src
-    - CASAI_RELEASE_GOOS=linux CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-linux-amd64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=linux CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-linux-amd64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
     - GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-linux-arm64 ./src
-    - CASAI_RELEASE_GOOS=linux CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-linux-arm64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=linux CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-linux-arm64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
     - GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-darwin-amd64 ./src
-    - CASAI_RELEASE_GOOS=darwin CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-darwin-amd64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=darwin CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-darwin-amd64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
     - GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-darwin-arm64 ./src
-    - CASAI_RELEASE_GOOS=darwin CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-darwin-arm64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=darwin CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-darwin-arm64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
     - GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-windows-amd64.exe ./src
-    - CASAI_RELEASE_GOOS=windows CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-windows-amd64.exe" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=windows CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-windows-amd64.exe" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
     - GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-windows-arm64.exe ./src
-    - CASAI_RELEASE_GOOS=windows CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-windows-arm64.exe" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=windows CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-windows-arm64.exe" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
     - GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-freebsd-amd64 ./src
-    - CASAI_RELEASE_GOOS=freebsd CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-freebsd-amd64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=freebsd CASAI_RELEASE_GOARCH=amd64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-freebsd-amd64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
     - GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-freebsd-arm64 ./src  needs: *quality-gates
-    - CASAI_RELEASE_GOOS=freebsd CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="binaries/${PROJECT_NAME}-freebsd-arm64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
+    - CASAI_RELEASE_GOOS=freebsd CASAI_RELEASE_GOARCH=arm64 CASAI_RELEASE_BINARY="$CI_PROJECT_DIR/binaries/${PROJECT_NAME}-freebsd-arm64" GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags=releasecheck -v ./src/staticlink
   artifacts:
     paths:
       - binaries/${PROJECT_NAME}-*

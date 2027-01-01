@@ -91,7 +91,7 @@ jobs:
           go build -buildvcs=false -trimpath -o "$run_dir/casai" ./src
           ldd_output="$run_dir/ldd.txt"
           ldd "$run_dir/casai" > "$ldd_output" 2>&1 || true
-          if ! grep -Eq 'not a dynamic executable|statically linked' "$ldd_output"; then
+          if ! grep -Eiq 'not a dynamic executable|statically linked|not a valid dynamic program' "$ldd_output"; then
             cat "$ldd_output"
             echo 'Static binary linkage check failed.' >&2
             exit 1

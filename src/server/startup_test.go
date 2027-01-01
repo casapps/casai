@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -604,6 +605,41 @@ func TestRuntimeStartsServesAndShutsDownOnContextCancellation(t *testing.T) {
 		}
 	case <-time.After(12 * time.Second):
 		t.Fatal("server did not shut down after context cancellation")
+	}
+}
+
+func TestStartupBackgroundWorkIsCanceledAndJoined(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	stopped := make(chan struct{})
+	var workers sync.WaitGroup
+	startStartupWork(ctx, &workers, time.Minute, func(workContext context.Context) error {
+		close(started)
+		<-workContext.Done()
+		close(stopped)
+		return workContext.Err()
+	}, nil)
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("startup work did not start")
+	}
+	cancel()
+	done := make(chan struct{})
+	go func() {
+		workers.Wait()
+		close(done)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("startup work did not observe cancellation")
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("startup work was not joined")
 	}
 }
 

@@ -297,7 +297,7 @@ func runMaintenanceSchedulerTask(ctx context.Context, id string, settings server
 		}
 	}
 	currentValues := func() map[string]any { return settings.values }
-	_, logFile, runErr := startServerScheduler(settings, store, userStore, monitor, geoIPManager, blocklistManager, tlsSettings.acme, pgpManager, pgpPublisher, configuredPGPKeyservers(valueAtPath(settings.values, "web.security_txt.keyservers")), nil, nil, tlsConfig, currentValues, nil, platform.IsPrivileged(), nil, id, warmDatasetCache)
+	_, logFile, runErr := startServerScheduler(settings, store, userStore, monitor, geoIPManager, blocklistManager, tlsSettings.acme, pgpManager, pgpPublisher, configuredPGPKeyservers(valueAtPath(settings.values, "web.security_txt.keyservers")), nil, nil, tlsConfig, currentValues, nil, platform.IsPrivileged(), nil, id, warmDatasetCache, ctx, nil)
 	if logFile != nil {
 		defer func() { _ = logFile.Close() }()
 	}
