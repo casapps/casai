@@ -1146,7 +1146,7 @@ func TestTier2NoJavaScriptNativeFormsAndCSRF(t *testing.T) {
 		chromedp.Click("#cookie-consent button[name=choice][value=accept]"),
 		chromedp.WaitVisible("form.theme-toggle-form button[type=submit]"),
 		chromedp.Click("form.theme-toggle-form button[type=submit]"),
-		chromedp.WaitVisible("main h1"),
+		chromedp.WaitVisible("html.theme-light"),
 	); err != nil {
 		captureFailure(t, ctx)
 		t.Fatal(err)

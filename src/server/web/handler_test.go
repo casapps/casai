@@ -329,9 +329,11 @@ func TestAccessibility(t *testing.T) {
 	}
 	options := Options{
 		ContactEnabled: true, Version: "1.2.3", BuildTime: "2026-12-27T12:00:00Z",
-		ContactPageFor:   func(*http.Request, string, string) ContactPageData { return ContactPageData{Enabled: true} },
-		IsAuthenticated:  func(*http.Request) bool { return true },
-		AuthFor:          func(*http.Request, string) AuthPageData { return AuthPageData{LoginEnabled: true} },
+		ContactPageFor:  func(*http.Request, string, string) ContactPageData { return ContactPageData{Enabled: true} },
+		IsAuthenticated: func(*http.Request) bool { return true },
+		AuthFor: func(request *http.Request, _ string) AuthPageData {
+			return AuthPageData{Authenticated: request.URL.Path == "/server/instances", LoginEnabled: true}
+		},
 		AgentIdentityFor: identity,
 		AgentService: NewAgentService(nil, identity, func(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
 			return json.RawMessage(`{"sockets":[]}`), nil
@@ -343,7 +345,7 @@ func TestAccessibility(t *testing.T) {
 	handler := NewHandler(options)
 	routes := []string{
 		"/", "/offline", "/server/healthz", "/server/contact", "/server/preferences",
-		"/server/preferences/sync", "/server/auth/login", "/server/agent",
+		"/server/preferences/sync", "/server/auth/login", "/server/instances", "/server/agent",
 		"/server/security/report/sec_0123456789abcdef",
 	}
 	for _, slug := range PublicPageAPISlugs() {
@@ -441,10 +443,12 @@ func TestTextBrowserPagesRemainAccessibleAndContainNoScripts(t *testing.T) {
 		return ContactPageData{Enabled: true, Type: "abuse"}
 	}, SecurityReportStatusFor: func(*http.Request, bool) (SecurityReportStatusData, bool) {
 		return SecurityReportStatusData{TrackingID: "sec_0123456789abcdef", Status: "triaged", Severity: "high"}, true
-	}, IsAuthenticated: func(*http.Request) bool { return true }, AuthFor: func(*http.Request, string) AuthPageData { return AuthPageData{LoginEnabled: true} }, AgentIdentityFor: identity, AgentService: NewAgentService(nil, identity, func(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
+	}, IsAuthenticated: func(*http.Request) bool { return true }, AuthFor: func(request *http.Request, _ string) AuthPageData {
+		return AuthPageData{Authenticated: request.URL.Path == "/server/instances", LoginEnabled: true, CreateURL: "/server/instances/create"}
+	}, AgentIdentityFor: identity, AgentService: NewAgentService(nil, identity, func(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
 		return json.RawMessage(`{"sockets":[]}`), nil
 	})})
-	routes := []string{"/", "/offline", "/server/healthz", "/server/about", "/server/help", "/server/help/mcp", "/server/privacy", "/server/terms", "/server/dpo", "/server/security", "/server/security/policy", "/server/security/thanks", "/server/security/report/sec_0123456789abcdef", "/server/contact?type=abuse", "/server/preferences", "/server/preferences/sync", "/server/auth/login", "/server/agent"}
+	routes := []string{"/", "/offline", "/server/healthz", "/server/about", "/server/help", "/server/help/mcp", "/server/privacy", "/server/terms", "/server/dpo", "/server/security", "/server/security/policy", "/server/security/thanks", "/server/security/report/sec_0123456789abcdef", "/server/contact?type=abuse", "/server/preferences", "/server/preferences/sync", "/server/auth/login", "/server/instances", "/server/agent"}
 	for _, route := range routes {
 		request := httptest.NewRequest(http.MethodGet, route, nil)
 		request.Header.Set("User-Agent", "Lynx/2.9.0")
@@ -470,7 +474,7 @@ func TestTextBrowserPagesRemainAccessibleAndContainNoScripts(t *testing.T) {
 	for _, test := range []struct {
 		path string
 		want string
-	}{{"/server/preferences", `action="/server/preferences" method="post"`}, {"/server/contact?type=abuse", `action="/server/contact" method="post"`}} {
+	}{{"/server/preferences", `action="/server/preferences" method="post"`}, {"/server/contact?type=abuse", `action="/server/contact" method="post"`}, {"/server/instances", `action="/server/instances/create" method="post"`}} {
 		request := httptest.NewRequest(http.MethodGet, test.path, nil)
 		request.Header.Set("User-Agent", "Lynx/2.9.0")
 		response := httptest.NewRecorder()
