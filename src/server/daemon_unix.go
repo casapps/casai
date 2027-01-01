@@ -14,19 +14,7 @@ func daemonizeServer(args []string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("resolve executable for daemon: %w", err)
 	}
-	childArgs := make([]string, 0, len(args)-1)
-	hasServer := false
-	for _, arg := range args {
-		if arg != "--daemon" {
-			childArgs = append(childArgs, arg)
-		}
-		if arg == "--server" || len(arg) > len("--server=") && arg[:len("--server=")] == "--server=" {
-			hasServer = true
-		}
-	}
-	if !hasServer {
-		childArgs = append([]string{"--server", "user"}, childArgs...)
-	}
+	childArgs := daemonChildArgs(args)
 	command := exec.Command(executable, childArgs...)
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
@@ -46,4 +34,21 @@ func daemonizeServer(args []string) (bool, error) {
 	}
 	_, _ = fmt.Fprintf(os.Stdout, "Daemon started with PID %d\n", command.Process.Pid)
 	return true, nil
+}
+
+func daemonChildArgs(args []string) []string {
+	childArgs := make([]string, 0, len(args)-1)
+	hasServer := false
+	for _, arg := range args {
+		if arg != "--daemon" {
+			childArgs = append(childArgs, arg)
+		}
+		if arg == "--server" || len(arg) > len("--server=") && arg[:len("--server=")] == "--server=" {
+			hasServer = true
+		}
+	}
+	if !hasServer {
+		childArgs = append([]string{"--server", "user"}, childArgs...)
+	}
+	return childArgs
 }

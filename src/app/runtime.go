@@ -143,7 +143,10 @@ func hasSystemServerMode(args []string) bool {
 }
 
 func runServerStatus(ctx context.Context, cfg config.ServerConfig) error {
-	instances := NewLocalInstances(cfg.CLIPaths.SocketDir, nil)
+	return runServerStatusWithInstances(ctx, cfg, NewLocalInstances(cfg.CLIPaths.SocketDir, nil))
+}
+
+func runServerStatusWithInstances(ctx context.Context, cfg config.ServerConfig, instances *LocalInstances) error {
 	statusContext, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	document, err := instances.Status(statusContext)

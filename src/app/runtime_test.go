@@ -139,3 +139,36 @@ func TestExitErrorAndUnavailableBroker(t *testing.T) {
 		t.Fatal("nil instance manager was accepted")
 	}
 }
+
+func TestRunServerStatusFollowsHealthResult(t *testing.T) {
+	tests := []struct {
+		name       string
+		result     string
+		wantError  string
+		wantStatus int
+	}{
+		{name: "healthy", result: `{"status":"healthy"}`, wantStatus: 0},
+		{name: "degraded", result: `{"status":"degraded"}`, wantError: "server health is degraded", wantStatus: 1},
+		{name: "missing health state", result: `{}`, wantError: "server status did not answer: server status is unavailable", wantStatus: 1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			dialer := &instanceTestDialer{response: `{"jsonrpc":"2.0","id":"1","result":` + test.result + `}`}
+			instances := &LocalInstances{BrokerPath: "/broker", Dialer: dialer}
+			err := runServerStatusWithInstances(context.Background(), config.ServerConfig{}, instances)
+			if test.wantStatus == 0 {
+				if err != nil {
+					t.Fatalf("healthy status returned error: %v", err)
+				}
+			} else if got := ExitCode(err); got != test.wantStatus {
+				t.Fatalf("status exit code = %d, want %d (error %v)", got, test.wantStatus, err)
+			}
+			if test.wantError != "" && (err == nil || err.Error() != test.wantError) {
+				t.Fatalf("status error = %v, want %q", err, test.wantError)
+			}
+			if !strings.Contains(dialer.connection.request.String(), `"method":"server.status"`) {
+				t.Fatal("status did not use the local server.status broker method")
+			}
+		})
+	}
+}
