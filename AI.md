@@ -1,4 +1,4 @@
-# {PROJECT_NAME} GO HYBRID Specification - 0.0.202701021059
+# {PROJECT_NAME} GO HYBRID Specification - 0.0.202701021109
 
 **Name**: {project_name}
 
@@ -3684,6 +3684,19 @@ An unknown instance returns JSON-RPC error `-32001`; an unknown or detached stre
 ```
 
 **GUI example:** GUI actions that are not terminal bytes use the project's IDEA-defined, namespaced JSON-RPC methods on the same socket; `instance.input` is reserved for PTY bytes. A web-only API call remains an HTTP request to `/api/{api_version}/...`.
+
+### One Instance, Many Views
+
+**The web UI is an extension of the application, never a second application.** An instance is the one owner of its state. Every surface attached to it, its own GUI or TUI and the web UI alike, is a view of that state and sends its actions to the instance: what is done in the browser shows in the GUI and TUI, and what is done there shows in the browser, as it happens. No surface keeps a private copy it treats as the truth.
+
+| Rule | Detail |
+|---|---|
+| **Reopen by name** | An instance is reached by its socket name, as tmux reaches a server by its socket. IDEA.md may declare a flag for it (for example `--socket {name}`): a live name is attached to, and a name that is not live starts that instance |
+| **Closing a view** | Closing a window, terminal or browser tab detaches it; the instance keeps running and is reopened by name. It ends on `instance.close`, on the application's quit action, or, only when IDEA.md says so, when its last view detaches |
+| **State changes** | Terminal bytes reach every attached stream as `instance.output`. State that is not terminal output is sent to every attached view as the project's own notification under its prefix, and a view that attaches reads the current state first with the project's own method |
+| **Switching** | The server knows every live socket of the signed-in user through `{internal_name}_server.sock`, so the web UI switches to any of them, whichever surface started it |
+| **Browser transport** | The server persona's own HTTP listener serves it. An attached browser uses one WebSocket, `GET /api/{api_version}/server/instances/{name}/ws`, authenticated by the web session with the own-origin `Origin` check. Binary frames carry terminal bytes both ways and text frames carry JSON control messages (`resize` and the project's own); the relay translates them to the `instance.*` and project methods of `{name}.sock`, so the browser never speaks the socket protocol. No second listener or port exists |
+| **JavaScript** | The live attached view requires it ("Instance Switcher (Core)"); listing, creating, switching and closing instances work without it |
 
 ### Web UI and the Per-User Relay
 
