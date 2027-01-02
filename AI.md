@@ -1,4 +1,4 @@
-# {PROJECT_NAME} GO HYBRID Specification - 0.0.202701021130
+# {PROJECT_NAME} GO HYBRID Specification - 0.0.202701021132
 
 **Name**: {project_name}
 
@@ -2459,17 +2459,17 @@ Before proceeding, confirm you understand:
 | Type | Path |
 |------|------|
 | Binary | `/usr/local/bin/{project_name}` |
-| Config | `/etc/{internal_org}/{internal_name}/server/` |
-| Config File | `/etc/{internal_org}/{internal_name}/server/server.yml` |
-| Data | `/var/lib/{internal_org}/{internal_name}/server/` |
-| Cache | `/var/cache/{internal_org}/{internal_name}/server/` |
-| Logs | `/var/log/{internal_org}/{internal_name}/server/` |
-| Log File | `/var/log/{internal_org}/{internal_name}/server/server.log` |
+| Config | `/etc/{internal_org}/{internal_name}/` |
+| Config File | `/etc/{internal_org}/{internal_name}/server.yml` |
+| Data | `/var/lib/{internal_org}/{internal_name}/` |
+| Cache | `/var/cache/{internal_org}/{internal_name}/` |
+| Logs | `/var/log/{internal_org}/{internal_name}/` |
+| Log File | `/var/log/{internal_org}/{internal_name}/server.log` |
 | Backup | `/mnt/Backups/{internal_org}/{internal_name}/` |
 | PID File | `/var/run/{internal_org}/{internal_name}/{internal_name}.pid` |
-| SSL | `/etc/{internal_org}/{internal_name}/server/ssl/` (letsencrypt/, local/) |
-| Security | `/var/lib/{internal_org}/{internal_name}/server/security/` (geoip/, blocklists/, cve/, trivy/) |
-| SQLite DB | `/var/lib/{internal_org}/{internal_name}/server/db/` (server.db) |
+| SSL | `/etc/{internal_org}/{internal_name}/ssl/` (letsencrypt/, local/) |
+| Security | `/var/lib/{internal_org}/{internal_name}/security/` (geoip/, blocklists/, cve/, trivy/) |
+| SQLite DB | `/var/lib/{internal_org}/{internal_name}/db/` (server.db) |
 | Service | `/etc/systemd/system/{internal_name}.service` |
 
 ### User (non-privileged)
@@ -2498,17 +2498,17 @@ Before proceeding, confirm you understand:
 | Type | Path |
 |------|------|
 | Binary | `/usr/local/bin/{project_name}` |
-| Config | `/Library/Application Support/{internal_org}/{internal_name}/server/` |
-| Config File | `/Library/Application Support/{internal_org}/{internal_name}/server/server.yml` |
-| Data | `/Library/Application Support/{internal_org}/{internal_name}/server/data/` |
-| Cache | `/Library/Caches/{internal_org}/{internal_name}/server/` |
-| Logs | `/Library/Logs/{internal_org}/{internal_name}/server/` |
-| Log File | `/Library/Logs/{internal_org}/{internal_name}/server/server.log` |
+| Config | `/Library/Application Support/{internal_org}/{internal_name}/` |
+| Config File | `/Library/Application Support/{internal_org}/{internal_name}/server.yml` |
+| Data | `/Library/Application Support/{internal_org}/{internal_name}/data/` |
+| Cache | `/Library/Caches/{internal_org}/{internal_name}/` |
+| Logs | `/Library/Logs/{internal_org}/{internal_name}/` |
+| Log File | `/Library/Logs/{internal_org}/{internal_name}/server.log` |
 | Backup | `/Library/Backups/{internal_org}/{internal_name}/` |
 | PID File | `/var/run/{internal_org}/{internal_name}/{internal_name}.pid` |
-| SSL | `/Library/Application Support/{internal_org}/{internal_name}/server/ssl/` (letsencrypt/, local/) |
-| Security | `/Library/Application Support/{internal_org}/{internal_name}/server/data/security/` (geoip/, blocklists/, cve/, trivy/) |
-| SQLite DB | `/Library/Application Support/{internal_org}/{internal_name}/server/data/db/` (server.db) |
+| SSL | `/Library/Application Support/{internal_org}/{internal_name}/ssl/` (letsencrypt/, local/) |
+| Security | `/Library/Application Support/{internal_org}/{internal_name}/data/security/` (geoip/, blocklists/, cve/, trivy/) |
+| SQLite DB | `/Library/Application Support/{internal_org}/{internal_name}/data/db/` (server.db) |
 | Service | `/Library/LaunchDaemons/{plist_name}.plist` |
 
 ### User (non-privileged)
@@ -2538,17 +2538,17 @@ Before proceeding, confirm you understand:
 | Type | Path |
 |------|------|
 | Binary | `/usr/local/bin/{project_name}` |
-| Config | `/usr/local/etc/{internal_org}/{internal_name}/server/` |
-| Config File | `/usr/local/etc/{internal_org}/{internal_name}/server/server.yml` |
-| Data | `/var/db/{internal_org}/{internal_name}/server/` |
-| Cache | `/var/cache/{internal_org}/{internal_name}/server/` |
-| Logs | `/var/log/{internal_org}/{internal_name}/server/` |
-| Log File | `/var/log/{internal_org}/{internal_name}/server/server.log` |
+| Config | `/usr/local/etc/{internal_org}/{internal_name}/` |
+| Config File | `/usr/local/etc/{internal_org}/{internal_name}/server.yml` |
+| Data | `/var/db/{internal_org}/{internal_name}/` |
+| Cache | `/var/cache/{internal_org}/{internal_name}/` |
+| Logs | `/var/log/{internal_org}/{internal_name}/` |
+| Log File | `/var/log/{internal_org}/{internal_name}/server.log` |
 | Backup | `/var/backups/{internal_org}/{internal_name}/` |
 | PID File | `/var/run/{internal_org}/{internal_name}/{internal_name}.pid` |
-| SSL | `/usr/local/etc/{internal_org}/{internal_name}/server/ssl/` (letsencrypt/, local/) |
-| Security | `/var/db/{internal_org}/{internal_name}/server/security/` (geoip/, blocklists/, cve/, trivy/) |
-| SQLite DB | `/var/db/{internal_org}/{internal_name}/server/db/` (server.db) |
+| SSL | `/usr/local/etc/{internal_org}/{internal_name}/ssl/` (letsencrypt/, local/) |
+| Security | `/var/db/{internal_org}/{internal_name}/security/` (geoip/, blocklists/, cve/, trivy/) |
+| SQLite DB | `/var/db/{internal_org}/{internal_name}/db/` (server.db) |
 | Service | `/usr/local/etc/rc.d/{internal_name}` |
 
 ### User (non-privileged)
@@ -2577,16 +2577,16 @@ Before proceeding, confirm you understand:
 | Type | Path |
 |------|------|
 | Binary | `C:\Program Files\{internal_org}\{internal_name}\{project_name}.exe` |
-| Config | `%ProgramData%\{internal_org}\{internal_name}\server\` |
-| Config File | `%ProgramData%\{internal_org}\{internal_name}\server\server.yml` |
-| Data | `%ProgramData%\{internal_org}\{internal_name}\server\data\` |
-| Cache | `%ProgramData%\{internal_org}\{internal_name}\server\cache\` |
-| Logs | `%ProgramData%\{internal_org}\{internal_name}\server\logs\` |
-| Log File | `%ProgramData%\{internal_org}\{internal_name}\server\logs\server.log` |
+| Config | `%ProgramData%\{internal_org}\{internal_name}\` |
+| Config File | `%ProgramData%\{internal_org}\{internal_name}\server.yml` |
+| Data | `%ProgramData%\{internal_org}\{internal_name}\data\` |
+| Cache | `%ProgramData%\{internal_org}\{internal_name}\cache\` |
+| Logs | `%ProgramData%\{internal_org}\{internal_name}\logs\` |
+| Log File | `%ProgramData%\{internal_org}\{internal_name}\logs\server.log` |
 | Backup | `%ProgramData%\Backups\{internal_org}\{internal_name}\` |
-| SSL | `%ProgramData%\{internal_org}\{internal_name}\server\ssl\` (letsencrypt\, local\) |
-| Security | `%ProgramData%\{internal_org}\{internal_name}\server\data\security\` (geoip\, blocklists\, cve\, trivy\) |
-| SQLite DB | `%ProgramData%\{internal_org}\{internal_name}\server\data\db\` (server.db) |
+| SSL | `%ProgramData%\{internal_org}\{internal_name}\ssl\` (letsencrypt\, local\) |
+| Security | `%ProgramData%\{internal_org}\{internal_name}\data\security\` (geoip\, blocklists\, cve\, trivy\) |
+| SQLite DB | `%ProgramData%\{internal_org}\{internal_name}\data\db\` (server.db) |
 | Service | Windows Service Manager |
 
 ### User (non-privileged)
@@ -2640,7 +2640,7 @@ volumes:
 
 **The server and the CLI (CLI, TUI, GUI and the signed-in web UI) never share a configuration file, data directory, cache or log.** Server means whatever serves `{internal_name}_server.sock` and the web UI, whichever process that is.
 
-In every path of this specification, `{config_dir}`, `{data_dir}`, `{cache_dir}` and `{log_dir}` are the directories of the side the text is about. For the server, `--server system` uses a `server/` folder inside the system directories (the privileged tables above), and `--server user` and `{project_name}-agent` use a `server/` folder inside the user's directories (the User tables above). A container holds only the server and uses the Docker table as it is. CLI-side paths are written `{cli_config_dir}`, `{cli_data_dir}`, `{cli_log_dir}` and `{socket_dir}`. The CLI side always uses the user's directories, root and Administrator included, and never writes a system path.
+In every path of this specification, `{config_dir}`, `{data_dir}`, `{cache_dir}` and `{log_dir}` are the directories of the side the text is about. For the server, `--server system` uses the privileged tables above (Docker: the Docker table), and `--server user` and `{project_name}-agent` use a `server/` folder inside the user's directories (the User tables above). CLI-side paths are written `{cli_config_dir}`, `{cli_data_dir}`, `{cli_log_dir}` and `{socket_dir}`. The CLI side always uses the user's directories, root and Administrator included, and never writes a system path.
 
 | Name | Linux and BSD | macOS | Windows |
 |------|---------------|-------|---------|
@@ -3166,7 +3166,7 @@ Current:
 | UID/GID | **Must match** for an account the application creates (same value for UID and GID). An existing account named `{internal_name}` with IDs in the range is reused as it is even when its UID and GID differ; its IDs are never changed |
 | UID/GID Range | **200-899** (safe system range, avoids well-known service IDs) |
 | Shell | `/sbin/nologin` or `/usr/sbin/nologin` |
-| Home | Data directory (`/var/lib/{internal_org}/{internal_name}/server`), which is `{data_dir}` |
+| Home | Data directory (`/var/lib/{internal_org}/{internal_name}`), which is `{data_dir}` |
 | Type | System user (no password, no login) |
 | Gecos | `{internal_name} service account` |
 
@@ -3280,7 +3280,7 @@ groupadd --system --gid {id} {internal_name}
 
 # Create user with matching UID, same primary group
 useradd --system --uid {id} --gid {id} \
-  --home-dir /var/lib/{internal_org}/{internal_name}/server --no-create-home \
+  --home-dir /var/lib/{internal_org}/{internal_name} --no-create-home \
   --shell /sbin/nologin \
   --comment "{internal_name} service account" \
   {internal_name}
@@ -3290,7 +3290,7 @@ useradd --system --uid {id} --gid {id} \
 
 ```bash
 addgroup -S -g {id} {internal_name}
-adduser -S -D -H -u {id} -G {internal_name} -h /var/lib/{internal_org}/{internal_name}/server -s /sbin/nologin -g "{internal_name} service account" {internal_name}
+adduser -S -D -H -u {id} -G {internal_name} -h /var/lib/{internal_org}/{internal_name} -s /sbin/nologin -g "{internal_name} service account" {internal_name}
 ```
 
 **Selection:** the binary uses the account tools of the platform it runs on (`useradd`/`groupadd` when present, otherwise BusyBox `adduser`/`addgroup`, `dscl` on macOS, `pw` on FreeBSD). These tools are part of each platform's base system, not a dependency of the project, so the "no runtime dependencies" rule is unaffected; a platform with none of them gets exit `69` and a reason on stderr, never a silent skip.
@@ -3343,7 +3343,7 @@ dscl . -create /Users/{internal_name} UniqueID {id}
 dscl . -create /Users/{internal_name} PrimaryGroupID {id}
 dscl . -create /Users/{internal_name} UserShell /usr/bin/false
 dscl . -create /Users/{internal_name} RealName "{internal_name} service account"
-dscl . -create /Users/{internal_name} NFSHomeDirectory /Library/Application Support/{internal_org}/{internal_name}/server/data
+dscl . -create /Users/{internal_name} NFSHomeDirectory /Library/Application Support/{internal_org}/{internal_name}/data
 dscl . -create /Users/{internal_name} Password "*"
 
 # Hide user from login window
@@ -3375,10 +3375,10 @@ dscl . -create /Users/{internal_name} IsHidden 1
     <true/>
 
     <key>StandardOutPath</key>
-    <string>/Library/Logs/{internal_org}/{internal_name}/server/stdout.log</string>
+    <string>/Library/Logs/{internal_org}/{internal_name}/stdout.log</string>
 
     <key>StandardErrorPath</key>
-    <string>/Library/Logs/{internal_org}/{internal_name}/server/stderr.log</string>
+    <string>/Library/Logs/{internal_org}/{internal_name}/stderr.log</string>
 </dict>
 </plist>
 ```
@@ -3388,9 +3388,9 @@ dscl . -create /Users/{internal_name} IsHidden 1
 | Directory | Path | Purpose |
 |-----------|------|---------|
 | Binary | `/usr/local/bin/{project_name}` | Executable |
-| Config | `/Library/Application Support/{internal_org}/{internal_name}/server/` | Configuration files |
-| Data | `/Library/Application Support/{internal_org}/{internal_name}/server/data/` | Application data |
-| Logs | `/Library/Logs/{internal_org}/{internal_name}/server/` | Log files |
+| Config | `/Library/Application Support/{internal_org}/{internal_name}/` | Configuration files |
+| Data | `/Library/Application Support/{internal_org}/{internal_name}/data/` | Application data |
+| Logs | `/Library/Logs/{internal_org}/{internal_name}/` | Log files |
 | launchd plist | `/Library/LaunchDaemons/{plist_name}.plist` | Service definition |
 
 **Go Implementation (macOS):**
@@ -3452,7 +3452,7 @@ func createMacOSServiceUser(name string, id int, homeDir string) error {
 # Create user and group with matching ID
 pw groupadd -n {internal_name} -g {id}
 pw useradd -n {internal_name} -u {id} -g {id} \
-  -d /var/lib/{internal_org}/{internal_name}/server \
+  -d /var/lib/{internal_org}/{internal_name} \
   -s /usr/sbin/nologin \
   -c "{internal_name} service account"
 ```
@@ -3529,16 +3529,16 @@ func installWindowsService() error {
 | Directory | Path | Purpose |
 |-----------|------|---------|
 | Binary | `C:\Program Files\{internal_org}\{internal_name}\` | Executable |
-| Config | `C:\ProgramData\{internal_org}\{internal_name}\server\config\` | Configuration files |
-| Data | `C:\ProgramData\{internal_org}\{internal_name}\server\data\` | Application data |
-| Logs | `C:\ProgramData\{internal_org}\{internal_name}\server\logs\` | Log files |
+| Config | `C:\ProgramData\{internal_org}\{internal_name}\config\` | Configuration files |
+| Data | `C:\ProgramData\{internal_org}\{internal_name}\data\` | Application data |
+| Logs | `C:\ProgramData\{internal_org}\{internal_name}\logs\` | Log files |
 
 ### Home Directory Selection
 
 | Directory | Use When |
 |-----------|----------|
-| Config dir (`/etc/{internal_org}/{internal_name}/server`) | Default - user needs access to config files |
-| Data dir (`/var/lib/{internal_org}/{internal_name}/server`) | When data dir contains user-writable content |
+| Config dir (`/etc/{internal_org}/{internal_name}`) | Default - user needs access to config files |
+| Data dir (`/var/lib/{internal_org}/{internal_name}`) | When data dir contains user-writable content |
 
 **Note:** In system mode, create the service account with `--no-create-home` before creating its home directory. Then create `{data_dir}` and the other required paths and set ownership; do not let account tools create the home directory.
 
@@ -3629,7 +3629,7 @@ The only broker-to-client notification is `{"jsonrpc":"2.0","method":"socket.cha
 
 | Rule | Detail |
 |---|---|
-| Stored | The registry is a file: `--server system`: `/var/lib/{internal_org}/{internal_name}/server/sockets.json` (root, 0600; macOS, BSD and Windows: the system data directory); user scope: `{socket_dir}/registry.json` (0600) |
+| Stored | The registry is a file: `--server system`: `/var/lib/{internal_org}/{internal_name}/sockets.json` (root, 0600; macOS, BSD and Windows: the system data directory); user scope: `{socket_dir}/registry.json` (0600) |
 | Record | User (from the peer credential), `name`, `surface`, `title`, `pid`, `version`, `protocol`, the boot ID, started time and state |
 | Writing | On every register, deregister and title change, before the reply: temporary file, `fsync`, rename, `fsync` of the directory |
 | Start | The holder removes a stale `{internal_name}_server.sock` only after nothing answers it, loads the registry and marks every record `unconfirmed`. It opens no path named in a record |
@@ -3816,6 +3816,17 @@ The broker owns token hashes, so the web child never reads the token store. Afte
 On Windows the service takes the user's token from their logged-on session (`CreateProcessAsUser`); a user with no session cannot be served by the system service, and the service never asks for or stores a password. For this the broker runs as LocalSystem, and the web server child runs under a restricted token.
 
 Restarting or upgrading the service never ends instances: an instance started through a relay is detached into its own session (systemd: `KillMode=process`).
+
+### Accounts, Escalation and Login Environment
+
+**A web session can do what that account can do by logging in, and nothing more.** Root logs in like any other account: a system server on a remote machine must serve it.
+
+| Rule | Detail |
+|---|---|
+| **Account checks** | In System Service Mode the broker checks at every login and before every relay start that the account still exists, that the username still maps to the stored UID or SID, that the account is not expired (Windows: not disabled) and that its login shell is not `nologin` or `false`. A failed check starts nothing, closes that user's relays and is audited; a changed UID or SID also revokes the token. A locked password alone does not fail the check, just as it does not stop an SSH key login |
+| **No escalation by the application** | The application never raises a user's privileges and never asks for, stores or logs an operating-system password. Higher privileges come only from the operating system's own tools run inside an instance (`sudo`, `su`, `doas`), whose prompts are ordinary terminal input and output |
+| **Instances are never confined** | Nothing an instance inherits carries a restriction a login shell would not have: no `NoNewPrivileges`, `RestrictSUIDSGID`, `ProtectSystem`, `ProtectHome`, capability bounding set, seccomp filter or namespace on the service unit of the broker, on the relay or on an instance, so those tools keep working. Confinement applies to the web server child only, which starts no instance |
+| **Login environment** | A relay and every instance it creates start with the environment a login would give that user: `HOME`, `USER`, `LOGNAME` and `SHELL` from the account, the platform's login `PATH`, the system locale, `XDG_RUNTIME_DIR` when it exists, and the home directory as working directory. On Unix the instance is started through the account's login shell, so its profile files apply; the arguments are the binary's own fixed ones, never text from the browser |
 
 ### Security Invariants (System Service Mode)
 
@@ -4811,7 +4822,7 @@ The table lists template-defined names. Exact project-specific runtime credentia
 
 | User Type | Path |
 |-----------|------|
-| Root | `/etc/{internal_org}/{internal_name}/server/server.yml` |
+| Root | `/etc/{internal_org}/{internal_name}/server.yml` |
 | Regular | `~/.config/{internal_org}/{internal_name}/server/server.yml` |
 
 ### Configuration Files (`server.yml`, `server.d/`, `secrets.yml`)
@@ -6177,7 +6188,7 @@ Binary checks:
 | **Username** | `{internal_name}` |
 | **Group** | `{internal_name}` |
 | **Shell** | `/usr/sbin/nologin` (no login) |
-| **Home** | `/var/lib/{internal_org}/{internal_name}/server` |
+| **Home** | `/var/lib/{internal_org}/{internal_name}` |
 | **UID/GID** | Auto-assigned by system |
 | **Type** | System user (UID < 1000 on Linux) |
 
@@ -6185,10 +6196,10 @@ Binary checks:
 
 | Permission | Details |
 |------------|---------|
-| Read/write config | `/etc/{internal_org}/{internal_name}/server/` |
-| Read/write data | `/var/lib/{internal_org}/{internal_name}/server/` |
-| Read/write cache | `/var/cache/{internal_org}/{internal_name}/server/` |
-| Read/write logs | `/var/log/{internal_org}/{internal_name}/server/` |
+| Read/write config | `/etc/{internal_org}/{internal_name}/` |
+| Read/write data | `/var/lib/{internal_org}/{internal_name}/` |
+| Read/write cache | `/var/cache/{internal_org}/{internal_name}/` |
+| Read/write logs | `/var/log/{internal_org}/{internal_name}/` |
 | Read/write backups | `/mnt/Backups/{internal_org}/{internal_name}/` (if writable, else `{data_dir}/backup/`) |
 | Use bound sockets | Inherited from root before privilege drop |
 | Bind ports >= 1024 | New sockets after privilege drop |
@@ -6212,18 +6223,18 @@ Binary checks:
 
 ```bash
 # Binary sets these during startup as root
-chown -R {internal_name}:{internal_name} /etc/{internal_org}/{internal_name}/server/
-chown -R {internal_name}:{internal_name} /var/lib/{internal_org}/{internal_name}/server/
-chown -R {internal_name}:{internal_name} /var/cache/{internal_org}/{internal_name}/server/
-chown -R {internal_name}:{internal_name} /var/log/{internal_org}/{internal_name}/server/
+chown -R {internal_name}:{internal_name} /etc/{internal_org}/{internal_name}/
+chown -R {internal_name}:{internal_name} /var/lib/{internal_org}/{internal_name}/
+chown -R {internal_name}:{internal_name} /var/cache/{internal_org}/{internal_name}/
+chown -R {internal_name}:{internal_name} /var/log/{internal_org}/{internal_name}/
 
 # Permissions
-chmod 755 /etc/{internal_org}/{internal_name}/server/
-chmod 700 /etc/{internal_org}/{internal_name}/server/security/
-chmod 700 /etc/{internal_org}/{internal_name}/server/ssl/
-chmod 755 /var/lib/{internal_org}/{internal_name}/server/
-chmod 755 /var/cache/{internal_org}/{internal_name}/server/
-chmod 755 /var/log/{internal_org}/{internal_name}/server/
+chmod 755 /etc/{internal_org}/{internal_name}/
+chmod 700 /etc/{internal_org}/{internal_name}/security/
+chmod 700 /etc/{internal_org}/{internal_name}/ssl/
+chmod 755 /var/lib/{internal_org}/{internal_name}/
+chmod 755 /var/cache/{internal_org}/{internal_name}/
+chmod 755 /var/log/{internal_org}/{internal_name}/
 ```
 
 **User creation:** See PART 4 for platform-specific user creation commands (Linux `useradd`, macOS `dscl`, FreeBSD `pw`).
@@ -8414,7 +8425,7 @@ Every outbound HTTP request a binary makes (remote URL fetches, webhooks, databa
 
 **Hardcode `{project_name}` for internal identifiers (never changes):**
 - User-Agent header (identifies binary type to server)
-- Default paths (`/etc/{internal_org}/{internal_name}/server/`)
+- Default paths (`/etc/{internal_org}/{internal_name}/`)
 - Config keys, database tables, API identifiers
 
 **Get actual binary name:**
@@ -8762,16 +8773,16 @@ Exit Codes (0 success, 1 error, 2 usage; the codes above 2 this binary can retur
 
 | Flag | Type | Default (Linux root) | Default (Linux user) |
 |------|------|----------------------|----------------------|
-| `--config` | Directory | `/etc/{internal_org}/{internal_name}/server/` | `~/.config/{internal_org}/{internal_name}/server/` |
-| `--data` | Directory | `/var/lib/{internal_org}/{internal_name}/server/` | `~/.local/share/{internal_org}/{internal_name}/server/` |
-| `--cache` | Directory | `/var/cache/{internal_org}/{internal_name}/server/` | `~/.cache/{internal_org}/{internal_name}/server/` |
-| `--log` | Directory | `/var/log/{internal_org}/{internal_name}/server/` | `~/.local/log/{internal_org}/{internal_name}/server/` |
+| `--config` | Directory | `/etc/{internal_org}/{internal_name}/` | `~/.config/{internal_org}/{internal_name}/server/` |
+| `--data` | Directory | `/var/lib/{internal_org}/{internal_name}/` | `~/.local/share/{internal_org}/{internal_name}/server/` |
+| `--cache` | Directory | `/var/cache/{internal_org}/{internal_name}/` | `~/.cache/{internal_org}/{internal_name}/server/` |
+| `--log` | Directory | `/var/log/{internal_org}/{internal_name}/` | `~/.local/log/{internal_org}/{internal_name}/server/` |
 | `--backup` | Directory | `/mnt/Backups/{internal_org}/{internal_name}/` (if writable, else `{data_dir}/backup/`) | `/mnt/Backups/{internal_org}/{internal_name}/` if writable, else `~/.local/share/Backups/{internal_org}/{internal_name}/` |
 | `--pid` | File | `/var/run/{internal_org}/{internal_name}/{internal_name}.pid` | `~/.local/share/{internal_org}/{internal_name}/server/{internal_name}.pid` |
 
 **Note:** `--backup` prefers the system backup dir if writable. Fallback is mode-aware: system mode (started as root) falls back to `{data_dir}/backup/` — never a `$HOME`-derived path; user mode falls back to the user dir. See `GetBackupDir()` in PART 8. That choice is the primary `{backup_dir}`; when it is unavailable later, backups go to `{data_dir}/backup/` and are synced back ("Backup Directory Fallback", PART 21).
 
-**Directory mode is locked at process start.** System vs user paths are decided ONCE from the EUID at startup, before any privilege drop, and cached for the process lifetime. Never resolve `~` or `$HOME` after the privilege drop — the service account's HOME points at `{data_dir}` (e.g. `/var/lib/{internal_org}/{internal_name}/server`), so a late `$HOME` lookup nests user-style paths like `.local/share/Backups/` inside the system data dir.
+**Directory mode is locked at process start.** System vs user paths are decided ONCE from the EUID at startup, before any privilege drop, and cached for the process lifetime. Never resolve `~` or `$HOME` after the privilege drop — the service account's HOME points at `{data_dir}` (e.g. `/var/lib/{internal_org}/{internal_name}`), so a late `$HOME` lookup nests user-style paths like `.local/share/Backups/` inside the system data dir.
 
 ### Startup Never Fails (Degrade, Never Exit)
 
@@ -10646,7 +10657,7 @@ var startedElevated = isElevated()
 // System mode (startedElevated): system backup dir if writable, else
 // {data_dir}/backup/ — NEVER a $HOME-derived path. Service accounts have
 // HOME set to {data_dir}, so a $HOME fallback would nest user-style dirs
-// inside /var/lib/{internal_org}/{internal_name}/server/.
+// inside /var/lib/{internal_org}/{internal_name}/.
 // User mode: system backup dir if writable, else user backup dir.
 // A default recorded by an earlier backup wins over the choice below (PART 20 "Backup Directory Fallback")
 func GetBackupDir(flagValue string, dataDir string) string {
@@ -34901,11 +34912,11 @@ KillMode=process
 # A leading "-" makes a path OPTIONAL, so a path that does not exist yet never fails the namespace setup.
 # ExecStartPre runs with the "+" prefix (full privileges, OUTSIDE the sandbox) and creates the missing directories BEFORE the sandbox applies.
 # A project whose effective config moves {db_dir} or {backup_dir} elsewhere gets that path added here by the service installer, in the same "-" form.
-ExecStartPre=+/usr/bin/install -d -m 0755 /etc/{internal_org}/{internal_name}/server /var/lib/{internal_org}/{internal_name}/server /var/cache/{internal_org}/{internal_name}/server /var/log/{internal_org}/{internal_name}/server /var/run/{internal_org}/{internal_name}
-ReadWritePaths=-/etc/{internal_org}/{internal_name}/server
-ReadWritePaths=-/var/lib/{internal_org}/{internal_name}/server
-ReadWritePaths=-/var/cache/{internal_org}/{internal_name}/server
-ReadWritePaths=-/var/log/{internal_org}/{internal_name}/server
+ExecStartPre=+/usr/bin/install -d -m 0755 /etc/{internal_org}/{internal_name} /var/lib/{internal_org}/{internal_name} /var/cache/{internal_org}/{internal_name} /var/log/{internal_org}/{internal_name} /var/run/{internal_org}/{internal_name}
+ReadWritePaths=-/etc/{internal_org}/{internal_name}
+ReadWritePaths=-/var/lib/{internal_org}/{internal_name}
+ReadWritePaths=-/var/cache/{internal_org}/{internal_name}
+ReadWritePaths=-/var/log/{internal_org}/{internal_name}
 ReadWritePaths=-/var/run/{internal_org}/{internal_name}
 ReadWritePaths=-/mnt/Backups/{internal_org}/{internal_name}
 # The binary's directory: the update flow replaces the binary in place
@@ -34939,8 +34950,8 @@ command_args="--server system"
 # supervisor PID there and the server would find it and exit "already running"
 pidfile="/var/run/{internal_org}-{internal_name}.pid"
 command_background=true
-output_log="/var/log/{internal_org}/{internal_name}/server/server.log"
-error_log="/var/log/{internal_org}/{internal_name}/server/error.log"
+output_log="/var/log/{internal_org}/{internal_name}/server.log"
+error_log="/var/log/{internal_org}/{internal_name}/error.log"
 
 depend() {
     need net
@@ -34953,7 +34964,7 @@ start_pre() {
     checkpath -d -m 0755 /var/run/{internal_org}
     checkpath -d -m 0755 /var/log/{internal_org}
     checkpath -d -m 0755 -o {internal_name}:{internal_name} /var/run/{internal_org}/{internal_name}
-    checkpath -d -m 0755 -o {internal_name}:{internal_name} /var/log/{internal_org}/{internal_name}/server
+    checkpath -d -m 0755 -o {internal_name}:{internal_name} /var/log/{internal_org}/{internal_name}
 }
 ```
 
@@ -34995,7 +35006,7 @@ DAEMON=/usr/local/bin/{project_name}
 DAEMON_USER={internal_name}
 # The supervisor's pid file (start-stop-daemon --make-pidfile): NOT the server's own PID file (/var/run/{internal_org}/{internal_name}/{internal_name}.pid)
 PIDFILE=/var/run/{internal_org}-{internal_name}.pid
-LOGFILE=/var/log/{internal_org}/{internal_name}/server/server.log
+LOGFILE=/var/log/{internal_org}/{internal_name}/server.log
 
 case "$1" in
     start)
@@ -35077,7 +35088,7 @@ exec /usr/local/bin/{project_name} --server system 2>&1
 **log/run script:**
 ```bash
 #!/bin/sh
-exec svlogd -tt /var/log/{internal_org}/{internal_name}/server
+exec svlogd -tt /var/log/{internal_org}/{internal_name}
 ```
 
 The service is enabled by linking it into the scan directory of the running system `runsvdir`: that process's first non-option argument (`/proc/{pid}/cmdline`), or, when it cannot be read, the first of `/var/service`, `/etc/service` and `/service` that exists. `{scandir}` below is that directory. Both `run` scripts are mode `0755`.
@@ -35110,7 +35121,7 @@ exec /usr/local/bin/{project_name} --server system 2>&1
 **log/run script:**
 ```bash
 #!/bin/sh
-exec s6-log n10 s1000000 /var/log/{internal_org}/{internal_name}/server
+exec s6-log n10 s1000000 /var/log/{internal_org}/{internal_name}
 ```
 
 | Action | Commands |
@@ -35149,7 +35160,7 @@ start_precmd="{internal_name}_prestart"
 # /var/run is cleared at boot, so create the per-service directories before every start
 {internal_name}_prestart()
 {
-    install -d -m 0755 /var/run/{internal_org}/{internal_name} /var/log/{internal_org}/{internal_name}/server
+    install -d -m 0755 /var/run/{internal_org}/{internal_name} /var/log/{internal_org}/{internal_name}
 }
 
 load_rc_config $name
@@ -35178,9 +35189,9 @@ run_rc_command "$1"
     <key>KeepAlive</key>
     <true/>
     <key>StandardOutPath</key>
-    <string>/Library/Logs/{internal_org}/{internal_name}/server/stdout.log</string>
+    <string>/Library/Logs/{internal_org}/{internal_name}/stdout.log</string>
     <key>StandardErrorPath</key>
-    <string>/Library/Logs/{internal_org}/{internal_name}/server/stderr.log</string>
+    <string>/Library/Logs/{internal_org}/{internal_name}/stderr.log</string>
 </dict>
 </plist>
 ```
@@ -37311,7 +37322,7 @@ incus launch images:debian/trixie "$INSTANCE" -c limits.cpu=2 -c limits.memory=6
 
 # Push binary and test data
 incus file push $PROJECT_TMP_DIR/go/bin/{project_name} ${INSTANCE}/usr/local/bin/
-incus exec ${INSTANCE} -- mkdir -p /etc/{internal_org}/{internal_name}/server /var/lib/{internal_org}/{internal_name}/server
+incus exec ${INSTANCE} -- mkdir -p /etc/{internal_org}/{internal_name} /var/lib/{internal_org}/{internal_name}
 
 # Test
 incus exec ${INSTANCE} -- {project_name} --help
