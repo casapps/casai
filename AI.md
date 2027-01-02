@@ -1,4 +1,4 @@
-# {PROJECT_NAME} GO HYBRID Specification - 0.0.202701021109
+# {PROJECT_NAME} GO HYBRID Specification - 0.0.202701021130
 
 **Name**: {project_name}
 
@@ -2211,7 +2211,7 @@ The cache backends are exactly the `db.cache.type` values (`none`, `memory`, `va
 | Purpose | Library | Notes |
 |---------|---------|-------|
 | **Router** | `github.com/go-chi/chi/v5` | Lightweight, stdlib compatible |
-| **OpenPGP** | `github.com/ProtonMail/go-crypto/openpgp` | Security-report keypair (PART 11): Ed25519 + Curve25519 generation, signing and encryption; the maintained fork of the frozen `golang.org/x/crypto/openpgp` |
+| **OpenPGP** | `github.com/ProtonMail/go-crypto/openpgp` | Security PGP keypair (PART 11): Ed25519 + Curve25519 generation, signing and encryption; the maintained fork of the frozen `golang.org/x/crypto/openpgp` |
 | **WebSocket** | `github.com/gorilla/websocket` | WebSocket support |
 | **CORS** | `github.com/rs/cors` | CORS middleware |
 
@@ -2459,17 +2459,17 @@ Before proceeding, confirm you understand:
 | Type | Path |
 |------|------|
 | Binary | `/usr/local/bin/{project_name}` |
-| Config | `/etc/{internal_org}/{internal_name}/` |
-| Config File | `/etc/{internal_org}/{internal_name}/server.yml` |
-| Data | `/var/lib/{internal_org}/{internal_name}/` |
-| Cache | `/var/cache/{internal_org}/{internal_name}/` |
-| Logs | `/var/log/{internal_org}/{internal_name}/` |
-| Log File | `/var/log/{internal_org}/{internal_name}/server.log` |
+| Config | `/etc/{internal_org}/{internal_name}/server/` |
+| Config File | `/etc/{internal_org}/{internal_name}/server/server.yml` |
+| Data | `/var/lib/{internal_org}/{internal_name}/server/` |
+| Cache | `/var/cache/{internal_org}/{internal_name}/server/` |
+| Logs | `/var/log/{internal_org}/{internal_name}/server/` |
+| Log File | `/var/log/{internal_org}/{internal_name}/server/server.log` |
 | Backup | `/mnt/Backups/{internal_org}/{internal_name}/` |
 | PID File | `/var/run/{internal_org}/{internal_name}/{internal_name}.pid` |
-| SSL | `/etc/{internal_org}/{internal_name}/ssl/` (letsencrypt/, local/) |
-| Security | `/var/lib/{internal_org}/{internal_name}/security/` (geoip/, blocklists/, cve/, trivy/) |
-| SQLite DB | `/var/lib/{internal_org}/{internal_name}/db/` (server.db) |
+| SSL | `/etc/{internal_org}/{internal_name}/server/ssl/` (letsencrypt/, local/) |
+| Security | `/var/lib/{internal_org}/{internal_name}/server/security/` (geoip/, blocklists/, cve/, trivy/) |
+| SQLite DB | `/var/lib/{internal_org}/{internal_name}/server/db/` (server.db) |
 | Service | `/etc/systemd/system/{internal_name}.service` |
 
 ### User (non-privileged)
@@ -2498,17 +2498,17 @@ Before proceeding, confirm you understand:
 | Type | Path |
 |------|------|
 | Binary | `/usr/local/bin/{project_name}` |
-| Config | `/Library/Application Support/{internal_org}/{internal_name}/` |
-| Config File | `/Library/Application Support/{internal_org}/{internal_name}/server.yml` |
-| Data | `/Library/Application Support/{internal_org}/{internal_name}/data/` |
-| Cache | `/Library/Caches/{internal_org}/{internal_name}/` |
-| Logs | `/Library/Logs/{internal_org}/{internal_name}/` |
-| Log File | `/Library/Logs/{internal_org}/{internal_name}/server.log` |
+| Config | `/Library/Application Support/{internal_org}/{internal_name}/server/` |
+| Config File | `/Library/Application Support/{internal_org}/{internal_name}/server/server.yml` |
+| Data | `/Library/Application Support/{internal_org}/{internal_name}/server/data/` |
+| Cache | `/Library/Caches/{internal_org}/{internal_name}/server/` |
+| Logs | `/Library/Logs/{internal_org}/{internal_name}/server/` |
+| Log File | `/Library/Logs/{internal_org}/{internal_name}/server/server.log` |
 | Backup | `/Library/Backups/{internal_org}/{internal_name}/` |
 | PID File | `/var/run/{internal_org}/{internal_name}/{internal_name}.pid` |
-| SSL | `/Library/Application Support/{internal_org}/{internal_name}/ssl/` (letsencrypt/, local/) |
-| Security | `/Library/Application Support/{internal_org}/{internal_name}/data/security/` (geoip/, blocklists/, cve/, trivy/) |
-| SQLite DB | `/Library/Application Support/{internal_org}/{internal_name}/data/db/` (server.db) |
+| SSL | `/Library/Application Support/{internal_org}/{internal_name}/server/ssl/` (letsencrypt/, local/) |
+| Security | `/Library/Application Support/{internal_org}/{internal_name}/server/data/security/` (geoip/, blocklists/, cve/, trivy/) |
+| SQLite DB | `/Library/Application Support/{internal_org}/{internal_name}/server/data/db/` (server.db) |
 | Service | `/Library/LaunchDaemons/{plist_name}.plist` |
 
 ### User (non-privileged)
@@ -2538,17 +2538,17 @@ Before proceeding, confirm you understand:
 | Type | Path |
 |------|------|
 | Binary | `/usr/local/bin/{project_name}` |
-| Config | `/usr/local/etc/{internal_org}/{internal_name}/` |
-| Config File | `/usr/local/etc/{internal_org}/{internal_name}/server.yml` |
-| Data | `/var/db/{internal_org}/{internal_name}/` |
-| Cache | `/var/cache/{internal_org}/{internal_name}/` |
-| Logs | `/var/log/{internal_org}/{internal_name}/` |
-| Log File | `/var/log/{internal_org}/{internal_name}/server.log` |
+| Config | `/usr/local/etc/{internal_org}/{internal_name}/server/` |
+| Config File | `/usr/local/etc/{internal_org}/{internal_name}/server/server.yml` |
+| Data | `/var/db/{internal_org}/{internal_name}/server/` |
+| Cache | `/var/cache/{internal_org}/{internal_name}/server/` |
+| Logs | `/var/log/{internal_org}/{internal_name}/server/` |
+| Log File | `/var/log/{internal_org}/{internal_name}/server/server.log` |
 | Backup | `/var/backups/{internal_org}/{internal_name}/` |
 | PID File | `/var/run/{internal_org}/{internal_name}/{internal_name}.pid` |
-| SSL | `/usr/local/etc/{internal_org}/{internal_name}/ssl/` (letsencrypt/, local/) |
-| Security | `/var/db/{internal_org}/{internal_name}/security/` (geoip/, blocklists/, cve/, trivy/) |
-| SQLite DB | `/var/db/{internal_org}/{internal_name}/db/` (server.db) |
+| SSL | `/usr/local/etc/{internal_org}/{internal_name}/server/ssl/` (letsencrypt/, local/) |
+| Security | `/var/db/{internal_org}/{internal_name}/server/security/` (geoip/, blocklists/, cve/, trivy/) |
+| SQLite DB | `/var/db/{internal_org}/{internal_name}/server/db/` (server.db) |
 | Service | `/usr/local/etc/rc.d/{internal_name}` |
 
 ### User (non-privileged)
@@ -2577,16 +2577,16 @@ Before proceeding, confirm you understand:
 | Type | Path |
 |------|------|
 | Binary | `C:\Program Files\{internal_org}\{internal_name}\{project_name}.exe` |
-| Config | `%ProgramData%\{internal_org}\{internal_name}\` |
-| Config File | `%ProgramData%\{internal_org}\{internal_name}\server.yml` |
-| Data | `%ProgramData%\{internal_org}\{internal_name}\data\` |
-| Cache | `%ProgramData%\{internal_org}\{internal_name}\cache\` |
-| Logs | `%ProgramData%\{internal_org}\{internal_name}\logs\` |
-| Log File | `%ProgramData%\{internal_org}\{internal_name}\logs\server.log` |
+| Config | `%ProgramData%\{internal_org}\{internal_name}\server\` |
+| Config File | `%ProgramData%\{internal_org}\{internal_name}\server\server.yml` |
+| Data | `%ProgramData%\{internal_org}\{internal_name}\server\data\` |
+| Cache | `%ProgramData%\{internal_org}\{internal_name}\server\cache\` |
+| Logs | `%ProgramData%\{internal_org}\{internal_name}\server\logs\` |
+| Log File | `%ProgramData%\{internal_org}\{internal_name}\server\logs\server.log` |
 | Backup | `%ProgramData%\Backups\{internal_org}\{internal_name}\` |
-| SSL | `%ProgramData%\{internal_org}\{internal_name}\ssl\` (letsencrypt\, local\) |
-| Security | `%ProgramData%\{internal_org}\{internal_name}\data\security\` (geoip\, blocklists\, cve\, trivy\) |
-| SQLite DB | `%ProgramData%\{internal_org}\{internal_name}\data\db\` (server.db) |
+| SSL | `%ProgramData%\{internal_org}\{internal_name}\server\ssl\` (letsencrypt\, local\) |
+| Security | `%ProgramData%\{internal_org}\{internal_name}\server\data\security\` (geoip\, blocklists\, cve\, trivy\) |
+| SQLite DB | `%ProgramData%\{internal_org}\{internal_name}\server\data\db\` (server.db) |
 | Service | Windows Service Manager |
 
 ### User (non-privileged)
@@ -2640,7 +2640,7 @@ volumes:
 
 **The server and the CLI (CLI, TUI, GUI and the signed-in web UI) never share a configuration file, data directory, cache or log.** Server means whatever serves `{internal_name}_server.sock` and the web UI, whichever process that is.
 
-In every path of this specification, `{config_dir}`, `{data_dir}`, `{cache_dir}` and `{log_dir}` are the directories of the side the text is about. For the server, `--server system` uses the privileged tables above (Docker: the Docker table), and `--server user` and `{project_name}-agent` use a `server/` folder inside the user's directories (the User tables above). CLI-side paths are written `{cli_config_dir}`, `{cli_data_dir}`, `{cli_log_dir}` and `{socket_dir}`. The CLI side always uses the user's directories, root and Administrator included, and never writes a system path.
+In every path of this specification, `{config_dir}`, `{data_dir}`, `{cache_dir}` and `{log_dir}` are the directories of the side the text is about. For the server, `--server system` uses a `server/` folder inside the system directories (the privileged tables above), and `--server user` and `{project_name}-agent` use a `server/` folder inside the user's directories (the User tables above). A container holds only the server and uses the Docker table as it is. CLI-side paths are written `{cli_config_dir}`, `{cli_data_dir}`, `{cli_log_dir}` and `{socket_dir}`. The CLI side always uses the user's directories, root and Administrator included, and never writes a system path.
 
 | Name | Linux and BSD | macOS | Windows |
 |------|---------------|-------|---------|
@@ -3057,10 +3057,6 @@ setup-token                           - Rotate the pending first-run token
 pgp export private | import | delete  - Security keypair operations
                                         server.operator_token OR root, typed action phrase and reason; every use is audited
 
-security list | show | export | update TRACKING_ID ...
-                                      - Manage security reports (list/show print metadata only, export writes the encrypted message to a file)
-                                        server.operator_token OR root
-
 secret rotate {name}                  - Rotate installation_secret or encryption_key (the only two with a manual rotation)
                                         server.operator_token OR root; both need a typed confirmation
 
@@ -3170,7 +3166,7 @@ Current:
 | UID/GID | **Must match** for an account the application creates (same value for UID and GID). An existing account named `{internal_name}` with IDs in the range is reused as it is even when its UID and GID differ; its IDs are never changed |
 | UID/GID Range | **200-899** (safe system range, avoids well-known service IDs) |
 | Shell | `/sbin/nologin` or `/usr/sbin/nologin` |
-| Home | Data directory (`/var/lib/{internal_org}/{internal_name}`), which is `{data_dir}` |
+| Home | Data directory (`/var/lib/{internal_org}/{internal_name}/server`), which is `{data_dir}` |
 | Type | System user (no password, no login) |
 | Gecos | `{internal_name} service account` |
 
@@ -3284,7 +3280,7 @@ groupadd --system --gid {id} {internal_name}
 
 # Create user with matching UID, same primary group
 useradd --system --uid {id} --gid {id} \
-  --home-dir /var/lib/{internal_org}/{internal_name} --no-create-home \
+  --home-dir /var/lib/{internal_org}/{internal_name}/server --no-create-home \
   --shell /sbin/nologin \
   --comment "{internal_name} service account" \
   {internal_name}
@@ -3294,7 +3290,7 @@ useradd --system --uid {id} --gid {id} \
 
 ```bash
 addgroup -S -g {id} {internal_name}
-adduser -S -D -H -u {id} -G {internal_name} -h /var/lib/{internal_org}/{internal_name} -s /sbin/nologin -g "{internal_name} service account" {internal_name}
+adduser -S -D -H -u {id} -G {internal_name} -h /var/lib/{internal_org}/{internal_name}/server -s /sbin/nologin -g "{internal_name} service account" {internal_name}
 ```
 
 **Selection:** the binary uses the account tools of the platform it runs on (`useradd`/`groupadd` when present, otherwise BusyBox `adduser`/`addgroup`, `dscl` on macOS, `pw` on FreeBSD). These tools are part of each platform's base system, not a dependency of the project, so the "no runtime dependencies" rule is unaffected; a platform with none of them gets exit `69` and a reason on stderr, never a silent skip.
@@ -3347,7 +3343,7 @@ dscl . -create /Users/{internal_name} UniqueID {id}
 dscl . -create /Users/{internal_name} PrimaryGroupID {id}
 dscl . -create /Users/{internal_name} UserShell /usr/bin/false
 dscl . -create /Users/{internal_name} RealName "{internal_name} service account"
-dscl . -create /Users/{internal_name} NFSHomeDirectory /Library/Application Support/{internal_org}/{internal_name}/data
+dscl . -create /Users/{internal_name} NFSHomeDirectory /Library/Application Support/{internal_org}/{internal_name}/server/data
 dscl . -create /Users/{internal_name} Password "*"
 
 # Hide user from login window
@@ -3379,10 +3375,10 @@ dscl . -create /Users/{internal_name} IsHidden 1
     <true/>
 
     <key>StandardOutPath</key>
-    <string>/Library/Logs/{internal_org}/{internal_name}/stdout.log</string>
+    <string>/Library/Logs/{internal_org}/{internal_name}/server/stdout.log</string>
 
     <key>StandardErrorPath</key>
-    <string>/Library/Logs/{internal_org}/{internal_name}/stderr.log</string>
+    <string>/Library/Logs/{internal_org}/{internal_name}/server/stderr.log</string>
 </dict>
 </plist>
 ```
@@ -3392,9 +3388,9 @@ dscl . -create /Users/{internal_name} IsHidden 1
 | Directory | Path | Purpose |
 |-----------|------|---------|
 | Binary | `/usr/local/bin/{project_name}` | Executable |
-| Config | `/Library/Application Support/{internal_org}/{internal_name}/` | Configuration files |
-| Data | `/Library/Application Support/{internal_org}/{internal_name}/data/` | Application data |
-| Logs | `/Library/Logs/{internal_org}/{internal_name}/` | Log files |
+| Config | `/Library/Application Support/{internal_org}/{internal_name}/server/` | Configuration files |
+| Data | `/Library/Application Support/{internal_org}/{internal_name}/server/data/` | Application data |
+| Logs | `/Library/Logs/{internal_org}/{internal_name}/server/` | Log files |
 | launchd plist | `/Library/LaunchDaemons/{plist_name}.plist` | Service definition |
 
 **Go Implementation (macOS):**
@@ -3456,7 +3452,7 @@ func createMacOSServiceUser(name string, id int, homeDir string) error {
 # Create user and group with matching ID
 pw groupadd -n {internal_name} -g {id}
 pw useradd -n {internal_name} -u {id} -g {id} \
-  -d /var/lib/{internal_org}/{internal_name} \
+  -d /var/lib/{internal_org}/{internal_name}/server \
   -s /usr/sbin/nologin \
   -c "{internal_name} service account"
 ```
@@ -3533,16 +3529,16 @@ func installWindowsService() error {
 | Directory | Path | Purpose |
 |-----------|------|---------|
 | Binary | `C:\Program Files\{internal_org}\{internal_name}\` | Executable |
-| Config | `C:\ProgramData\{internal_org}\{internal_name}\config\` | Configuration files |
-| Data | `C:\ProgramData\{internal_org}\{internal_name}\data\` | Application data |
-| Logs | `C:\ProgramData\{internal_org}\{internal_name}\logs\` | Log files |
+| Config | `C:\ProgramData\{internal_org}\{internal_name}\server\config\` | Configuration files |
+| Data | `C:\ProgramData\{internal_org}\{internal_name}\server\data\` | Application data |
+| Logs | `C:\ProgramData\{internal_org}\{internal_name}\server\logs\` | Log files |
 
 ### Home Directory Selection
 
 | Directory | Use When |
 |-----------|----------|
-| Config dir (`/etc/{internal_org}/{internal_name}`) | Default - user needs access to config files |
-| Data dir (`/var/lib/{internal_org}/{internal_name}`) | When data dir contains user-writable content |
+| Config dir (`/etc/{internal_org}/{internal_name}/server`) | Default - user needs access to config files |
+| Data dir (`/var/lib/{internal_org}/{internal_name}/server`) | When data dir contains user-writable content |
 
 **Note:** In system mode, create the service account with `--no-create-home` before creating its home directory. Then create `{data_dir}` and the other required paths and set ownership; do not let account tools create the home directory.
 
@@ -3633,7 +3629,7 @@ The only broker-to-client notification is `{"jsonrpc":"2.0","method":"socket.cha
 
 | Rule | Detail |
 |---|---|
-| Stored | The registry is a file: `--server system`: `/var/lib/{internal_org}/{internal_name}/sockets.json` (root, 0600; macOS, BSD and Windows: the system data directory); user scope: `{socket_dir}/registry.json` (0600) |
+| Stored | The registry is a file: `--server system`: `/var/lib/{internal_org}/{internal_name}/server/sockets.json` (root, 0600; macOS, BSD and Windows: the system data directory); user scope: `{socket_dir}/registry.json` (0600) |
 | Record | User (from the peer credential), `name`, `surface`, `title`, `pid`, `version`, `protocol`, the boot ID, started time and state |
 | Writing | On every register, deregister and title change, before the reply: temporary file, `fsync`, rename, `fsync` of the directory |
 | Start | The holder removes a stale `{internal_name}_server.sock` only after nothing answers it, loads the registry and marks every record `unconfirmed`. It opens no path named in a record |
@@ -4527,10 +4523,7 @@ db:
 | `api_tokens` / `srv_api_tokens` | Owner primary and linked API tokens |
 | `health_request_totals` / `srv_health_request_totals` | Persisted lifetime HTTP request count |
 | `health_request_buckets` / `srv_health_request_buckets` | Persisted per-hour request counts used by health |
-| `security_reports` / `srv_security_reports` | Encrypted disclosure reports and triage state |
-| `security_thanks` / `srv_security_thanks` | Public acknowledgements for disclosed reports |
 | `security_pgp_key_metadata` / `srv_security_pgp_key_metadata` | Project PGP key lifecycle metadata |
-| `captcha_challenges` / `srv_captcha_challenges` | Single-use anti-abuse challenge hashes and expiries |
 
 **Core user tables (`users.db` in SQLite, `usr_` prefix remotely):**
 
@@ -4818,7 +4811,7 @@ The table lists template-defined names. Exact project-specific runtime credentia
 
 | User Type | Path |
 |-----------|------|
-| Root | `/etc/{internal_org}/{internal_name}/server.yml` |
+| Root | `/etc/{internal_org}/{internal_name}/server/server.yml` |
 | Regular | `~/.config/{internal_org}/{internal_name}/server/server.yml` |
 
 ### Configuration Files (`server.yml`, `server.d/`, `secrets.yml`)
@@ -5145,7 +5138,6 @@ These keys, `mfa.*` and `server.admin_path` exist only when the project has the 
 | `security.ip_block.max_duration` | `7d` | minutes | Longest a repeat offender is blocked |
 | `security.allowlist` | `[]` | | IPs and CIDR ranges that skip blocklists, country rules and rate limits; entries are `cidr` with an optional `description`, or a bare string ("Allowlist", PART 12) |
 | `security.encryption_key` | `""` | | Key that encrypts stored secrets (base64, 32 bytes); generated at first run, never edited by hand (secret) |
-| `security.reports.retention` | `365d` | days | How long closed security reports are kept |
 | `mfa.admin_required` | `false` | | Admins must use two-factor login |
 | `mfa.methods` | `[totp, passkey]` | | Second factors offered: `totp`, `passkey`, at least one |
 
@@ -5300,11 +5292,6 @@ An option of one standard, such as a GDPR region allow-list, is not a template k
 
 | Key | Default | Bare number | Description |
 |-----|---------|-------------|-------------|
-| `page.contact.enabled` | `true` | | Show the public report form (security, abuse, DMCA, privacy) |
-| `page.contact.captcha.provider` | `simple` | | `simple`, `recaptcha` or `hcaptcha` |
-| `page.contact.captcha.site_key` | `""` | | Public key from the captcha service |
-| `page.contact.captcha.secret_key` | `""` | | Secret key from the captcha service (secret) |
-| `page.contact.success_message` | `"Thank you for your message. We'll respond soon."` | | Message after the form is sent |
 | `page.help.content` | `""` | | Help page text (Markdown) |
 | `i18n.default_language` | `en` | | Language when the visitor has no preference |
 | `i18n.available_languages` | `[en, es, fr, de, it, ar]` plus every embedded extra locale | | Languages offered; the six required ones cannot be removed, and every extra locale the project embeds is added |
@@ -5413,7 +5400,6 @@ These values are constants in code, never settings. A key of this name in a conf
 | Audit log | every event category is recorded (authentication, configuration, security, tokens, users, backup, server, cluster); the per-token usage events are off |
 | Loki | batch 1000 lines, flush every 1 s, queue 10,000, the `service` label is `{project_name}` |
 | CSP | no operator additions: the policy comes from the declared third-party services, the tracking provider and the resolved hosts |
-| Contact antispam | per IP 5, per email 3, all senders 60 per 1 h, minimum fill time 3 s, form token valid 12 h, at most 10 links, markup rejected, 3 strikes for a 24 h ban, review 2 to 900 s, duplicate window 24 h |
 | Breach and abuse detection | the thresholds of "Detection Configuration" tables, always on |
 | Cookie consent | the banner shows until acknowledged; "Manage Preferences" is always offered; button and link texts come from the translation catalog, and essential cookies are always on |
 | Database pool | `db.pool.*` only; there is no second set of pool keys |
@@ -5481,10 +5467,10 @@ These values are constants in code, never settings. A key of this name in a conf
 
 | Rule | Behavior |
 |------|----------|
-| **Keys** | Only these, for every one the project has: `server.operator_token`; `security.encryption_key` and `security.encryption_key_version`; `notify.email.smtp.password`; `db.cache.password`; `builds.egress_proxy_token`; `db.password` and `db.token`; `db.url` and `db.cache.url` (each only while the URL carries a credential); `page.contact.captcha.secret_key`; `ssl.letsencrypt.dns.credentials` (every entry except `DNSUPDATE_TSIG_FILE`, a file path that is no credential and stays in `server.yml` or a drop-in; found in `secrets.yml` it is a non-credential key, ignored with the one warning at the end of this row); `backup.encryption.password`; `metric.{prometheus,grafana}.token` and `metric.loki.status_token`; `metric.loki.push_token`, `metric.loki.user` and `metric.loki.password`; every webhook URL `contact.{role}.webhooks.{transport}` and its `contact.{role}.webhooks.{transport}_secret`; `webhooks.{provider}.secret` for each provider of a one-per-provider inbound receiver that IDEA.md names ("Inbound webhooks"); and every PROJECT-SPECIFIC server-level credential (a billing provider key, a notification channel token, an OAuth client secret, a third-party API key) under its own dotted key, which the project lists as a secret key in IDEA.md `## Business logic`, so it gets every rule of this table. `secrets.yml` holds SERVER settings only: credentials that belong to a user or an organization (their tokens, their own webhooks and channel settings) are never in it; they live in the database, encrypted at rest (PART 11). `token.*` is token policy, not a secret. Every other key may live in `server.yml` or any drop-in ("Configuration Files"); a non-credential key found in `secrets.yml` is ignored with ONE warning naming it (it never overrides a drop-in or `server.yml`) and is left in the file for the operator to move |
+| **Keys** | Only these, for every one the project has: `server.operator_token`; `security.encryption_key` and `security.encryption_key_version`; `notify.email.smtp.password`; `db.cache.password`; `builds.egress_proxy_token`; `db.password` and `db.token`; `db.url` and `db.cache.url` (each only while the URL carries a credential); `ssl.letsencrypt.dns.credentials` (every entry except `DNSUPDATE_TSIG_FILE`, a file path that is no credential and stays in `server.yml` or a drop-in; found in `secrets.yml` it is a non-credential key, ignored with the one warning at the end of this row); `backup.encryption.password`; `metric.{prometheus,grafana}.token` and `metric.loki.status_token`; `metric.loki.push_token`, `metric.loki.user` and `metric.loki.password`; every webhook URL `contact.{role}.webhooks.{transport}` and its `contact.{role}.webhooks.{transport}_secret`; `webhooks.{provider}.secret` for each provider of a one-per-provider inbound receiver that IDEA.md names ("Inbound webhooks"); and every PROJECT-SPECIFIC server-level credential (a billing provider key, a notification channel token, an OAuth client secret, a third-party API key) under its own dotted key, which the project lists as a secret key in IDEA.md `## Business logic`, so it gets every rule of this table. `secrets.yml` holds SERVER settings only: credentials that belong to a user or an organization (their tokens, their own webhooks and channel settings) are never in it; they live in the database, encrypted at rest (PART 11). `token.*` is token policy, not a secret. Every other key may live in `server.yml` or any drop-in ("Configuration Files"); a non-credential key found in `secrets.yml` is ignored with ONE warning naming it (it never overrides a drop-in or `server.yml`) and is left in the file for the operator to move |
 | **Generated** | When one of these keys is empty or missing at start, the server generates it BEFORE it serves anything, writes it to `secrets.yml` (atomic, `0600`) and records `config.secret_generated` (the key name only) in `audit.log`: `server.operator_token`; `security.encryption_key` (with `encryption_key_version: 1`); `metric.prometheus.token`, `metric.grafana.token` and `metric.loki.status_token`; a `contact.{role}.webhooks.{transport}_secret` whenever its webhook URL `contact.{role}.webhooks.{transport}` is set; and a `webhooks.{provider}.secret` (32 random bytes written as 64 lowercase hex characters, plain text in the `0600` file) for each provider IDEA.md names for a one-per-provider inbound receiver ("Inbound webhooks"). A nonempty `server.operator_token` that fails the exact required `adm_` plus 32 random base62 characters format is preserved, never replaced automatically, and the server still starts: operator authentication fails closed and health is `degraded` with `server_token_invalid` in `degraded_reasons`; the log names the key, never the value. To repair, the operator removes only that key from `secrets.yml` and restarts, which generates and discloses a replacement once. `server.operator_token` is an `adm_` token and each metrics service token an `mtr_` token, each plus 32 random base62 characters ("Token Catalogue") and the encryption key is 32 random bytes. Only `server.operator_token` is printed, once, to the console at first creation ("First-start disclosure") and never logged; every other value is read from `secrets.yml` |
 | **Cannot be written** | When a required generated value is missing and `secrets.yml` cannot be written, the server never uses a value it did not persist: it starts in `maintenance` status, logs the file and the key name, and generates the value once the file is writable |
-| **Never generated** | Credentials that someone else issues stay empty until the operator sets them: `notify.email.smtp.password`, `db.cache.password`, `builds.egress_proxy_token`, `db.password` and `db.token`, `db.url` and `db.cache.url` with a credential in them, `page.contact.captcha.secret_key`, `ssl.letsencrypt.dns.credentials`, `backup.encryption.password`, the webhook URLs and every project-specific credential that someone else issues (the secret of an inbound one-per-provider webhook, `webhooks.{provider}.secret`, is not one: the server issues it and generates it, see "Generated"); remote Loki credentials (`metric.loki.push_token`, `metric.loki.user` and `metric.loki.password`) |
+| **Never generated** | Credentials that someone else issues stay empty until the operator sets them: `notify.email.smtp.password`, `db.cache.password`, `builds.egress_proxy_token`, `db.password` and `db.token`, `db.url` and `db.cache.url` with a credential in them, `ssl.letsencrypt.dns.credentials`, `backup.encryption.password`, the webhook URLs and every project-specific credential that someone else issues (the secret of an inbound one-per-provider webhook, `webhooks.{provider}.secret`, is not one: the server issues it and generates it, see "Generated"); remote Loki credentials (`metric.loki.push_token`, `metric.loki.user` and `metric.loki.password`) |
 | **Rotation** | Blank a generated key in `secrets.yml` and restart: a new value is generated. `--maintenance secret rotate {name}` rotates `installation_secret` or the encryption key with their grace periods (PART 11); those are the only two with a manual rotation, while `cookie_signing_key` and `csrf_token_secret` rotate automatically and any other name is rejected with a usage error |
 | **Written by** | The server writes the FILE-based secrets (every key of this list; PART 11 keeps three others in `app_secrets`) to `secrets.yml` and ONLY there, never to `server.yml` and never to a drop-in (this limits what the server writes; an operator may still hand-write a value elsewhere, see "Operator-set values"): the first-run `server.operator_token`, `security.encryption_key` with its version, and its rotation (`--maintenance secret rotate encryption_key`). The `app_secrets` rows (`installation_secret`, `cookie_signing_key`, `csrf_token_secret`) are written to the database only (never to a file): `server.db` when the primary is SQLite, or the remote primary database when there is one, where the encrypted local mirror then holds a read-only copy refreshed by the sync ("Local SQLite Mirror" → "Secrets while degraded"; the remote copy always wins, and a backup takes the primary's rows, never the mirror's); a rotation of `installation_secret` (`--maintenance secret rotate installation_secret`) updates its row there |
 | **Operator-set values** | An operator MAY write a secret key in `server.yml` or a drop-in (for example from configuration management). At the next start the server moves it to `secrets.yml` (the ONE move between files the server ever makes, "Configuration Files"), where it wins over any other file; the source file is rewritten in place without that key, after a `.bak` copy. A value may also be an environment reference such as `${DB_TOKEN}`, which is moved like any other value. A plaintext DNS credential is encrypted as `enc:v1:` in `secrets.yml` by that same write, so it is never left as plaintext in `server.yml` or a drop-in. The key file path `DNSUPDATE_TSIG_FILE` is the one `ssl.letsencrypt.dns.credentials` entry that is no credential: it is neither moved nor encrypted and stays where the operator put it. So `secrets.yml` is where a secret lives at rest, and a secret in `server.yml` or a drop-in is a hand-off that ends at the next start. **A source the server cannot rewrite** (a symlinked drop-in, "Nested links", or a read-only file) is the exception: the value is read and used from there, is not copied to `secrets.yml`, and ONE `WARN` at each start names the key and the file |
@@ -5961,7 +5947,6 @@ ENTRYPOINT [ "tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh" ]
 | `--maintenance setup-token` | 🔐 Root + interactive TTY | Rotate a pending first-run token: atomically replace its SHA-256 hash (invalidating the prior token immediately), then print the new plaintext token once to the TTY; refuse non-TTY output and refuse after setup completes | N/A |
 | `--maintenance mode` | 🔐 Auth | Requires `server.operator_token` OR root | N/A |
 | `--maintenance pgp <action>` | 🔐 Auth | Requires `server.operator_token` OR root | N/A |
-| `--maintenance security <action>` | 🔐 Auth | Requires `server.operator_token` OR root | N/A |
 | `--maintenance secret rotate <name>` | 🔐 Auth | Requires `server.operator_token` OR root | N/A |
 | `--maintenance config show` | ❌ No | Read-only; secret values masked | N/A |
 | `--maintenance token list` | 🔐 Auth | Requires `server.operator_token` OR root | N/A |
@@ -6192,7 +6177,7 @@ Binary checks:
 | **Username** | `{internal_name}` |
 | **Group** | `{internal_name}` |
 | **Shell** | `/usr/sbin/nologin` (no login) |
-| **Home** | `/var/lib/{internal_org}/{internal_name}` |
+| **Home** | `/var/lib/{internal_org}/{internal_name}/server` |
 | **UID/GID** | Auto-assigned by system |
 | **Type** | System user (UID < 1000 on Linux) |
 
@@ -6200,10 +6185,10 @@ Binary checks:
 
 | Permission | Details |
 |------------|---------|
-| Read/write config | `/etc/{internal_org}/{internal_name}/` |
-| Read/write data | `/var/lib/{internal_org}/{internal_name}/` |
-| Read/write cache | `/var/cache/{internal_org}/{internal_name}/` |
-| Read/write logs | `/var/log/{internal_org}/{internal_name}/` |
+| Read/write config | `/etc/{internal_org}/{internal_name}/server/` |
+| Read/write data | `/var/lib/{internal_org}/{internal_name}/server/` |
+| Read/write cache | `/var/cache/{internal_org}/{internal_name}/server/` |
+| Read/write logs | `/var/log/{internal_org}/{internal_name}/server/` |
 | Read/write backups | `/mnt/Backups/{internal_org}/{internal_name}/` (if writable, else `{data_dir}/backup/`) |
 | Use bound sockets | Inherited from root before privilege drop |
 | Bind ports >= 1024 | New sockets after privilege drop |
@@ -6227,18 +6212,18 @@ Binary checks:
 
 ```bash
 # Binary sets these during startup as root
-chown -R {internal_name}:{internal_name} /etc/{internal_org}/{internal_name}/
-chown -R {internal_name}:{internal_name} /var/lib/{internal_org}/{internal_name}/
-chown -R {internal_name}:{internal_name} /var/cache/{internal_org}/{internal_name}/
-chown -R {internal_name}:{internal_name} /var/log/{internal_org}/{internal_name}/
+chown -R {internal_name}:{internal_name} /etc/{internal_org}/{internal_name}/server/
+chown -R {internal_name}:{internal_name} /var/lib/{internal_org}/{internal_name}/server/
+chown -R {internal_name}:{internal_name} /var/cache/{internal_org}/{internal_name}/server/
+chown -R {internal_name}:{internal_name} /var/log/{internal_org}/{internal_name}/server/
 
 # Permissions
-chmod 755 /etc/{internal_org}/{internal_name}/
-chmod 700 /etc/{internal_org}/{internal_name}/security/
-chmod 700 /etc/{internal_org}/{internal_name}/ssl/
-chmod 755 /var/lib/{internal_org}/{internal_name}/
-chmod 755 /var/cache/{internal_org}/{internal_name}/
-chmod 755 /var/log/{internal_org}/{internal_name}/
+chmod 755 /etc/{internal_org}/{internal_name}/server/
+chmod 700 /etc/{internal_org}/{internal_name}/server/security/
+chmod 700 /etc/{internal_org}/{internal_name}/server/ssl/
+chmod 755 /var/lib/{internal_org}/{internal_name}/server/
+chmod 755 /var/cache/{internal_org}/{internal_name}/server/
+chmod 755 /var/log/{internal_org}/{internal_name}/server/
 ```
 
 **User creation:** See PART 4 for platform-specific user creation commands (Linux `useradd`, macOS `dscl`, FreeBSD `pw`).
@@ -8429,7 +8414,7 @@ Every outbound HTTP request a binary makes (remote URL fetches, webhooks, databa
 
 **Hardcode `{project_name}` for internal identifiers (never changes):**
 - User-Agent header (identifies binary type to server)
-- Default paths (`/etc/{internal_org}/{internal_name}/`)
+- Default paths (`/etc/{internal_org}/{internal_name}/server/`)
 - Config keys, database tables, API identifiers
 
 **Get actual binary name:**
@@ -8777,16 +8762,16 @@ Exit Codes (0 success, 1 error, 2 usage; the codes above 2 this binary can retur
 
 | Flag | Type | Default (Linux root) | Default (Linux user) |
 |------|------|----------------------|----------------------|
-| `--config` | Directory | `/etc/{internal_org}/{internal_name}/` | `~/.config/{internal_org}/{internal_name}/server/` |
-| `--data` | Directory | `/var/lib/{internal_org}/{internal_name}/` | `~/.local/share/{internal_org}/{internal_name}/server/` |
-| `--cache` | Directory | `/var/cache/{internal_org}/{internal_name}/` | `~/.cache/{internal_org}/{internal_name}/server/` |
-| `--log` | Directory | `/var/log/{internal_org}/{internal_name}/` | `~/.local/log/{internal_org}/{internal_name}/server/` |
+| `--config` | Directory | `/etc/{internal_org}/{internal_name}/server/` | `~/.config/{internal_org}/{internal_name}/server/` |
+| `--data` | Directory | `/var/lib/{internal_org}/{internal_name}/server/` | `~/.local/share/{internal_org}/{internal_name}/server/` |
+| `--cache` | Directory | `/var/cache/{internal_org}/{internal_name}/server/` | `~/.cache/{internal_org}/{internal_name}/server/` |
+| `--log` | Directory | `/var/log/{internal_org}/{internal_name}/server/` | `~/.local/log/{internal_org}/{internal_name}/server/` |
 | `--backup` | Directory | `/mnt/Backups/{internal_org}/{internal_name}/` (if writable, else `{data_dir}/backup/`) | `/mnt/Backups/{internal_org}/{internal_name}/` if writable, else `~/.local/share/Backups/{internal_org}/{internal_name}/` |
 | `--pid` | File | `/var/run/{internal_org}/{internal_name}/{internal_name}.pid` | `~/.local/share/{internal_org}/{internal_name}/server/{internal_name}.pid` |
 
 **Note:** `--backup` prefers the system backup dir if writable. Fallback is mode-aware: system mode (started as root) falls back to `{data_dir}/backup/` — never a `$HOME`-derived path; user mode falls back to the user dir. See `GetBackupDir()` in PART 8. That choice is the primary `{backup_dir}`; when it is unavailable later, backups go to `{data_dir}/backup/` and are synced back ("Backup Directory Fallback", PART 21).
 
-**Directory mode is locked at process start.** System vs user paths are decided ONCE from the EUID at startup, before any privilege drop, and cached for the process lifetime. Never resolve `~` or `$HOME` after the privilege drop — the service account's HOME points at `{data_dir}` (e.g. `/var/lib/{internal_org}/{internal_name}`), so a late `$HOME` lookup nests user-style paths like `.local/share/Backups/` inside the system data dir.
+**Directory mode is locked at process start.** System vs user paths are decided ONCE from the EUID at startup, before any privilege drop, and cached for the process lifetime. Never resolve `~` or `$HOME` after the privilege drop — the service account's HOME points at `{data_dir}` (e.g. `/var/lib/{internal_org}/{internal_name}/server`), so a late `$HOME` lookup nests user-style paths like `.local/share/Backups/` inside the system data dir.
 
 ### Startup Never Fails (Degrade, Never Exit)
 
@@ -8859,7 +8844,6 @@ PHASE 3: Handle maintenance commands (NO startup)
    ├─ --maintenance setup      → initialize first-run state or perform privileged admin recovery, exit
    ├─ --maintenance setup-token → rotate the pending first-run token (root + interactive TTY), exit
    ├─ --maintenance pgp        → manage PGP keypair, exit
-   ├─ --maintenance security   → manage security reports, exit
    ├─ --maintenance secret     → rotate a project secret, exit
    ├─ --maintenance token      → manage API tokens, exit
    ├─ --maintenance data       → data maintenance operations, exit
@@ -10255,7 +10239,7 @@ Authorization: Bearer own_xxxxxxxxxxxxxxxxxxxx   (owner)
 | `sys_` | System user | `system_users` table (hash only); raw token in `{cli_config_dir}/user.token` | Never printed at first run; the private file is the initial recovery copy. An explicit web rotation discloses once in its successful response | One OS user's context only, never operator scope ("Per-System-User Tokens") |
 | `mtr_` | Metrics scraper | `metric.{prometheus,grafana}.token` or `metric.loki.status_token` in `secrets.yml` | Read from the file | `GET /server/metrics` and `GET /server/metrics/{service}` for the token's matching service only |
 
-**Not bearer credentials:** `sec_{16 hex}` report tracking ids (an identifier, not a secret), the rotating `{security_id}`, the contact `form_token` and `review_token`, the `owner_token` cookie (it carries an owner token and is only a transport), and one-shot link tokens in emailed links ("Auth Token Presentation").
+**Not bearer credentials:** the `owner_token` cookie (it carries an owner token and is only a transport), and one-shot link tokens in emailed links ("Auth Token Presentation").
 
 #### `server.operator_token` — Global Operator Token
 
@@ -10662,7 +10646,7 @@ var startedElevated = isElevated()
 // System mode (startedElevated): system backup dir if writable, else
 // {data_dir}/backup/ — NEVER a $HOME-derived path. Service accounts have
 // HOME set to {data_dir}, so a $HOME fallback would nest user-style dirs
-// inside /var/lib/{internal_org}/{internal_name}/.
+// inside /var/lib/{internal_org}/{internal_name}/server/.
 // User mode: system backup dir if writable, else user backup dir.
 // A default recorded by an earlier backup wins over the choice below (PART 20 "Backup Directory Fallback")
 func GetBackupDir(flagValue string, dataDir string) string {
@@ -10916,7 +10900,7 @@ security:
 | Size limit | A download is rejected above 64 MiB as transferred (the compressed size when the server sends gzip) or above 256 MiB after decompression (checked while streaming, so a decompression bomb stops early). `force` bypasses only the hourly throttle, never this limit. An oversized download is handled like a corrupt file: the previous copy stays and `last_error` is `too_large` |
 | Line format | One entry per line. Blank lines and lines starting with `#` or `;` are ignored. By `format`: `plain` and `cidr` (and `auto` when it detects those layouts): the entry is the first whitespace-separated field, and everything after the first whitespace, `#` or `;` is ignored (an address or CIDR for `type: ip`, a hostname for `type: domain`). `hosts` (`type: ip` only, the `/etc/hosts` layout): the first field is the address (IPv4 or IPv6, no prefix) and every later field up to a `#` comment is a hostname that is ignored, so `203.0.113.7 bad.example.com alt.example.com` yields the one address `203.0.113.7`; a line with no hostname field is still accepted, and loopback, unspecified and private addresses are dropped by the same overlap rule as the built-in source (skipped and counted, never blocked). A line that does not parse in the declared layout is skipped and counted; a file with no valid entry is rejected |
 | Built-in | The source `firehol_level1` (type `ip`) is a constant: it is never written to `server.yml`, and `security.blocklists.sources` cannot remove or individually disable it. It is active whenever the feature is: the master `security.blocklists.enabled: false` turns off enforcement of EVERY source, the built-in one included (no source is downloaded, matched or reported), and `true` turns it back on. URL: `https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset`. Format: a plain-text `.netset` file: lines starting with `#` are comments, every other line is one IPv4 address or CIDR and nothing else (the list has no IPv6 entries). It is a firewall list for internet-facing hosts and also contains bogon ranges (`0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`): for every downloaded IP source the loader drops each entry that overlaps loopback, private, link-local, CGNAT or the always-trusted set (PART 12 → "Trusted Proxies") and counts it as skipped, so a blocklist can never lock out localhost or the LAN. The first-run download and every daily update follow "Atomic update": the previous file stays in use when a download fails or validates empty. There is no built-in domain source |
-| Domain match targets | A `domain` source is matched against exactly these values, never the request `Host` (that is this server's own name) and never a reverse DNS lookup of the client: (1) the host of the `Origin` header, else of the `Referer` header; (2) the domain of an email address the request submits (the contact and security forms); (3) the host of every URL the request asks the server to fetch or store (webhook targets, link destinations, any `url` field). A match on any target rejects the request with `403 FORBIDDEN` before the handler runs and counts against `blocklist_{id}` |
+| Domain match targets | A `domain` source is matched against exactly these values, never the request `Host` (that is this server's own name) and never a reverse DNS lookup of the client: (1) the host of the `Origin` header, else of the `Referer` header; (2) the domain of an email address the request submits; (3) the host of every URL the request asks the server to fetch or store (webhook targets, link destinations, any `url` field). A match on any target rejects the request with `403 FORBIDDEN` before the handler runs and counts against `blocklist_{id}` |
 | Domain normalization | Before matching and when loading: trim, lowercase, convert to ASCII (IDNA A-labels), drop a trailing dot, a port and userinfo, and ignore a request value that is an IP literal (the IP lists cover those). An entry `example.com` matches that name only; `*.example.com` matches every subdomain at a label boundary but not `example.com` itself, so list both to cover both. A wildcard over a public suffix (`*.com`, `*.co.uk`) is skipped and counted at load |
 
 **NVD (`cve_update`):** the data comes from the NVD JSON 2.0 DATA FEEDS, never from the NVD API: several applications on one server share one address, and the API is rate limited per address. Each feed is `{data.nvd.url}/nvdcve-2.0-{name}.json.gz` with a `{data.nvd.url}/nvdcve-2.0-{name}.meta` beside it (`lastModifiedDate`, sizes and `sha256`, the SHA-256 of the UNCOMPRESSED JSON); `{name}` is a year from `2002` (which also holds every older CVE) to the current year, or `modified` (every CVE changed in the last eight days). No API key exists or is needed. **First load:** for each year, read the `.meta`, download the `.json.gz`, verify the `sha256` of the uncompressed bytes against the `.meta` and keep the verified file in `{data_dir}/security/cve/feeds/`; then apply `modified` the same way. A file that was verified is never downloaded again while its `.meta` `sha256` is unchanged, so a failed run resumes with the files still missing, never from the beginning. `nvd.json` is built only when every year file and `modified` are present. **Daily update:** read `modified.meta`; when its `sha256` is the one already applied, the run succeeds with no download; otherwise download, verify and merge the feed, a record replacing the one with the same CVE `id`. When the last successful update is more than seven days old, the eight-day window no longer covers the gap: read every year `.meta`, download only the years whose `sha256` changed, then apply `modified`. Downloads run one at a time, each with a 5-minute timeout including the body; only the configured scheduler task deadline bounds the whole run. Each download is staged beside its final path and moves into `feeds/` only when its checksum verifies, and the merged JSON is validated before it atomically replaces `nvd.json` ("Atomic update" below). Records are stored as the feed's `cve` objects in `nvd.json` (a JSON array). A first load that never completes leaves no `nvd.json`.
@@ -11232,14 +11216,14 @@ func GetBaseDomain() string
 func GetWildcardDomain() string
 ```
 
-**When no origin resolves** (`BuildAbsoluteURL`/`build_absolute_url` answers false): an email link is not built, the message is NOT sent and one WARN names the missing origin; an OAuth callback makes that provider's sign-in unavailable with an admin notice (the server still starts); a page link falls back to the bare path; a JSON field whose contract is an absolute URL (the MCP help `url` and `aliases`, every other "absolute URL" field; the one exception is the origin list `urls` of `/api/autodiscover`, which is then an empty array) carries the root-relative path instead (`/api/{api_version}/server/mcp`), so the fixed schema keeps every field and its string type and a client resolves it against the URL it used. Nothing ever emits an absolute URL with an empty host. Generated `security.txt` omits its instance-form `Contact` and optional `Policy` lines when no safe absolute origin resolves; independently configured absolute report contacts and `mailto:` contacts remain. If no `Contact` remains, `/.well-known/security.txt` answers `503` rather than emitting an invalid RFC 9116 file.
+**When no origin resolves** (`BuildAbsoluteURL`/`build_absolute_url` answers false): an email link is not built, the message is NOT sent and one WARN names the missing origin; an OAuth callback makes that provider's sign-in unavailable with an admin notice (the server still starts); a page link falls back to the bare path; a JSON field whose contract is an absolute URL (the MCP help `url` and `aliases`, every other "absolute URL" field; the one exception is the origin list `urls` of `/api/autodiscover`, which is then an empty array) carries the root-relative path instead (`/api/{api_version}/server/mcp`), so the fixed schema keeps every field and its string type and a client resolves it against the URL it used. Nothing ever emits an absolute URL with an empty host. Generated `security.txt` omits its optional `Policy` line when no safe absolute origin resolves; independently configured absolute report contacts and `mailto:` contacts remain. If no `Contact` remains, `/.well-known/security.txt` answers `503` rather than emitting an invalid RFC 9116 file.
 
 **Usage in Templates:**
 
 | Component | Base URL Source |
 |-----------|-----------------|
 | HTML templates (absolute URLs only) | `BuildURL(r, "/path")`; same-origin links and forms use `{{ path "/path" }}` |
-| Email links | `BuildURL(r, "/server/security/report/{id}")` |
+| Email links | `BuildURL(r, "/path")` |
 | CORS origins | The allow-list of "CORS Allow-list Resolution Order" (explicit origins only: `web.cors`, the `DOMAIN` hosts, the learned origins); `GetWildcardDomain()` is never a CORS source, because a wildcard is not an `Origin` |
 | Generated well-known files (`/.well-known/security.txt`, `/.well-known/llms.txt`) | `BuildURL(r, "/path")` for every embedded URL — resolved per request, never frozen at startup |
 | `/server/security` page | `BuildURL(r, "/path")` for every rendered URL — must match the `security.txt` the same client fetches |
@@ -11575,7 +11559,7 @@ func RequestIDMiddleware(next http.Handler) http.Handler {
 | Native routes | `/api/{api_version}/**`, the MCP endpoint, and web management actions that accept a bearer credential: `Authorization: Bearer {token}` is the ONLY accepted form |
 | Other headers | `X-API-Key`, `API-Key`, `X-Auth-Token`, `X-Access-Token`, `X-Token`, `Token`, Basic and Digest are NOT credentials on native routes — they are ignored, so the request is anonymous |
 | Query string | A `?token=` parameter is never read as a credential: tokens in URLs leak through server logs, browser history and `Referer`. It is ignored and never logged (the one exception is the one-shot link token in the next row) |
-| One-shot link tokens | The one exception to the rule above: a one-shot token carried in an emailed link (security-report status, password reset, email verification, invite, and similar flows the project defines) is not a credential. It identifies one resource or action and cannot call the API. It is single-use or time-limited, stored only as `SHA-256(token)`, compared in constant time, and never accepted in `Authorization`. Pages reached by such a link send `Referrer-Policy: no-referrer` and `Cache-Control: no-store`, and the token value is redacted (`[redacted]`) from access and application logs. A project adds no other token in a URL. A failed one-shot token never says why: a link `GET` renders the generic not-found page (`404`) and a JSON route that consumes such a token (where the project defines one; this template has no account email verification) answers `400` with one stable error code, the same body for malformed, invalid, expired and replayed tokens |
+| One-shot link tokens | The one exception to the rule above: a one-shot token carried in an emailed link (password reset, email verification, invite, and similar flows the project defines) is not a credential. It identifies one resource or action and cannot call the API. It is single-use or time-limited, stored only as `SHA-256(token)`, compared in constant time, and never accepted in `Authorization`. Pages reached by such a link send `Referrer-Policy: no-referrer` and `Cache-Control: no-store`, and the token value is redacted (`[redacted]`) from access and application logs. A project adds no other token in a URL. A failed one-shot token never says why: a link `GET` renders the generic not-found page (`404`) and a JSON route that consumes such a token (where the project defines one; this template has no account email verification) answers `400` with one stable error code, the same body for malformed, invalid, expired and replayed tokens |
 | Compatibility-layer routes | Accept exactly the credential form the emulated protocol defines (for example an API-key header), on that layer's routes only |
 | Priority | There is no priority list: no `Authorization` header means anonymous |
 | `401` | A missing, invalid, expired or revoked token returns `401` with `WWW-Authenticate: Bearer realm="{project_name}"` (RFC 6750 §3); an invalid, expired or revoked token adds `error="invalid_token"` |
@@ -14152,7 +14136,7 @@ See **PART 12: SERVER CONFIGURATION, HEALTH & VERSIONING** for full Valkey/Redis
 
 **Project entry TTL versus the table.** Every row above is the fixed TTL of that content type, including the 30 seconds of the API response cache. The project-defined default TTL (1 hour, "Project-Defined Values") applies only to an entry that a project (a search-result cache, for example) writes WITHOUT naming one; it never changes a row of this table.
 
-**API response cache scope.** The server-side API response cache is optional and holds only responses that are identical for every visitor: a `GET` or `HEAD` on a public route that sends no `Authorization` or session/owner cookie, answers `200`, sets no cookie and carries no per-request state (a CAPTCHA, a token reveal, a setup or admin route, any `/server/preferences/**` route). The key is the method, the normalized path, the sorted query string, the negotiated format (JSON or text) and the negotiated language. Entries expire after the TTL and are dropped when the data they were built from changes (a write to the same resource, a completed update of the dataset behind them). A response with `Cache-Control: no-store`/`private` is never stored. The checklist item "cache API responses where appropriate" means exactly this scope, and the `Cache-Control` of such a response is `public, max-age=30`, the same 30 seconds as the TTL.
+**API response cache scope.** The server-side API response cache is optional and holds only responses that are identical for every visitor: a `GET` or `HEAD` on a public route that sends no `Authorization` or session/owner cookie, answers `200`, sets no cookie and carries no per-request state (a token reveal, a setup or admin route, any `/server/preferences/**` route). The key is the method, the normalized path, the sorted query string, the negotiated format (JSON or text) and the negotiated language. Entries expire after the TTL and are dropped when the data they were built from changes (a write to the same resource, a completed update of the dataset behind them). A response with `Cache-Control: no-store`/`private` is never stored. The checklist item "cache API responses where appropriate" means exactly this scope, and the `Cache-Control` of such a response is `public, max-age=30`, the same 30 seconds as the TTL.
 
 ### Cache Invalidation
 
@@ -14339,7 +14323,7 @@ Core table names and stores are listed in **Full Database Schema Summary** (PART
 
 | Table group | Created when | Defined in |
 |-------------|--------------|------------|
-| Core server (`server.db`): `rate_limits`, `audit_log`, `app_secrets`, `learned_origins`, `scheduler_tasks`, `scheduler_history`, `update_check_state`, `backups`, `owners`, `api_tokens`, `health_request_totals`, `health_request_buckets`, `security_reports`, `security_thanks`, `security_pgp_key_metadata`, `captcha_challenges` | Always | PART 8 / PART 10 / PART 11 / PART 13 / PART 15 |
+| Core server (`server.db`): `rate_limits`, `audit_log`, `app_secrets`, `learned_origins`, `scheduler_tasks`, `scheduler_history`, `update_check_state`, `backups`, `owners`, `api_tokens`, `health_request_totals`, `health_request_buckets`, `security_pgp_key_metadata` | Always | PART 8 / PART 10 / PART 11 / PART 13 |
 | Core user (`users.db`): `system_users` | Always | PART 8 |
 | Admin panel tables (admin sessions, panel state) | Project implements the admin panel | PART 28 |
 
@@ -15159,23 +15143,23 @@ The root secret all other derived material hangs off. Without it, in-flight HMAC
 | Length | 32 bytes (256 bits) of `crypto/rand` |
 | Generated | First start. Stored in the primary database (`server.db` for a SQLite primary, the remote database otherwise) as the row `app_secrets.installation_secret`, base64-encoded. |
 | Scope | Server-wide. Generated on first start and persisted to `server.db`. NEVER appears in a request, response, or log. |
-| Used by | `{security_id}` HMAC (PART 11 → "Security Reports"); PGP private-key KDF (PART 11 → "GPG Keypair Management"); future derived material (cookie signing salts, etc.). |
-| Rotation | Manual via `--maintenance secret rotate installation_secret` (PART 11 → "Secret Rotation"). Sensitive-operation flow (PART 5 → "Sensitive Operations"): require a typed confirmation and, when the run is authorized by `server.operator_token`, re-prompt for it (a run as root is not asked for the token), log to `audit.log` as `security.installation_secret_rotated`. Rotation re-encrypts the PGP private key and switches every new HMAC to the new secret (security ids are stateless HMACs: nothing stored is re-keyed, and ids issued under the previous secret keep validating during the grace). The previous secret is kept for 7 days to validate any in-flight `{security_id}` URLs that referenced it. |
+| Used by | PGP private-key KDF (PART 11 → "GPG Keypair Management"); future derived material (cookie signing salts, etc.). |
+| Rotation | Manual via `--maintenance secret rotate installation_secret` (PART 11 → "Secret Rotation"). Sensitive-operation flow (PART 5 → "Sensitive Operations"): require a typed confirmation and, when the run is authorized by `server.operator_token`, re-prompt for it (a run as root is not asked for the token), log to `audit.log` as `security.installation_secret_rotated`. Rotation re-encrypts the PGP private key. The previous secret is kept for 7 days. |
 | Backup | Always — see PART 20 → "Backup Contents". Required for any restore: without it, the PGP private key in the backup is undecryptable. |
-| Loss = catastrophic | Lost = cannot decrypt PGP private key (and therefore cannot decrypt in-flight encrypted security reports); cannot validate `{security_id}` URLs on existing security.txt copies until the file regenerates. Recovery requires the operator to: regenerate keypair, regenerate `installation_secret`, accept that all in-flight encrypted reports are unreadable. |
+| Loss = catastrophic | Lost = cannot decrypt PGP private key. Recovery requires the operator to: regenerate keypair, regenerate `installation_secret`, accept that mail encrypted to the old key is unreadable. |
 
 ### Other Project-Level Secrets
 
 | Secret | Length | Storage | Purpose | Rotation |
 |--------|--------|---------|---------|----------|
-| `cookie_signing_key` | 32 bytes (HMAC-SHA256) | Primary database row `app_secrets.cookie_signing_key` | Signs short-lived browser values that need tamper detection (including the one-use token-view cookie; the contact-form token is keyed with `installation_secret`, see the contact antispam rules). When the optional admin panel is enabled, its `admin_session` cookie is an opaque handle to the server-side `admin_sessions` row (PART 28), not a token signed by this key; without that panel the product has no admin login session (a system user's web session is PART 8's and does not depend on the panel). Wire format of every signed value: `base64url(payload) "." base64url(HMAC-SHA256(key, "v1." + payload))`; a verifier splits at the LAST `.`, recomputes in constant time and treats a value that is malformed, badly signed or unsigned as absent, so the visitor simply gets a new session and no unsigned value is ever accepted. While a previous key is valid it also verifies; new values are always signed with the current key. | Auto-rotated by the `cookie_key_rotation` task once it is 90 days old ("Scheduled rotation of `cookie_signing_key`"); previous key valid for 7 days. |
+| `cookie_signing_key` | 32 bytes (HMAC-SHA256) | Primary database row `app_secrets.cookie_signing_key` | Signs short-lived browser values that need tamper detection (including the one-use token-view cookie). When the optional admin panel is enabled, its `admin_session` cookie is an opaque handle to the server-side `admin_sessions` row (PART 28), not a token signed by this key; without that panel the product has no admin login session (a system user's web session is PART 8's and does not depend on the panel). Wire format of every signed value: `base64url(payload) "." base64url(HMAC-SHA256(key, "v1." + payload))`; a verifier splits at the LAST `.`, recomputes in constant time and treats a value that is malformed, badly signed or unsigned as absent, so the visitor simply gets a new session and no unsigned value is ever accepted. While a previous key is valid it also verifies; new values are always signed with the current key. | Auto-rotated by the `cookie_key_rotation` task once it is 90 days old ("Scheduled rotation of `cookie_signing_key`"); previous key valid for 7 days. |
 | `csrf_token_secret` | 32 bytes | Primary database row `app_secrets.csrf_token_secret` | HMAC base for CSRF tokens (double-submit pattern, PART 15 → CSRF). | Auto-rotated when `server.operator_token` is regenerated + every 180 days (automatic only: `--maintenance secret rotate` rejects this name). |
 
 **Pre-existing key (auto-generated in `secrets.yml` on first run):**
 
 | Key | Length | Storage | Purpose | Rotation |
 |-----|--------|---------|---------|----------|
-| `security.encryption_key` | 32 bytes (AES-256-GCM), written as standard base64 (RFC 4648 section 4, `+/` alphabet, `=` padding: 44 characters); a value that does not decode to exactly 32 bytes is invalid | `secrets.yml` (auto-generated on first run) | At-rest encryption for ALL sensitive server data: API token hashes, security report bodies (used as the AES fallback when no PGP keypair exists, see PART 11 → "Security Reports"), and any future at-rest encrypted data. | Manual via `--maintenance secret rotate encryption_key` (PART 11 → "Secret Rotation"). Sensitive-operation flow (PART 5 → "Sensitive Operations"): require a typed confirmation and, when the run is authorized by `server.operator_token`, re-prompt for it (a run as root is not asked for the token), log to `audit.log` as `security.encryption_key_rotated`. 30-day grace for in-flight encrypted data. |
+| `security.encryption_key` | 32 bytes (AES-256-GCM), written as standard base64 (RFC 4648 section 4, `+/` alphabet, `=` padding: 44 characters); a value that does not decode to exactly 32 bytes is invalid | `secrets.yml` (auto-generated on first run) | At-rest encryption for ALL sensitive server data: API token hashes, and any future at-rest encrypted data. | Manual via `--maintenance secret rotate encryption_key` (PART 11 → "Secret Rotation"). Sensitive-operation flow (PART 5 → "Sensitive Operations"): require a typed confirmation and, when the run is authorized by `server.operator_token`, re-prompt for it (a run as root is not asked for the token), log to `audit.log` as `security.encryption_key_rotated`. 30-day grace for in-flight encrypted data. |
 
 ### Secret Rotation (`--maintenance secret` / `server.operator_token`)
 
@@ -15183,8 +15167,8 @@ The root secret all other derived material hangs off. Without it, in-flight HMAC
 
 | Action | Command | Effect |
 |--------|---------|--------|
-| **Rotate installation_secret** | `--maintenance secret rotate installation_secret` | Sensitive-operation flow: require a typed confirmation and, when the run is authorized by `server.operator_token`, re-prompt for it (a run as root is not asked for the token), log to `audit.log` as `security.installation_secret_rotated`. Generates a new 32-byte secret, re-encrypts the PGP private key, and switches every new HMAC to the new secret (security ids are stateless HMACs: nothing stored is re-keyed, and ids issued under the previous secret keep validating during the grace). Previous secret kept 7 days to validate in-flight `{security_id}` URLs. |
-| **Rotate encryption_key** | `--maintenance secret rotate encryption_key` | Sensitive-operation flow: require a typed confirmation and, when the run is authorized by `server.operator_token`, re-prompt for it (a run as root is not asked for the token), log to `audit.log` as `security.encryption_key_rotated`. Generates a new AES-256-GCM key in `secrets.yml`, re-encrypts all at-rest data under the new key (the `token_enc` copies of owner and linked tokens, AES-encrypted security report bodies and every `contact_enc`; PGP-encrypted bodies are not touched). Previous key kept 30 days to decrypt any data not yet re-encrypted (see "Rotation contract" below). |
+| **Rotate installation_secret** | `--maintenance secret rotate installation_secret` | Sensitive-operation flow: require a typed confirmation and, when the run is authorized by `server.operator_token`, re-prompt for it (a run as root is not asked for the token), log to `audit.log` as `security.installation_secret_rotated`. Generates a new 32-byte secret and re-encrypts the PGP private key. Previous secret kept 7 days. |
+| **Rotate encryption_key** | `--maintenance secret rotate encryption_key` | Sensitive-operation flow: require a typed confirmation and, when the run is authorized by `server.operator_token`, re-prompt for it (a run as root is not asked for the token), log to `audit.log` as `security.encryption_key_rotated`. Generates a new AES-256-GCM key in `secrets.yml`, re-encrypts all at-rest data under the new key (the `token_enc` copies of owner and linked tokens). Previous key kept 30 days to decrypt any data not yet re-encrypted (see "Rotation contract" below). |
 
 **Rotation contract (`installation_secret`, `encryption_key` and `cookie_signing_key`):**
 
@@ -15201,7 +15185,7 @@ The root secret all other derived material hangs off. Without it, in-flight HMAC
 
 **Encryption key rotation order and recovery.** The new key is generated in memory first and written to the staged file `secrets.yml.new` (`0600`, fsynced); the previous key is then wrapped under the new key into the `encryption_key_previous` rows in ONE `Write` transaction; last, `secrets.yml.new` is atomically renamed over `secrets.yml`. A crash is recovered at the next start: a leftover `secrets.yml.new` with missing or unwrapped previous rows resumes the sequence from the first incomplete step using the staged key, and previous rows without any staged or persisted new key are discarded (the operator repeats the rotation).
 
-**Note on consolidation:** `security.encryption_key` is the canonical at-rest AES key — every place the spec talks about "encrypt this sensitive data at rest" resolves to this one key, including security report bodies. The current AES key is NOT in `app_secrets`: it lives only in `secrets.yml`. The three `app_secrets` rows above are HMAC keys (not AES) and a root-secret for HMAC derivation, stored in the DB rather than `secrets.yml` because they have independent rotation lifecycles. During the 30-day grace period the rows `app_secrets.encryption_key_previous` and `_previous_until` additionally hold the PREVIOUS AES key, wrapped under the new key (see the rotation contract), and they are deleted when the grace period ends.
+**Note on consolidation:** `security.encryption_key` is the canonical at-rest AES key — every place the spec talks about "encrypt this sensitive data at rest" resolves to this one key. The current AES key is NOT in `app_secrets`: it lives only in `secrets.yml`. The three `app_secrets` rows above are HMAC keys (not AES) and a root-secret for HMAC derivation, stored in the DB rather than `secrets.yml` because they have independent rotation lifecycles. During the 30-day grace period the rows `app_secrets.encryption_key_previous` and `_previous_until` additionally hold the PREVIOUS AES key, wrapped under the new key (see the rotation contract), and they are deleted when the grace period ends.
 
 **All secrets above:**
 - Generated on first start, before any user-visible operation.
@@ -15229,7 +15213,7 @@ The root secret all other derived material hangs off. Without it, in-flight HMAC
 |-----|-------|------|--------------|------------|
 | TLS key exchange | X25519 | A recorded session can be decrypted later | Negotiate the hybrid `X25519MLKEM768` with a client that offers it. Go: `crypto/tls` (pure Go, so `CGO_ENABLED=0` holds) offers and accepts the hybrid `X25519MLKEM768` by default since Go 1.24, on the listener and on every outbound client; production code never sets `tls.Config.CurvePreferences` and never sets `GODEBUG=tlsmlkem=0` (the TLS test below builds its two TEST clients with `CurvePreferences` set to one group each, which is how a client is made to offer only that group, and never changes the server or a production client) | Now |
 | TLS certificates (ACME) | Whatever the CA issues (RSA or ECDSA) | Forgery matters only once a quantum computer exists; nothing recorded is exposed | Nothing is pinned: the ACME client installs what the CA issues, and no code names a certificate algorithm | CAs issue post-quantum certificates and browsers accept them |
-| Security-report PGP keypair ("GPG Keypair Management") | Ed25519 + Curve25519 | Reports stay encrypted to it for the retention period, so they can be harvested | Keep it. The rotation already re-encrypts every stored body to the new key, so a move is a rotation | The project's OpenPGP library implements the OpenPGP post-quantum composite keys (ML-KEM with X25519, ML-DSA with Ed25519) |
+| Security PGP keypair ("GPG Keypair Management") | Ed25519 + Curve25519 | Mail that researchers encrypt to it can be harvested | Keep it. A move is a rotation | The project's OpenPGP library implements the OpenPGP post-quantum composite keys (ML-KEM with X25519, ML-DSA with Ed25519) |
 | Passkeys, OIDC, SAML and JWT signatures | Chosen by the browser, the identity provider or the library | Follows them | Algorithm lists are the library's defaults or configuration, never a hardcoded list that would exclude a newer algorithm | The browser or the provider changes |
 
 **Algorithm agility.** Every stored or transmitted object that depends on an algorithm names it: `enc:v1:` for encrypted values, `alg` and `kid` for signatures, `$argon2id$` for password hashes. A verifier accepts a closed list and rejects any other name. A new algorithm is a new value; an existing value never changes its meaning. A post-quantum algorithm is used as a HYBRID with the classical one (both must hold) until the standards and the libraries have settled. No project implements its own post-quantum cryptography.
@@ -15431,9 +15415,9 @@ Server-Timing: db;dur=12.4, render;dur=3.1, total;dur=18.7
 | Rule | Detail |
 |------|--------|
 | **Declared first** | Every third-party service is declared in IDEA.md `## Business logic` → `### Trust boundaries & external services` with: name, the purpose that needs it, the data that leaves the server or the browser (never user or server credentials, account identifiers or more of the client address than the call needs; the API key the provider issued for this service is sent as its contract requires, over HTTPS, and is never logged), the policy URL and the failure mode. A service that is not declared there is not added, and one whose purpose the application does not have is refused |
-| **Code is never third-party, except the defined exceptions** | Scripts, stylesheets, fonts and icons are served from `'self'`, and `script-src` stays `'self'` except for these exceptions, the complete list: (1) **analytics**: the provider configured in `analytics`, only after the visitor's analytics consent ("Tracking and CSP"); (2) **CAPTCHA**: the selected provider, only on the forms it protects ("Captcha providers"); (3) **embedded media**: a player or post frame from a named `frame-src` host, loaded only after the visitor's click and only with the Preferences consent the embed placeholder asks for ("Embedded media" below). Each exception adds its provider's hosts by name, only on the pages that use it, only while the feature is configured, never `'unsafe-inline'`, a wildcard scheme or another provider; a third-party script outside this list is a defect. Otherwise a service supplies data or media only: map tiles, geocoding results, routing results, an embedded video. A map or media library is a pinned release vendored under `static/vendor/{tool}/`, loaded only by the page that uses it, listed in `static/vendor/VENDOR.md` |
+| **Code is never third-party, except the defined exceptions** | Scripts, stylesheets, fonts and icons are served from `'self'`, and `script-src` stays `'self'` except for these exceptions, the complete list: (1) **analytics**: the provider configured in `analytics`, only after the visitor's analytics consent ("Tracking and CSP"); (2) **embedded media**: a player or post frame from a named `frame-src` host, loaded only after the visitor's click and only with the Preferences consent the embed placeholder asks for ("Embedded media" below). Each exception adds its provider's hosts by name, only on the pages that use it, only while the feature is configured, never `'unsafe-inline'`, a wildcard scheme or another provider; a third-party script outside this list is a defect. Otherwise a service supplies data or media only: map tiles, geocoding results, routing results, an embedded video. A map or media library is a pinned release vendored under `static/vendor/{tool}/`, loaded only by the page that uses it, listed in `static/vendor/VENDOR.md` |
 | **Server-side by default** | A call the server can make is made by the server: geocoding, routing, search and data APIs are server-side calls with the outbound-URL policy of "Remote URL Fetching" (a configured host, never a request-supplied URL; a feature whose purpose is to fetch a URL a user supplies, declared in IDEA.md, is not a third-party service and follows "Remote URL Fetching"), a timeout, a response cache, the provider's rate limit and an identifying `User-Agent`; the browser never contacts them (`connect-src` stays `'self'`). Only media the browser must load itself (map tiles, a video frame) may be contacted by the browser, and then through the rules below |
-| **Disclosed** | Every enabled service is listed in `privacy.third_party.services` automatically (name, purpose, `data_sent`, `policy_url`) and therefore on `/server/privacy`; the admin list cannot remove an entry for a service that is enabled. A service the visitor's browser contacts (the analytics script, the CAPTCHA widget, an embed) necessarily receives the visitor's IP address and says so in `data_sent`; analytics is never proxied or anonymized by the server to hide it, which is why it needs consent The `policy_url` of a service this specification or IDEA.md names is a constant of the code; for a provider the operator chooses (SMTP relay, DNS-01, identity provider, webhook) it is left empty, the entry shows the provider name alone, and the operator may add a full entry of their own |
+| **Disclosed** | Every enabled service is listed in `privacy.third_party.services` automatically (name, purpose, `data_sent`, `policy_url`) and therefore on `/server/privacy`; the admin list cannot remove an entry for a service that is enabled. A service the visitor's browser contacts (the analytics script, an embed) necessarily receives the visitor's IP address and says so in `data_sent`; analytics is never proxied or anonymized by the server to hide it, which is why it needs consent The `policy_url` of a service this specification or IDEA.md names is a constant of the code; for a provider the operator chooses (SMTP relay, DNS-01, identity provider, webhook) it is left empty, the entry shows the provider name alone, and the operator may add a full entry of their own |
 | **Narrow CSP** | An enabled service that the browser contacts adds its host, by name, to the one directive it needs (`img-src` for tiles, `frame-src` for an embed) and only on the pages that use it (the default `img-src` already allows `https:`; an operator who tightens it keeps the named hosts): never `script-src` or `connect-src`, except the three defined exceptions above |
 | **Failure is quiet** | When a service is down, slow or refused, the feature degrades to a text fallback (coordinates and a link, the address as text) and the page still renders; a service never blocks the page and never fails a request that did not need it |
 | **Source URLs are verified** | Every remote URL the project puts in its code or defaults (a data set, a block or threat list, a feed, an API endpoint) is checked before it ships: a test in `make test` requests each one (`HEAD`, falling back to a ranged `GET` of the first bytes) and fails on `404` or `410`, naming the source and URL; a source whose endpoint is authenticated or answers only a method other than `GET` (a `POST` query API) declares that in its source entry and is not probed anonymously: its probe uses the credential and method of the real call, and when the credential is not available the test skips that source and says so; a probe answer of `401`, `403`, `405` or `501` means a missing credential or an unsupported method, never a retired source, and only `404` or `410` from the method and credential the real call uses counts as gone; a probe never changes state, so an endpoint whose real call creates, submits, sends or deletes something (the keyserver uploads `/vks/v1/upload` and `/pks/add`, a webhook, an e-mail or SMS send API) is never called by the test, with a real or a sample payload: the test skips that source and says so, and the answer of its real calls at runtime is its only verification; with no network the test is skipped and says so, it never passes silently. At runtime a `404` or `410` of the real call is permanent, not transient, while `401`, `403` and `405` are configuration failures and never a gone source. For both kinds the reason goes to the log and to the component's detail endpoint, never into a health response ("Health Output Invariants"): the source's health check carries only its source id as the check key and the status word `error` (a blocklist source keeps its fail-open `degraded` state), the last good copy stays in use, and ONE `WARN` is logged per source per day through the logger (`Data source {id} is gone: HTTP {status} for {url}` for `404`/`410`; `Data source {id} configuration failure: HTTP {status} for {url}` for `401`/`403`/`405`), never once per attempt and never as an ad-hoc `{app}: {package}: warning:` line. Any other failure (timeout, `5xx`, `429`) is transient and retried on the normal schedule |
@@ -15596,7 +15580,7 @@ const (
     TargetUnknown       TargetType = iota
     // Public routes (/, /api/{api_version}/, project-specific like /jokes, /weather, /ip)
     TargetPublic
-    // Server pages - about, help, contact, privacy (/server/* HTML routes only)
+    // Server pages - about, help, privacy (/server/* HTML routes only)
     TargetServerPages
     // Server API namespace (public information and token-protected operations; route Auth metadata decides authorization)
     TargetServer
@@ -15711,7 +15695,7 @@ func extractContextFromPath(path string) (*Context, error) {
 |------|---------|---------------|--------|--------------|----------|
 | `/.well-known/security.txt` | Always | All projects | Generated from config (or operator override for the same path) | `text/plain; charset=utf-8` | RFC 9116 security contact file |
 | `/.well-known/llms.txt` | Always | All projects | Generated from config + routes | `text/plain; charset=utf-8` | AI agent discovery file (also served at `/llms.txt`) |
-| `/.well-known/pgp-key.asc` | With its feature | Project security-report PGP keypair exists | Generated from stored public key | `application/pgp-keys` or `text/plain; charset=utf-8` | Public key download for secure report submission |
+| `/.well-known/pgp-key.asc` | With its feature | Security PGP keypair exists | Generated from stored public key | `application/pgp-keys` or `text/plain; charset=utf-8` | Public key download for encrypted security mail |
 | `/.well-known/acme-challenge/{token}` | With its feature | Let's Encrypt `http-01` is active | Dynamic handler only | `text/plain; charset=utf-8` | ACME challenge response; no auth, no HTML |
 | `/.well-known/webfinger` | When defined | Project publishes `acct:`-style identities or federation in `IDEA.md` | Dynamic handler | `application/jrd+json` | Resolve account/resource discovery; otherwise 404 |
 | `/.well-known/nodeinfo` | When defined | Project federates (present together with `webfinger`) | Dynamic handler | `application/json` | NodeInfo discovery: a `links` array pointing at the project's NodeInfo document route, which the project defines in `IDEA.md` |
@@ -15806,7 +15790,6 @@ web:
 # Contact lines are listed in order of preference (RFC 9116)
 
 Contact: {report_url}
-Contact: https://{fqdn}/server/contact?security_id={security_id}
 Contact: mailto:{security_contact}
 Policy: https://{fqdn}/server/security/policy
 Expires: {expiry_date}
@@ -15831,12 +15814,12 @@ web:
 **Fields:**
 | Field | Required | Description |
 |-------|----------|-------------|
-| `Contact` | YES | One or more lines in order of preference (RFC 9116): first the repo's GitHub private vulnerability reporting URL (`web.security_txt.report_url`), then the instance security-report form (`/server/contact?security_id={id}`, auto-generated only when a safe absolute origin resolves — see "Security Reports"), last the `mailto:` CC address (prefix added automatically) |
+| `Contact` | YES | One or more lines in order of preference (RFC 9116): first the repo's GitHub private vulnerability reporting URL (`web.security_txt.report_url`), last the `mailto:` CC address (prefix added automatically) |
 | `Expires` | YES | Expiration date (auto-renewed yearly by default) |
 | `Preferred-Languages` | NO | Derived, never configured separately: the language tags of `i18n.available_languages` (BCP 47, comma-separated as RFC 9116 section 2.5.8 requires), `i18n.default_language` first; omitted when only one language is available |
-| `Policy` | NO | When a safe absolute origin resolves, link to `/server/security/policy`; otherwise omit this optional RFC 9116 field. The overview at `/server/security` renders the same information as this file plus plain-language reporting instructions. See "Security Reports" → "Public Pages". |
+| `Policy` | NO | When a safe absolute origin resolves, link to `/server/security/policy`; otherwise omit this optional RFC 9116 field. The overview at `/server/security` renders the same information as this file plus plain-language reporting instructions. See "Coordinated Disclosure" → "Public Pages". |
 
-**Canonical contact source and order:** `contact.security.email` is the only stored source for the optional `mailto:` contact. The ordered `contact` array in the settings API is a projection, not a second store: generated `security.txt`, `/server/security`, and its JSON mirror emit `web.security_txt.report_url` first when set, the generated instance report URL second when enabled, and `mailto:{contact.security.email}` last when non-empty. A PATCH may change `report_url` and the canonical email via its URL and `mailto:` entries; the generated report-form URL is read-only and, if supplied, must match the current generated URL. Omitted entries are unchanged, an empty `mailto:` value clears only the email, and duplicate/unknown entries are rejected. The admin form, API, preview, and rendered public surfaces all read/write those same two configuration keys.
+**Canonical contact source and order:** `contact.security.email` is the only stored source for the optional `mailto:` contact. The ordered `contact` array in the settings API is a projection, not a second store: generated `security.txt`, `/server/security`, and its JSON mirror emit `web.security_txt.report_url` first when set and `mailto:{contact.security.email}` last when non-empty. A PATCH may change `report_url` and the canonical email via its URL and `mailto:` entries. Omitted entries are unchanged, an empty `mailto:` value clears only the email, and duplicate/unknown entries are rejected. The admin form, API, preview, and rendered public surfaces all read/write those same two configuration keys.
 
 **URL resolution:** every `{proto}`/`{fqdn}` in this file — and in the generated `llms.txt` and the `/server/security` page — is resolved **per request** via `BuildURL(r, ...)` (PART 8 → "Resolution Order": reverse-proxy headers first, gated by `trusted_proxies`). Never build these URLs from values cached at startup: the URLs a client sees MUST match the Host/proto that client actually used, so `security.txt`, `/server/security`, and every other rendered URL can never disagree behind a reverse proxy.
 
@@ -15984,138 +15967,9 @@ Security: {security_contact}
 
 **MCP:** always on; there is no setting (see "MCP Endpoint").
 
-## Security Reports — Coordinated Disclosure Pipeline
+## Coordinated Disclosure
 
-**End-to-end flow for a security researcher reporting a vulnerability, integrated with the existing `/server/contact` form so researchers don't need to learn a new submission system.**
-
-Repo-level (source-code) vulnerabilities are reported primarily via GitHub private vulnerability reporting (see `.github/SECURITY.md` and `web.security_txt.report_url`). This pipeline covers reports against a deployed instance; its email notifications are the CC path, never the primary channel.
-
-### `{security_id}` — Rotating One-Shot Token
-
-| Property | Detail |
-|----------|--------|
-| Algorithm | `HMAC-SHA256(installation_secret, floor(unix_seconds / 172800))` → hex-encode → first 16 chars; the window number is hashed as its ASCII decimal string, without sign, padding or newline |
-| Rotation | Every 48 hours (172800 seconds) |
-| Validation window | Server accepts the **current** AND **previous** 48h window's id — prevents boundary failures for researchers who load the security.txt at second 47:59:59 |
-| Where it appears | In the `/.well-known/security.txt` `Contact:` line and its human-readable renderings (`/server/security` and its JSON mirror `GET /api/{api_version}/server/security`), and echoed back only to a requester who supplied a currently valid id (the hidden form field of `/server/contact?security_id={id}`, needed to re-validate the POST). The raw id is NEVER logged and NEVER appears in any other response, error, notification or API body. |
-| Failure mode | Invalid / expired id → form silently falls back to report mode. Log to `security.log` as `security.security_id_invalid` (IP, user-agent, and the first 8 hex chars of `SHA-256(supplied id)` — never the supplied value itself) — useful for catching scrape attempts. |
-| Why HMAC, not random | Determinism — the server computes the same id deterministically from the persisted `installation_secret` without needing to track separate state. |
-
-### `/server/contact?security_id={id}` — Mode Switch
-
-| Mode | Triggered when | Form changes |
-|------|----------------|--------------|
-| Report (abuse, dmca, privacy) | No `security_id`, OR id present but invalid | Name, Email, Type (`abuse`, `dmca`, `privacy`), Subject, Message, Captcha, plus the fields each Type requires (PART 15 → "/server/contact"). `security` is not offered. |
-| Security report | `security_id` present AND matches current or previous 48h window | The security fields below replace Type, Subject and Message; submission routes to the security pipeline; tracking id issued. |
-
-**Security-mode form fields (in addition to Name + Email + Captcha):**
-
-| Field | Type | Required | Notes | Max length |
-|-------|------|----------|-------|-------------|
-| Researcher GPG | URL OR pasted pubkey block | Optional | If supplied, server validates the key and uses it for the acknowledgment email. URL form: any `https://`, including keyservers (`https://keys.openpgp.org/vks/v1/by-fingerprint/...`); a value starting with `https://` is capped at 2048 characters, published as `max_length_when`. | 16384 |
-| Affected component | Dropdown OR free text | Yes | Dropdown populated from project's `IDEA.md` features (auth, API, frontend, CLI, etc.); "Other" allows free text. | 255 |
-| Affected endpoint / URL | Text | Optional | The exact URL or path where the issue surfaces. | 2048 |
-| Severity (researcher's self-assessment) | Critical / High / Medium / Low / Informational | Yes | Maintainers re-triage; this is the researcher's expectation. | null |
-| Vulnerability summary | Text (single line) | Yes | Used as the email subject and tracker entry title. | 200 |
-| Steps to reproduce | Markdown textarea | Yes | Maintainers need this to confirm. | 10000 |
-| Impact | Markdown textarea | Yes | What an attacker could achieve. | 5000 |
-| Suggested fix | Markdown textarea | Optional | Maintainers credit researcher more easily when a fix is proposed. | 5000 |
-| CVE requested? | Checkbox | Optional | If yes, maintainers initiate CVE assignment after triage. | null |
-| Disclosure timeline preference | Number of days (default 90) | Optional | Researcher's preferred coordinated-disclosure window. Maintainers may negotiate. | null |
-| Credit preference | Yes (real name) / Yes (handle) / No / Anonymous | Yes | Drives `/server/security/thanks` listing on disclosure. | null |
-| Credit handle | Text | Only when Credit preference is "Yes (handle)" | Public handle shown on the thanks page; required for that choice (published as `required_when`), ignored for the others. "Yes (real name)" uses the Name field. | 100 |
-| Coordinated disclosure agreement | Checkbox | Yes | Researcher agrees to coordinated disclosure (no public release until coordinated date or 90 days, whichever first). | null |
-| Hidden auto-filled | — | — | `app_version`, `commit_hash`, `timestamp`, `request_user_agent`: triage context, never shown to the researcher. The hidden `security_id` field is not triage data: it only lets the server re-validate the POST (submission step 1), and it is never stored or included in any notification | null |
-
-**Length limits:** `Max length` counts Unicode characters after trimming; `null` means no text limit (the field is an enum, checkbox, number or generated value). The same limits appear as `max_length` in the `GET /api/{api_version}/server/contact` field list (`null` where the table says `null`), and a longer value is rejected with a field-level `VALIDATION_FAILED` error.
-
-**Field descriptors:** `name` is the lowercase snake_case of the Field column (`researcher_gpg`, `credit_preference`, `credit_handle`). `max_length` is always one number or `null`. Two optional properties carry the conditional rules, both `null` when the field has none:
-
-| Property | Shape | Meaning |
-|----------|-------|---------|
-| `required_when` | `{"field": "{name}", "equals": "{value}"}` or `{"field": "{name}", "in": ["{value}", ...]}` | `required` is `false`, but the field becomes required when the named field has that value (or one of those values): `credit_handle` is `{"field": "credit_preference", "equals": "handle"}`, `reported_url` is `{"field": "type", "in": ["abuse", "dmca"]}` |
-| `max_length_when` | `[{"prefix": "{text}", "max_length": N}]` | A value that starts with the prefix uses that narrower limit instead of `max_length` (`researcher_gpg`: `[{"prefix": "https://", "max_length": 2048}]`) |
-
-The server enforces exactly what it publishes: the same descriptors drive the HTML form and the API validation, and a violated conditional rule returns `VALIDATION_FAILED` for that field.
-
-### Submission Flow (POST `/api/{api_version}/server/contact` with `security_id` set)
-
-The steps below run on the `confirm` call; the first call only returns the review and delivers nothing (PART 15 → "Contact antispam" → "Two steps").
-
-1. Server re-validates the `security_id` server-side (form value can be tampered with).
-2. Allocates a `tracking_id` — `sec_` prefix + 16 random hex chars. Stored in the `security_reports` table (see "Security Report Storage & Operator Workflow").
-3. **Encryption at rest:** the report body is encrypted with the project's PGP key if one exists; otherwise AES-256-GCM with `security.encryption_key` (the spec's canonical at-rest AES key — see PART 11 → "Cryptographic Keys"). Plaintext is NEVER persisted to disk.
-4. **Maintainer notification:** PGP-encrypted email to the configured operator contact (the `security` role — `contact.security.email`, see PART 12 → "Contact Configuration"); falls back to AES-encrypted attachment + warning if no PGP key is configured. Without working SMTP the notification is skipped: the report is still stored and the form still succeeds, and the maintainer takes the same encrypted message with `--maintenance security export TRACKING_ID --output FILE`. A webhook summary (PART 12) that was handed to the webhook transport also fulfills this step: it never carries the report body or a contact, so it does not replace the encrypted message, which the maintainer still takes with `export`; a failed webhook never fails the form, and `notified` in `security.report_received` is `true` exactly when at least one of these was handed to its transport: the encrypted report email to the `security` address, the summary-only email to the `admin` address that replaces it when the `security` recipient is explicitly empty (PART 12 → "Per-Role Behavior"), or a webhook summary; it is `false` when none was. There is no per-admin copy and no admin personal key: one recipient, one encryption (the project PGP key, else the AES attachment with a warning when no PGP key exists).
-5. **Researcher acknowledgment:** email to the researcher's submitted address, containing only the `tracking_id` and the URL `/server/security/report/{tracking_id}` (with a status token only the researcher can use, valid once per day) — never any report content. If the researcher submitted a pubkey, the email is PGP-encrypted to it. If not, it is sent unencrypted: it carries no vulnerability details, and the status page it links to shows the triage state, maintainer comments marked visible to the researcher, and the expected disclosure date; it never exposes report content. A pubkey is never required, and the project key is never used for this email (the researcher cannot decrypt it). Without working SMTP the acknowledgment is skipped and the `tracking_id` appears only in the form response.
-6. **Response to the form POST:** canonical success body — `{"ok": true, "data": {"tracking_id": "sec_..."}}` — with a clear message rendered server-side: "We received your report. Your tracking ID is {tracking_id}." The sentence "A confirmation email is on its way" is added only when step 5 handed the acknowledgment to the mail transport; when step 5 was skipped or failed the message says nothing about email, so the response never promises a message that was not sent. The `tracking_id` in the response is the submitter's one guaranteed record.
-7. **Logging:** one entry to `security.log` as `security.report_received` — `tracking_id`, `notified` (`true` or `false`), severity, sanitized affected-component, NO researcher PII, NO vulnerability content. Maintainers see full content only through the encrypted message, by email or, without SMTP, from `security export` (no web tracker — there is no admin web UI).
-
-### Security Report Storage & Operator Workflow
-
-**Table `security_reports`** lives in the application database (created by the idempotent startup schema, PART 10 → "Schema Updates (Idempotent Approach)"). It is the only place report state is kept.
-
-```sql
-CREATE TABLE IF NOT EXISTS security_reports (
-    tracking_id        VARCHAR(32) PRIMARY KEY,
-    -- 48-hour window index floor(unix_seconds / 172800) of the validated security_id; the id itself is never stored
-    id_window          BIGINT NOT NULL,
-    severity           VARCHAR(16) NOT NULL,
-    component          VARCHAR(255) NOT NULL,
-    status             VARCHAR(16) NOT NULL DEFAULT 'received',
-    body_enc           BLOB NOT NULL,
-    body_alg           VARCHAR(16) NOT NULL,
-    contact_enc        BLOB NOT NULL,
-    researcher_language VARCHAR(255) NOT NULL DEFAULT 'en',
-    credit_pref        VARCHAR(8) NOT NULL DEFAULT 'no',
-    credit_name        VARCHAR(100),
-    researcher_comment TEXT NOT NULL DEFAULT '',
-    disclosure_date    DATE,
-    cve_requested      BOOLEAN NOT NULL DEFAULT FALSE,
-    cve_id             VARCHAR(32),
-    token_hash         VARCHAR(64) NOT NULL,
-    token_last_used    DATE,
-    created_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    closed_at          TIMESTAMP
-);
-CREATE INDEX IF NOT EXISTS idx_security_reports_status ON security_reports(status, created_at);
-
-CREATE TABLE IF NOT EXISTS security_thanks (
-    tracking_id  VARCHAR(32) PRIMARY KEY,
-    credit       VARCHAR(120) NOT NULL,
-    visible      BOOLEAN NOT NULL DEFAULT TRUE,
-    severity     VARCHAR(16) NOT NULL,
-    disclosed_on DATE NOT NULL
-);
-```
-
-**`contact_enc` is NOT NULL.** The researcher's email is a required field of the form, so every new row stores `contact_enc`. A a row of it whose `contact_enc` is NULL has no researcher address, so no acknowledgment or status email is sent for it and key rotation has no `contact_enc` to re-encrypt there (its `body_enc` is still re-encrypted).
-
-
-| Field | Rule |
-|-------|------|
-| `tracking_id` | `sec_` + 16 random hex chars (Submission Flow step 2) |
-| `status` | `received` (default), `triaged`, `confirmed`, `patching`, `disclosed`, `wont_fix`. Shown to the researcher as Received / Triaged / Confirmed / Patching / Disclosed / Won't Fix. Moves forward, or to `wont_fix`, never backward; `disclosed` and `wont_fix` set `closed_at` |
-| `severity` | `critical`, `high`, `medium`, `low` or `informational` (lowercase). Starts as the researcher's self-assessment; a maintainer re-triages it (`severity` in the update). The hall of fame shows the value at disclosure |
-| `body_enc`, `body_alg`, `contact_enc` | `body_enc` is encrypted exactly as Submission Flow step 3 says (PGP, or AES-256-GCM with `security.encryption_key`), and `body_alg` (`pgp` or `aes-256-gcm`) describes `body_enc` ONLY. `contact_enc` (the researcher's email and optional pubkey) is ALWAYS AES-256-GCM under `security.encryption_key`, whatever the body uses, because the server itself must decrypt it to send status notices (a PGP blob addressed to the project key could not be read by the server); it is re-encrypted on key rotation (PART 11 → "Rotation contract"). Plaintext is never stored. |
-| `researcher_language` | Canonical locale code from the supported-language registry, resolved at submission from the `lang` cookie, then the best supported `Accept-Language` match, then `i18n.default_language`, then `en`. Used for the acknowledgment and every later status email. Do not store raw request headers or cookie values |
-| `researcher_comment` | Plain text, at most 2000 characters, shown on the researcher status page. Never contains report content. Output-escaped when rendered |
-| `disclosure_date` | Optional expected disclosure date (ISO 8601 date), shown on the researcher status page |
-| `cve_id` | The assigned CVE identifier, NULL until a maintainer records it with `security update --cve` (format `CVE-YYYY-N{4,}`, checked before it is stored; a malformed value is a usage error, exit `2`). It is a public identifier, never report content. Setting it to a new value is the CVE assignment milestone: it sends the researcher the CVE notice (below) once per change |
-| `credit_pref`, `credit_name` | Set at submission from "Credit preference". `credit_pref` is `name` ("Yes (real name)": `credit_name` is the Name field), `handle` ("Yes (handle)": `credit_name` is the Credit handle), `anon` ("Anonymous") or `no` ("No"); `credit_name` is NULL for `anon` and `no`. `credit_name` is stored in plaintext, never encrypted: it is published on the thanks page, so the report's encrypted data stays `body_enc` and `contact_enc`. The Name field and the Credit handle are both limited to 100 characters (Unicode characters after trimming, one rule for the form, the API and the schema), and the column holds every accepted value on every driver: `VARCHAR(100)` on PostgreSQL and MySQL/MariaDB, which count characters, and `NVARCHAR(200)` on MSSQL, whose `VARCHAR(n)` counts bytes (`NVARCHAR(n)` counts UTF-16 code units, two for a character outside the Basic Multilingual Plane) |
-| Hall of fame (`security_thanks`) | When an operator sets the status to `disclosed` and `credit_pref` is not `no`, one `security_thanks` row is written in the same transaction (idempotent on `tracking_id`): `credit` is `credit_name`, or `Anonymous Researcher #n` for `anon` (n is the number of existing `anon` rows plus one, fixed once written), `severity` is the report's severity at that moment, `disclosed_on` is today (UTC). The row holds no contact data and is NOT removed by report retention, so the hall of fame outlives the report |
-| `token_hash`, `token_last_used` | SHA-256 of the status token, compared in constant time; `token_last_used` holds the UTC date of its last use and enforces one use per day |
-| Retention | The daily `security_cleanup` task (scheduler, Built-in Tasks) deletes a report row, including `body_enc` and `contact_enc`, `security.reports.retention` (default `365`) after `closed_at`. Open reports are never purged. Key rotation re-encrypts retained bodies (GPG Keypair Management → Rotate), so the retention period never outlives the ability to read them. The status link stops working 30 days after `closed_at` |
-| Backup | The table lives in the database, so every backup and restore includes it |
-
-**Operator workflow (no admin web UI, no HTTP route changes these fields).** Maintainers manage reports with `{project_name} --maintenance security <action>`, authorized like every other `--maintenance` action: `server.operator_token` OR root.
-
-| Command | Effect |
-|---------|--------|
-| `--maintenance security list [--status STATUS]` | Lists `tracking_id`, status, severity, component, `created_at`, `updated_at`. Never prints report content |
-| `--maintenance security show TRACKING_ID` | Prints the metadata, the researcher comment and the disclosure date. NEVER prints the report body: maintainers read it only in the encrypted notification message (the email, or the file from `security export`), decrypted with the project PGP key |
-| `--maintenance security export TRACKING_ID [--output FILE]` | Writes the notification message exactly as step 4 would send it (the PGP-encrypted body, or the AES-encrypted attachment when no PGP key exists) to FILE (default `{tracking_id}.asc` in the current directory, mode `0600`; `--output -` writes to stdout). The body is never decrypted or printed in clear; logs `security.report_exported` (`tracking_id`, no content) |
-| `--maintenance security update TRACKING_ID [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]` | Sets the given fields, bumps `updated_at`, logs `security.report_updated` (`tracking_id`, old and new status, no content) to `security.log`, and, when SMTP works and `contact_enc` exists, emails the researcher a status-change notice, or the CVE notice when `--cve` sets a new `cve_id`; either carries only the tracking id, the status word and, when set, the `cve_id`, never report content |
+Repo-level (source-code) vulnerabilities are reported through GitHub private vulnerability reporting (see `.github/SECURITY.md` and `web.security_txt.report_url`). A report against a deployed instance uses the contacts of `security.txt`: that URL, then the `mailto:` address.
 
 ### Public Pages
 
@@ -16123,10 +15977,8 @@ CREATE TABLE IF NOT EXISTS security_thanks (
 |----------|--------|------|---------|
 | `/.well-known/security.txt` | GET | None | RFC 9116 file — see above |
 | `/.well-known/pgp-key.asc` | GET | None | Project's PGP public key (ASCII-armored). 404 if no keypair exists. |
-| `/server/security` | GET | None | Security overview page (HTML). Human-readable rendering of everything in `/.well-known/security.txt` — contact channels in RFC 9116 preference order (GitHub private vulnerability reporting, `/server/contact?security_id={id}`, `mailto:` CC address), `Expires`, and the `Encryption` key when a keypair exists — plus plain-language instructions for reporting a vulnerability and a short section for other reports (terms violations, DMCA notices, privacy requests) linking to `/server/contact`. This is the only public page that links to the form. Links to `/server/security/policy`, `/server/security/thanks`, `/.well-known/pgp-key.asc`, and the machine-readable `/.well-known/security.txt`. Rendered from live config — nothing to edit. |
+| `/server/security` | GET | None | Security overview page (HTML). Human-readable rendering of everything in `/.well-known/security.txt` — contact channels in RFC 9116 preference order (GitHub private vulnerability reporting, `mailto:` CC address), `Expires`, and the `Encryption` key when a keypair exists — plus plain-language instructions for reporting a vulnerability and a short section for other reports: terms violations and DMCA notices go to the `mailto:` address of `contact.abuse.email`, else `contact.general.email` (omitted when neither is set; never `contact.admin.email`), and privacy requests to `/server/dpo`. Links to `/server/security/policy`, `/.well-known/pgp-key.asc`, and the machine-readable `/.well-known/security.txt`. Rendered from live config — nothing to edit. |
 | `/server/security/policy` | GET | None | Disclosure policy page (HTML). Default content provided; customizable via the `web.security_txt.policy` config key (Markdown, config file only — no mutation API). Lists the coordinated-disclosure window, in-scope domains, out-of-scope behaviors, safe-harbor language. |
-| `/server/security/thanks` | GET | None | Acknowledgments page. Lists researchers who opted in (real name, handle, or anonymized "Anonymous Researcher #n") with the year and severity: the `security_thanks` entries, newest first (the same entries as the API mirror). |
-| `/server/security/report/{tracking_id}` | GET | Status token in URL, one use per day (no API mirror: explicit exception to the API-for-every-page rule, because the emailed link must not be duplicated onto the API surface) | Researcher status page — shows triage state (Received / Triaged / Confirmed / Patching / Disclosed / Won't Fix), maintainer comments visible to researcher, expected disclosure date. The token works once per UTC day and expires when the report has been closed for 30 days. Recording that use is security accounting, not product state, and a `HEAD` never consumes it. |
 
 **Built-in default policy text (used when the operator supplies no policy).** The page is generated from these fixed sections, with `{app_name}` and `{fqdn}` filled in; an operator-supplied policy replaces the whole body:
 
@@ -16146,14 +15998,14 @@ CREATE TABLE IF NOT EXISTS security_thanks (
 
 | Concern | Configuration |
 |---------|---------------|
-| **Disclosure feature** — coordinated-disclosure pipeline (reports, policy page, hall of fame, GPG keypair) | Configured via config file; security reports accessible via public `/server/security/*` routes |
+| **Disclosure feature** — `security.txt`, security overview and policy pages, GPG keypair | Configured via config file; served by the public routes above |
 | **Runtime defense** — IP blocks, allow-lists, token revocation | Configured via config file; see PART 11 → "IP Block Management" |
 | **`security.txt` content** — `Expires`, keyservers list, languages | `Expires` and the keyservers via `web.security.*`; the `Preferred-Languages` line has no key of its own: it is derived from `i18n.available_languages` ("`Preferred-Languages`" in the security.txt field table) |
 | **Disclosure policy page** — `/server/security/policy` body | Configured via `web.security_txt.policy` (Markdown) |
 
 ### GPG Keypair Management (`--maintenance pgp` / `server.operator_token`)
 
-**One project-level GPG keypair. Used to encrypt incoming security reports at rest, sign a rotated public key with the previous key (see Rotate below), and seed the `Encryption:` line in security.txt. It does NOT sign outbound notifications: an email carries no PGP signature, and a webhook is authenticated by its own HMAC ("Outbound webhook signing").**
+**One project-level GPG keypair. Used to sign a rotated public key with the previous key (see Rotate below), and provide the `Encryption:` line in security.txt and `/.well-known/pgp-key.asc`. It does NOT sign outbound notifications: an email carries no PGP signature, and a webhook is authenticated by its own HMAC ("Outbound webhook signing").**
 
 **Sensitive-action controls:** every export/import/delete attempt requires the authorization above, fresh authentication (admin password for an admin session, token re-prompt when authorized by `server.operator_token`; root is not prompted), action-specific typed confirmation and a reason. Audit both accepted and rejected attempts with action, actor identifier, reason, origin (`local` for CLI; the source IP only while `pci_dss` is on, "Audit Log Format") and outcome; never record key material. Actor identity is the admin id for a web admin, the server-token principal (never the token value) for `server.operator_token`, or the OS uid for root. Limit attempts to five per hour per actor; private-key export has the stricter limit of one per hour per actor. Both limits persist across restarts.
 
@@ -16162,12 +16014,12 @@ CREATE TABLE IF NOT EXISTS security_thanks (
 | Action | CLI | Behavior |
 |--------|-----|----------|
 | **Generate** | `--maintenance pgp generate` | Generates an Ed25519 (signing) + Curve25519 (encryption) keypair. Identity is `{app_name} Security <{security_contact}>`. Expires 2 years from generation. Private key is encrypted with a 32-byte key derived from `installation_secret` using Argon2id v1.3 (RFC 9106 profile: 64 MiB, 3 passes, 4 lanes, 16-byte random salt) and AES-256-GCM; the file stores a versioned KDF profile, salt, nonce and ciphertext so parameters can be upgraded. The salt is fresh per encryption and is not secret. Private key stored in `{config_dir}/security/pgp.priv.asc.enc`. Public key stored at `{config_dir}/security/pgp.pub.asc` (also served at `/.well-known/pgp-key.asc`). |
-| **Rotate** | `--maintenance pgp rotate` | Runs under the same lock the submission step uses, in this order: (1) generates the new keypair, signs the new pubkey with the old key and writes both new files as STAGED files (`pgp.pub.asc.new`, `pgp.priv.asc.enc.new`) beside the active ones, so every file write happens before any transaction; (2) in ONE database `Write` transaction with no file I/O inside it, re-encrypts every stored `body_enc` whose `body_alg` is `pgp` to the new key (decrypt with the old private key, encrypt to the new public key) and, in the same transaction, stores the new key's `fingerprint`, `created_at`, `expires_at` and `last_rotated_at` in the row of `security_pgp_key_metadata`: that stored fingerprint is the commit marker, and it exists even when no report is PGP-encrypted; if any row fails, the transaction rolls back, the staged files are deleted and the old key stays active, so no retained report is ever left readable only by a discarded key; (3) after the commit, renames the staged files over the active ones (the old private key moves to the `.old` file below first), sets `last_rotated_at` and publishes the new key to configured keyservers. The commit is the single point of no return. Crash recovery runs at every start, before submissions are accepted: when staged files exist, the fingerprint of the staged public key is compared with the stored `fingerprint`. Equal: the commit happened, so step 3 is finished. Different: the transaction never committed, so the staged files are deleted. A mixed state cannot exist, because the rows and the marker change in the one transaction. After a successful rotation every stored body is readable with the current key for its whole retention period. The old private key is kept encrypted at `{config_dir}/security/pgp.priv.old.asc.enc` for 30 days, only for items already in transit (notifications sent to the old key, researchers who fetched the old public key); the daily `security_cleanup` task then deletes it. A second rotation inside those 30 days replaces the `.old` file with the key being retired (the earlier retired key is deleted at once) and the 30 days start again. |
+| **Rotate** | `--maintenance pgp rotate` | Runs under an exclusive keypair lock, in this order: (1) generates the new keypair, signs the new pubkey with the old key and writes both new files as STAGED files (`pgp.pub.asc.new`, `pgp.priv.asc.enc.new`) beside the active ones, so every file write happens before any transaction; (2) in ONE database `Write` transaction with no file I/O inside it, stores the new key's `fingerprint`, `created_at`, `expires_at` and `last_rotated_at` in the row of `security_pgp_key_metadata`: that stored fingerprint is the commit marker; if the transaction fails, the staged files are deleted and the old key stays active; (3) after the commit, renames the staged files over the active ones (the old private key moves to the `.old` file below first) and publishes the new key to configured keyservers. The commit is the single point of no return. Crash recovery runs at every start: when staged files exist, the fingerprint of the staged public key is compared with the stored `fingerprint`. Equal: the commit happened, so step 3 is finished. Different: the transaction never committed, so the staged files are deleted. The old private key is kept encrypted at `{config_dir}/security/pgp.priv.old.asc.enc` for 30 days, only for mail already encrypted to the old public key; the daily `security_cleanup` task then deletes it. A second rotation inside those 30 days replaces the `.old` file with the key being retired (the earlier retired key is deleted at once) and the 30 days start again. |
 | **Publish to keyservers** | `--maintenance pgp publish` | POST the public key to each entry in `web.security_txt.keyservers`. Each entry is a keyserver host name and the host decides the submission form. `keys.openpgp.org` (VKS): `POST https://keys.openpgp.org/vks/v1/upload` with the JSON body `{"keytext": "<ASCII-armored public key>"}`; success is `200` with a JSON body holding `key_fpr` and `status`. Any other host, for example `keyserver.ubuntu.com` (HKP): `POST https://{host}/pks/add` with `Content-Type: application/x-www-form-urlencoded` and the field `keytext=<URL-encoded armored key>`; success is `200`. Triggered automatically on generate/rotate; manually via `--maintenance pgp publish`. A network error, `5xx` or `429` is logged and retried with exponential backoff: 1 minute, doubling each time up to 6 hours, at most 8 attempts per keyserver and key, durable across restarts (the attempt count and the next time are kept in `keyservers.state`, and the scheduler task `keyserver_retry` submits again whenever a stored time has passed). Any other `4xx` is final: logged once and never retried. When no public key exists or there is no pending publish state, automatic retries are skipped without treating that as a task failure. A keyserver already listed in `keyservers.state` for this fingerprint is skipped. |
 | **Export public key** | `--maintenance pgp export public [path]` | Use the public URL `/.well-known/pgp-key.asc`, copy `{config_dir}/security/pgp.pub.asc` directly, or write it to `[path]` (stdout if omitted) via the CLI. |
 | **Export private key** | `--maintenance pgp export private <path>` | **Full export, ASCII-armored, decrypted after operator token confirmation.** Triggers a sensitive-operation flow (PART 5 → "Sensitive Operations"): require a typed confirmation and, when the run is authorized by `server.operator_token`, re-prompt for it (a run as root is not asked for the token), log to `audit.log` as `security.private_key_exported`, write the key to `<path>` with mode 0600. **The export is rate-limited to 1 per hour per operator and the audit entry (`actor.type: operator`) includes the operator's OS user name and the reason text the operator must type, and has no `actor.ip`: a CLI run has no network peer, so no address is recorded or invented, and an environment variable such as `SSH_CONNECTION` is user-controlled and never trusted as evidence.** |
 | **Import private key** | `--maintenance pgp import <file>` | Import an existing `pgp.priv.asc` from a local file (e.g., restoring from backup, migrating from another instance). Requires authorization, typed `IMPORT PGP KEY`, reason text and an audit event; when authorized by `server.operator_token`, re-prompt for it (root is not prompted). Validates the key's identity matches the project's expected identity (warns on mismatch — operator can override) and encrypts it with the current versioned KDF profile. |
-| **Delete** | `--maintenance pgp delete` | Requires authorization, typed exact phrase `DELETE PGP KEY`, reason text and an audit event; when authorized by `server.operator_token`, re-prompt for it (root is not prompted). Deletes both keys, removes `Encryption:` line from security.txt. Stored and in-flight PGP-encrypted report bodies become undecryptable (retention still purges them on schedule); warn before confirmation. |
+| **Delete** | `--maintenance pgp delete` | Requires authorization, typed exact phrase `DELETE PGP KEY`, reason text and an audit event; when authorized by `server.operator_token`, re-prompt for it (root is not prompted). Deletes both keys, removes `Encryption:` line from security.txt. Mail encrypted to the public key can no longer be decrypted; warn before confirmation. |
 
 **Keypair metadata is stored in the database.** The private and public key material lives in `{config_dir}/security/`; this template runs as a single instance, so there is no cluster key distribution.
 
@@ -16180,7 +16032,7 @@ CREATE TABLE IF NOT EXISTS security_thanks (
 | `keyservers_published` | List of keyservers the pubkey has been pushed to (with timestamps) |
 | `revoked` | Boolean — set if `Delete` was used (the key file may be gone but the fingerprint stays in audit history) |
 
-**Table `security_pgp_key_metadata`** lives in the same database as `security_reports` (the Server list; `srv_security_pgp_key_metadata` in a shared remote database), because the rotation commit changes its row and the re-encrypted `body_enc` rows in ONE transaction. It holds exactly one row (`id = 1`), created by the idempotent startup schema step:
+**Table `security_pgp_key_metadata`** lives in the application database (the Server list; `srv_security_pgp_key_metadata` in a shared remote database). It holds exactly one row (`id = 1`), created by the idempotent startup schema step:
 
 ```sql
 CREATE TABLE IF NOT EXISTS security_pgp_key_metadata (
@@ -16194,22 +16046,22 @@ CREATE TABLE IF NOT EXISTS security_pgp_key_metadata (
 );
 ```
 
-`keyservers_published` is JSON text. **Generate** and **Import** insert or replace the row in the same step that writes the key files; **Delete** sets `revoked` and keeps the row and its fingerprint. **Startup adoption:** when `pgp.pub.asc` exists and the table has no row (a crash between the file write and the insert, or an installation that kept the metadata elsewhere), the server reads the public key, inserts the row with its fingerprint, creation and expiry times and a NULL `last_rotated_at`, and then runs the rotation crash recovery above. With neither the key files nor the row there is no PGP key and no row. The row is backed up and restored together with the `security_reports` rows ("Backup Integration (PART 20)").
+`keyservers_published` is JSON text. **Generate** and **Import** insert or replace the row in the same step that writes the key files; **Delete** sets `revoked` and keeps the row and its fingerprint. **Startup adoption:** when `pgp.pub.asc` exists and the table has no row (a crash between the file write and the insert, or an installation that kept the metadata elsewhere), the server reads the public key, inserts the row with its fingerprint, creation and expiry times and a NULL `last_rotated_at`, and then runs the rotation crash recovery above. With neither the key files nor the row there is no PGP key and no row. Backup and restore of the row: "Backup Integration (PART 20)".
 
 ### Backup Integration (PART 20)
 
-**The PGP private key is part of the backup set — losing it means losing the ability to decrypt in-flight security reports. PART 20 → "Backup Contents" includes:**
+**The PGP private key is part of the backup set — losing it means losing the ability to decrypt mail encrypted to it. PART 20 → "Backup Contents" includes:**
 
 | Path | Included | Notes |
 |------|----------|-------|
 | `{config_dir}/security/pgp.pub.asc` | Always | Public key (also published, but back up anyway for completeness) |
 | `{config_dir}/security/pgp.priv.asc.enc` | Always | Encrypted private key. The decryption KDF input is `installation_secret`, which is also part of the backup — so a backup is sufficient to restore. |
-| `security_reports` rows and the `security_pgp_key_metadata` row | With the local SQLite database only | Tracking metadata, the encrypted report bodies (encrypted at rest with the same PGP key) and the key's fingerprint and dates. With the SQLite driver all of them are in `server.db`, so ONE archive restores them together. With a remote driver they live in the remote database, which is never part of a backup (PART 20 → "Backup Contents"): the remote database's own provider backs those rows up and restores them, and the archive carries only the keypair, inside `app_secrets.json`. |
+| The `security_pgp_key_metadata` row | With the local SQLite database only | The key's fingerprint and dates. With the SQLite driver it is in `server.db`, so ONE archive restores it with the keypair. With a remote driver it lives in the remote database, which is never part of a backup (PART 20 → "Backup Contents"): the remote database's own provider backs that row up and restores it, and the archive carries only the keypair. |
 | `{config_dir}/security/keyservers.state` | Always | Per-keyserver publish state, so a restore doesn't double-submit. |
 
 **Restore behavior:** restoring a backup re-installs the keypair and `keyservers.state`, then submits the public key only to the configured keyservers that the restored state does not already list for this fingerprint (a keyserver added since the backup, or a different fingerprint). A keyserver already listed is not contacted again, and a submission that does happen is idempotent because keyservers de-duplicate by fingerprint. The `installation_secret` is restored from the same backup, so the encrypted private key decrypts correctly.
 
-**Report rows and the metadata row on restore.** A restore into SQLite writes `security_reports` and `security_pgp_key_metadata` back with `server.db`, so the rows, the key files and `keyservers.state` come from one archive and match. A restore into a remote database never copies the `security_pgp_key_metadata` row, because that row describes the key that is live in the remote database: startup adoption (above) creates it from the live `pgp.pub.asc` when it is missing, and the seeding of an empty remote skips that row. `security_reports` rows reach a remote database only by that seeding, from an archive taken with SQLite (PART 20 → "Backup Contents"); an archive taken with a remote driver carries none.
+**The metadata row on restore.** A restore into SQLite writes `security_pgp_key_metadata` back with `server.db`, so the row, the key files and `keyservers.state` come from one archive and match. A restore into a remote database never copies the `security_pgp_key_metadata` row, because that row describes the key that is live in the remote database: startup adoption (above) creates it from the live `pgp.pub.asc` when it is missing, and the seeding of an empty remote skips that row.
 
 **Operator UX:** running `{project_name} --maintenance backup` and `{project_name} --maintenance restore` covers the security keypair without any extra steps. `{project_name} --maintenance backup test [file]` verifies a backup without touching live data: `file` defaults to the newest full backup in `{backup_dir}` (the newest by the UTC date in the file name wins, as for restore, "Default archive selection", and the manifest is never read to choose) and also tests the daily and hourly incrementals when present, each together with its base. An encrypted backup takes its password like restore: the `{PROJECT_NAME}_BACKUP_PASSWORD` environment variable when set, otherwise an interactive prompt (without either the command fails with a message that says so); there is no password flag. It first authenticates and decrypts the ciphertext when the archive is encrypted (the manifest is inside it), then extracts into a temporary directory and verifies every content file against `manifest.json` `sha256`, decrypts `pgp.priv.asc.enc` with the `installation_secret` found in that same backup, compares the fingerprint of the decrypted key with `pgp.pub.asc`, reports each result, and removes the temporary directory.
 
@@ -16539,8 +16391,6 @@ metric:
 | `security.encryption_key_rotated` | At-rest encryption key rotated | IP, operator reason |
 | `security.csp_violation` | CSP violation report received | IP, blocked-uri, violated-directive |
 | `security.browser_report` | Non-CSP browser report received | IP, route name, media type, report count; no raw body or report URL |
-| `security.security_id_invalid` | Invalid/expired security.txt id used | IP, user-agent, SHA-256 prefix of the supplied id (never the raw id) |
-| `security.report_received` | Security vulnerability report received | tracking_id, `notified` (`true` or `false`), severity, sanitized affected-component |
 | `security.private_key_exported` | PGP private key exported | Operator OS user name, reason (no `actor.ip`: the export is a local CLI run) |
 | `security.csrf_failure` | CSRF token validation failed | IP, endpoint, reason |
 | `security.audit_chain_broken` | Audit log hash chain failed verification | File name, line number or `reason` (`anchor_mismatch`, `anchor_missing`); never entry content |
@@ -16627,10 +16477,10 @@ Every audit event has one OCSF class and activity (`type_uid` = `class_uid` × 1
 | Role Management (`3008`) | iam_role = the role | 1: `org.role_created`; 2: `org.role_updated`; 3: `org.role_deleted` |
 | Group Management (`3006`) | group = the organization | 6: `org.created`; 5: `org.deleted`; 3: `org.member_joined`; 4: `org.member_removed`, `org.member_left`; 9: `org.settings_updated`, `org.enabled`, `org.disabled`, `org.ownership_transferred`, `org.email_changed`, `org.email_preferences_changed`, `org.billing_updated`; 99: `org.member_invited`, `org.creation_code_issued`, `org.creation_code_revoked` |
 | User Access Management (`3005`) | user | 1: `oidc.admin_granted`, `ldap.admin_granted`, `saml.admin_granted`; 2: `oidc.admin_revoked`, `ldap.admin_revoked`, `saml.admin_revoked`; 3: `user.role_changed`, `org.role_changed` |
-| Entity Management (`3004`) | entity = the thing changed (token, setting, node, block, standard) | 1: `token.created`, `org.token_created`, `agent.task_created`, `security.ip_blocked`, `security.ip_allowlisted`, `security.report_received`, `config.oidc_provider_added`, `config.ldap_provider_added`, `config.saml_provider_added`, `cluster.token_generated`, `cluster.api_key_set`, `config.secret_generated`; 2: `token.used`, `security.report_viewed`; 3: `config.updated`, `config.secret_migrated`, `config.secret_changed`, `config.secret_replaced`, `config.headers_auto_tightened`, `config.smtp_updated`, `config.ssl_updated`, `config.tor_address_regenerated`, `config.branding_updated`, `config.oidc_provider_updated`, `config.ldap_provider_updated`, `config.saml_provider_updated`, `config.saml_sp_cert_regenerated`, `config.admin_groups_updated`, `token.rotated`, `admin.token_regenerated`, `agent.signing_key_rotated`, `security.installation_secret_rotated`, `security.cookie_signing_key_rotated`, `security.encryption_key_rotated`, `security.operator_token_regenerated`, `security.ip_block_extended`, `security.report_updated`, `cluster.mode_changed`, `compliance.consent_updated`, `compliance.gpc_honored`; 4: `security.ip_unblocked`, `security.ip_allowlist_removed`, `config.oidc_provider_removed`, `config.ldap_provider_removed`, `config.saml_provider_removed`, `cluster.api_key_removed`; 6: `cluster.node_joined`; 7: `cluster.node_removed`, `cluster.node_pruned`, `cluster.removed_self_cleanup`; 8: `compliance.standard_enabled`; 9: `compliance.standard_disabled`; 10: `agent.shell_opened`; 11: `agent.shell_closed`, `token.revoked`, `token.expired`, `org.token_revoked`, `agent.signing_key_revoked`, `agent.task_cancelled`, `cluster.node_failed`; 99: `agent.task_finished`, `email.template_test` |
+| Entity Management (`3004`) | entity = the thing changed (token, setting, node, block, standard) | 1: `token.created`, `org.token_created`, `agent.task_created`, `security.ip_blocked`, `security.ip_allowlisted`, `config.oidc_provider_added`, `config.ldap_provider_added`, `config.saml_provider_added`, `cluster.token_generated`, `cluster.api_key_set`, `config.secret_generated`; 2: `token.used`; 3: `config.updated`, `config.secret_migrated`, `config.secret_changed`, `config.secret_replaced`, `config.headers_auto_tightened`, `config.smtp_updated`, `config.ssl_updated`, `config.tor_address_regenerated`, `config.branding_updated`, `config.oidc_provider_updated`, `config.ldap_provider_updated`, `config.saml_provider_updated`, `config.saml_sp_cert_regenerated`, `config.admin_groups_updated`, `token.rotated`, `admin.token_regenerated`, `agent.signing_key_rotated`, `security.installation_secret_rotated`, `security.cookie_signing_key_rotated`, `security.encryption_key_rotated`, `security.operator_token_regenerated`, `security.ip_block_extended`, `cluster.mode_changed`, `compliance.consent_updated`, `compliance.gpc_honored`; 4: `security.ip_unblocked`, `security.ip_allowlist_removed`, `config.oidc_provider_removed`, `config.ldap_provider_removed`, `config.saml_provider_removed`, `cluster.api_key_removed`; 6: `cluster.node_joined`; 7: `cluster.node_removed`, `cluster.node_pruned`, `cluster.removed_self_cleanup`; 8: `compliance.standard_enabled`; 9: `compliance.standard_disabled`; 10: `agent.shell_opened`; 11: `agent.shell_closed`, `token.revoked`, `token.expired`, `org.token_revoked`, `agent.signing_key_revoked`, `agent.task_cancelled`, `cluster.node_failed`; 99: `agent.task_finished`, `email.template_test` |
 | Application Lifecycle (`6002`) | app = this application | 3: `server.started`; 4: `server.stopped`; 5: `server.restart_requested`; 8: `server.updated`, `update.installed`; 99: `db.recovered`, `server.ready`, `server.restarted`, `server.maintenance_entered`, `server.maintenance_exited`, `update.staged`, `update.install_skipped`, `update.rollback_started`, `update.rolled_back` |
-| Detection Finding (`2004`) | finding_info = the rule that fired | 1: `security.rate_limit_exceeded`, `security.country_blocked`, `security.csrf_failure`, `security.audit_chain_broken`, `security.invalid_token`, `security.brute_force_detected`, `security.suspicious_activity`, `security.csp_violation`, `security.browser_report`, `security.security_id_invalid`, `webhook.inbound_rejected`, `config.ssl_expired` |
-| Web Resources Activity (`6001`) | web_resources = what was exported or generated | 1: `compliance.report_generated`, `compliance.breach_report_generated`; 7: `log.exported`, `security.private_key_exported`, `security.report_exported`, `compliance.data_export_requested`, `compliance.data_export_completed` |
+| Detection Finding (`2004`) | finding_info = the rule that fired | 1: `security.rate_limit_exceeded`, `security.country_blocked`, `security.csrf_failure`, `security.audit_chain_broken`, `security.invalid_token`, `security.brute_force_detected`, `security.suspicious_activity`, `security.csp_violation`, `security.browser_report`, `webhook.inbound_rejected`, `config.ssl_expired` |
+| Web Resources Activity (`6001`) | web_resources = what was exported or generated | 1: `compliance.report_generated`, `compliance.breach_report_generated`; 7: `log.exported`, `security.private_key_exported`, `compliance.data_export_requested`, `compliance.data_export_completed` |
 | Scheduled Job Activity (`1006`) | device = this server; job = the task | 6: `scheduler.task_run`, `scheduler.task_manual_run`, `scheduler.task_failed` |
 | File System Activity (`1001`) | device = this server; actor; file | 1: `backup.created`, `backup.failed`, `backup.daily_updated`, `backup.skipped_disk_full`; 3: `backup.restored`, `config.file_changed`; 4: `backup.deleted`, `backup.delete_rejected`, `backup.retention_cleanup`; 2: `backup.verification_failed` |
 | Application Error (`6008`) | no required object | 1: `db.degraded`, `db.sync_conflict`, `server.self_healing_exhausted`, `update.rollback_failed`, `security.decrypt_failed`, `config.reload_rejected`, `cluster.secret_version_drift`, `audit.mirror_failed` |
@@ -17020,7 +16870,7 @@ When GDPR/CCPA (right to erasure) conflicts with HIPAA/SOC2 (retention requireme
 | `/server/ccpa` | POST | The CCPA "Do Not Sell" opt-out form on the privacy page (CSRF-protected; rendered only when `privacy.data.sold` is `true`); sets the `ccpa_opt_out` cookie and redirects back |
 | `/server/announcements/dismiss` | POST | Dismiss an announcement banner (CSRF-protected form; field `id`); appends the id to the `dismissed_announcements` cookie and redirects back |
 
-**DPO contact source:** `contact.dpo.email` (with optional `contact.dpo.name`), part of the Contact Configuration tree (PART 12). When `dpo.email` is empty the page shows `contact.general.email`; when that is empty too it renders only a link to `/server/security` (the form is never linked from this page). It never invents an address and never shows the admin address. The JSON mirror is `GET /api/{api_version}/server/dpo` (`name`, `email`, `privacy_url`) and follows the same fallback chain for `email`; when no address resolves it still answers `200` with `email` = `""` (and `name` = `""` when unset), never `404`; `privacy_url` is always present: an absolute URL, the request's resolved base URL (PART 8 → "Resolution Order", never a cached value) + `/server/privacy`, or `null` only when no origin resolves at all (the `{fqdn}` order including its machine-hostname fallbacks yields nothing), because an origin is never invented; the HTML page itself links with the root-relative path `/server/privacy`. The HTML page shows the DPO name when set, the address as a `mailto:` link when one resolves, always links to `/server/privacy`, and links to `/server/security` (never `/server/contact`) when no address resolves.
+**DPO contact source:** `contact.dpo.email` (with optional `contact.dpo.name`), part of the Contact Configuration tree (PART 12). When `dpo.email` is empty the page shows `contact.general.email`; when that is empty too it renders only a link to `/server/security`. It never invents an address and never shows the admin address. The JSON mirror is `GET /api/{api_version}/server/dpo` (`name`, `email`, `privacy_url`) and follows the same fallback chain for `email`; when no address resolves it still answers `200` with `email` = `""` (and `name` = `""` when unset), never `404`; `privacy_url` is always present: an absolute URL, the request's resolved base URL (PART 8 → "Resolution Order", never a cached value) + `/server/privacy`, or `null` only when no origin resolves at all (the `{fqdn}` order including its machine-hostname fallbacks yields nothing), because an origin is never invented; the HTML page itself links with the root-relative path `/server/privacy`. The HTML page shows the DPO name when set, the address as a `mailto:` link when one resolves, always links to `/server/privacy`, and links to `/server/security` when no address resolves.
 
 **Compliance is configured entirely in the config files (`compliance`, set in `server.yml` or any `server.d/` drop-in, PART 5 → "Configuration Files"). Consent state is stored client-side (cookies, so the server can read it per-request) — there is no server-side user consent table. Operators run `{project_name} --maintenance compliance report` for a compliance summary.**
 
@@ -17034,7 +16884,7 @@ These are synchronous, privileged maintenance operations, not self-service web/A
 |---------|----------|
 | `--maintenance data export (--user <username> \| --owner <owner-id-or-primary-prefix>) [--output FILE]` | Writes ONE JSON file (default `{project_name}-export-{subject}-{YYYYMMDD}.json` in the current directory, mode `0600`, `{subject}` being the username or owner id; `--output -` writes to stdout). Contents: `format: 1`, the subject kind (`user` or `owner`) and, for a user, the `system_users` metadata (username, uid, status, created, rotated and last-used times; NEVER the token or its hash) plus every row of every table that references `system_users(username)` ("Per-System-User Tokens"), without any column that holds a token, a hash or a secret; for an owner, the owner metadata, every primary/linked token's nonsecret metadata (kind, prefix, name, scope, created, last used, expires, status; NEVER a token value or hash), and every resource owned by that owner, in the same shape the API returns. Nothing about other subjects, no audit or security log lines |
 | `--maintenance data delete (--user <username> \| --owner <owner-id-or-primary-prefix>) [--yes]` | Deletes, in ONE transaction, for a user the `system_users` row (the foreign keys cascade to every per-user record), and for an owner the `owners` row (which cascades to every primary/linked token and every owned resource). The operator first types the username, owner id, or primary-token prefix to confirm (`--yes` skips the prompt for scripts). A linked-token prefix is not accepted as an owner selector. A retention standard (HIPAA/SOC2) never blocks the command: what it requires to keep is the audit log, and the log is never rewritten (it is append-only and hash-chained): its entries keep the id they were written with, an opaque identifier that names nobody once the record and any mapping from that id to a person are deleted in the same transaction (the rule above). The tables that hold per-user records are found from the schema and never listed in IDEA.md ("Per-System-User Tokens"). A kind kept for a legal or contractual reason is the one exception declared in IDEA.md (name and reason): it is not deleted, and its reference to the subject is replaced by a new random id (the same id in every retained row of that subject). `--user` never touches the operating-system account, the user's home directory, its `user.token` file or running instances (the operating system owns them); it only removes what the server database holds, so the user's `sys_` token stops working at once. The command prints how many items were deleted and how many were anonymized, and `compliance.data_deletion_completed` records both counts. Backups are not rewritten: the data leaves them with their normal retention |
-| `--maintenance compliance report` | Prints a plain-text summary: the enabled standards with their effective settings, the retention periods, counts (system users, active `own_` tokens, open security reports), the compliance events of the last 30 days, the time of the last backup, and the audit log integrity result (`intact (N entries)`, or `broken at <file>:<line>`; see "Audit Log Integrity"). It contains counts and settings only, never personal data |
+| `--maintenance compliance report` | Prints a plain-text summary: the enabled standards with their effective settings, the retention periods, counts (system users, active `own_` tokens), the compliance events of the last 30 days, the time of the last backup, and the audit log integrity result (`intact (N entries)`, or `broken at <file>:<line>`; see "Audit Log Integrity"). It contains counts and settings only, never personal data |
 
 In the audit events below, the subject field is one random opaque subject ID, never a username, token prefix, or token value. The ID-to-subject mapping is deleted in the same transaction as the subject records; append-only audit rows are not rewritten.
 
@@ -17532,7 +17382,7 @@ i18n:
 
 ## Contact Configuration (Server Notification Recipients)
 
-**One unified config tree for every "where do messages go" decision the server makes — admin notifications, security reports, abuse reports, contact-form submissions. Each role supports email AND one webhook per transport (Telegram, Discord, Slack, generic, and any transport the project declares). An empty `abuse` or `general` email falls back (abuse to general, then admin) for INTERNAL delivery; an explicitly empty `security` email falls back to admin for internal delivery only and omits the public `mailto:`; the admin address is never published. There is one knob to set (`contact.admin.email`); everything else is optional.**
+**One unified config tree for every "where do messages go" decision the server makes — admin notifications, security and abuse events. Each role supports email AND one webhook per transport (Telegram, Discord, Slack, generic, and any transport the project declares). An empty `abuse` or `general` email falls back (abuse to general, then admin) for INTERNAL delivery; an explicitly empty `security` email falls back to admin for internal delivery only and omits the public `mailto:`; the admin address is never published. There is one knob to set (`contact.admin.email`); everything else is optional.**
 
 ### Schema
 
@@ -17557,7 +17407,7 @@ contact:
       generic: ""
 
   # ---- Security (vulnerability reports) ----
-  # Recipient for incoming security reports. Public — surfaced in
+  # Security contact. Public — surfaced in
   # security.txt's `Contact:` mailto and in the PGP keypair's UID.
   # This email is the secondary/CC channel only: the primary
   # reporting path is GitHub private vulnerability reporting
@@ -17578,12 +17428,12 @@ contact:
 
   # ---- Abuse (abusive content / policy violations) ----
   # Recipient for abuse reports: spam, harassment, illegal or abusive
-  # content, terms-of-service violations. Public surface: shown in the
-  # contact page's "Abuse Reports" section.
+  # content, terms-of-service violations. Public surface: shown on
+  # /server/security.
   # Default is "abuse@{fqdn}" (RFC 2142). An explicit "" opts out: delivery
   # falls back to contact.general.email, then contact.admin.email
-  # (same chain for webhooks); the contact page then shows
-  # general.email if set, otherwise the form alone.
+  # (same chain for webhooks); /server/security then shows
+  # general.email if set, otherwise no abuse address.
   abuse:
     # RFC 2142 standard role mailbox
     email: "abuse@{fqdn}"
@@ -17610,9 +17460,7 @@ contact:
     email: ""
 
   # ---- General (fallback recipient) ----
-  # Fallback recipient for abuse, dmca and privacy submissions of the report
-  # form (/server/contact) when the abuse or DPO address is empty. The form
-  # has no general-contact type.
+  # Public general address; the fallback for abuse and for the DPO page.
   # If empty: falls back to contact.admin.email.
   general:
     # default: contact.admin.email
@@ -17632,13 +17480,13 @@ contact:
 | `security` | `contact.security.email` (default `security@{fqdn}` per RFC 2142). If explicitly set to `""`, INTERNAL delivery (notifications, webhooks) falls back to `contact.admin.email`; security.txt and every public page then omit the `mailto:` line, so the admin address is never published. Same fallback for each webhook transport, key by key (`contact.security.webhooks.telegram` falls back to `contact.admin.webhooks.telegram`; these are the configured keys, not conceptual paths). |
 | `abuse` | `contact.abuse.email` (default `abuse@{fqdn}` per RFC 2142). If explicitly set to `""` → `contact.general.email` if set → else `contact.admin.email`; the public pages then never show the admin address. Same fallback chain for webhooks. When `{fqdn}` cannot be resolved there is no default and the same fallback applies. |
 | `general` | `contact.general.email` if set → else `contact.admin.email`. Same fallback for webhooks. |
-| `dpo` | `contact.dpo.email` if set → else `contact.general.email` → else `contact.admin.email` for `privacy` submissions (internal delivery). The public DPO page uses only `dpo`, then `general`, and never shows the admin address. `dpo` is a contact-only recipient resolved outside the four notification roles (`admin`, `security`, `abuse`, `general`): it has an address and a name but no email or webhook settings of its own, and a privacy submission uses the `general` role's webhook transports. |
+| `dpo` | `contact.dpo.email` if set → else `contact.general.email` → else `contact.admin.email` (internal delivery). The public DPO page uses only `dpo`, then `general`, and never shows the admin address. `dpo` is a contact-only recipient resolved outside the four notification roles (`admin`, `security`, `abuse`, `general`): it has an address and a name but no email or webhook settings of its own. |
 
 **Postmaster.** `contact.postmaster.email` (default `postmaster@{fqdn}`; `""` falls back to `contact.admin.email`) receives mail-system problems. It is an address only, outside the four notification roles, with no name or webhook settings. A project that runs an SMTP listener for a domain accepts mail to `postmaster` and `abuse` at it (RFC 5321 section 4.5.1, RFC 2142) and delivers it to an operator mailbox, never back to its own address.
 
 **Role mailboxes are defaults, not promises.** The operator creates them (or aliases) on the mail system of `{fqdn}`; the server cannot verify that they exist. `webmaster` is the default for `admin`; an operator who uses `administrator@` sets it in `contact.admin.email`.
 
-**Effective recipient is computed once per dispatch, not cached across requests** — operator can change `general.email` and the next contact-form submission picks it up without restart.
+**Effective recipient is computed once per dispatch, not cached across requests** — operator can change `general.email` and the next dispatch picks it up without restart.
 
 ### Webhook Transports
 
@@ -17652,7 +17500,7 @@ contact:
 | `mattermost` | Incoming Webhook URL | Slack-compatible body |
 | `pushover` | `https://api.pushover.net/1/messages.json` with `user` and `token` query parameters | `POST {url}` form fields `user`, `token`, `title` (the subject), `message` (the body) and `priority` (mapping below) |
 | `gotify` | Gotify URL | `POST {url}/message?token={token}` body `{"title", "message", "priority"}` (mapping below) |
-| `generic` | Any HTTPS URL | `POST {url}` JSON body: `{role, event, subject, body, severity, timestamp, project_name, project_version, app_url, tracking_id?}` |
+| `generic` | Any HTTPS URL | `POST {url}` JSON body: `{role, event, subject, body, severity, timestamp, project_name, project_version, app_url}` |
 
 **Generic payload `timestamp`.** The event time as an RFC 3339 string in UTC with a `Z` suffix and whole seconds (`2026-01-15T10:30:00Z`), set by the server when the event is raised, never local time. It is the immutable event time and is NOT the `X-Webhook-Timestamp` header: that header is the send time of THIS delivery attempt, so every retry gets a fresh one and stays inside the receiver's replay window.
 
@@ -17669,7 +17517,7 @@ Every outbound webhook POST includes these headers so the receiver can verify th
 | `X-Webhook-Signature` | `sha256=<hex_hmac>` where `hmac = HMAC-SHA256(per_webhook_secret, request_body_bytes)`. The `per_webhook_secret` is generated at start whenever the webhook URL is set and its secret is empty (random 32 bytes, persisted in `secrets.yml` as `contact.{role}.webhooks.{transport}_secret`, the sibling of the URL key `{transport}`). It is never returned by any API response and never printed: the operator reads it from `secrets.yml` (mode `0600`) to configure the receiving end, or writes a value of their own there before the first start. |
 | `X-Webhook-Timestamp` | Unix seconds of THIS delivery attempt, set again on every retry (the payload `timestamp` stays the immutable event time) — receiver SHOULD reject if delta exceeds `±5 min` to prevent replay |
 | `X-Webhook-ID` | UUID v7 (PART 11) — idempotency key the receiver can use to deduplicate retries |
-| `X-Webhook-Event` | The event type (e.g., `security.report_received`, `backup.failed`) |
+| `X-Webhook-Event` | The event type (e.g., `backup.failed`) |
 | `User-Agent` | `{project_name}/{version}`, the server's one User-Agent for every outbound request ("Binary naming rules"); never the `{app_url}`, which would reveal a private origin to the receiver |
 
 The signature applies to **all** transports — even built-in adapters (Telegram, Discord, Slack) get an `X-Webhook-Signature` header in the unlikely case their endpoint is forwarded somewhere that wants to verify origin. Adapters that the target service doesn't read (Telegram doesn't care about the header) ignore it harmlessly.
@@ -17699,12 +17547,12 @@ if !subtle.ConstantTimeCompare([]byte(got), []byte(want)) {
 
 | Role | When triggered | What is sent by email (a webhook of any role carries only the summary below) |
 |------|----------------|--------------|
-| `admin` | Server-internal events: error rate spike, panic, backup failure, cert renewal, security report received (summary only) | Subject + body + severity. NEVER includes user content. |
-| `security` | Incoming security report (full content, encrypted), researcher status update, CVE assignment milestone | The full encrypted report goes by email only to the explicit `security` address (PART 11 → "GPG Keypair Management"), and no copy of it is ever sent to the researcher. The researcher's submitted pubkey applies only to the messages addressed to the researcher (the acknowledgement, the status update and the CVE milestone notice): PGP-encrypted to that pubkey when one was submitted, otherwise plain text carrying only the tracking id, the status word and, for the milestone, the CVE id (never report content), because a message encrypted to the admin key would be unreadable to the researcher; no separate operator copy is sent. |
-| `abuse` | Application-defined abuse events (user-flagged content, DMCA/takedown requests) and every `abuse` and `dmca` submission of the report form (`/server/contact`) | Sender name, sender email, subject, message body, and the reported resource URL when the application provides one. Spam-filtered before dispatch (PART 15 → "Contact antispam"). |
-| `general` | Fallback for `abuse`, `dmca` and `privacy` submissions of the report form (`/server/contact`) when the abuse or DPO address is empty | Sender name, sender email, subject, message body. Spam-filtered before dispatch (PART 15 → "Contact antispam"). |
+| `admin` | Server-internal events: error rate spike, panic, backup failure, cert renewal | Subject + body + severity. NEVER includes user content. |
+| `security` | No template-defined event: the address is the public `mailto:` contact of security.txt and the PGP key identity | Subject + body + severity. NEVER includes user content. |
+| `abuse` | Application-defined abuse events (user-flagged content, DMCA/takedown requests) | Subject + body + severity, and the reported resource URL when the application provides one. |
+| `general` | Fallback for `abuse` events when the abuse address is empty | The same as `abuse`. |
 
-**Webhook payloads are always summaries.** A webhook is not encrypted end to end, so whichever role resolved, a security-role webhook included and a security -> admin fallback included, it carries only the summary (subject, severity, `tracking_id`, component and how to read it: Security -> Reports in the admin panel or `{project_name} --maintenance security export {tracking_id} --output FILE`; no URL is sent, because the admin path is never published), never a report body or a contact. The full encrypted report goes by email only, to the explicit `security` address. A security -> admin email FALLBACK (an explicitly empty `security` recipient) carries the summary only, never the encrypted report, and a webhook-only setup (no SMTP) satisfies the notification step with the summary (PART 11 → "Submission Flow" step 4, `notified: true`): the report stays in the encrypted store and is read with `{project_name} --maintenance security export {tracking_id} --output FILE`.
+**Webhook payloads are always summaries.** A webhook is not encrypted end to end, so whichever role resolved, a security-role webhook included and a security -> admin fallback included, it carries only the summary (subject and severity).
 
 ### Privacy & Public Exposure
 
@@ -17712,7 +17560,7 @@ if !subtle.ConstantTimeCompare([]byte(got), []byte(want)) {
 |-------|------------------|-------|
 | `contact.admin.email` | NEVER public | Server-internal recipient only. |
 | `contact.security.email` | Public (security.txt `Contact: mailto:` line — the secondary/CC channel; GitHub private vulnerability reporting is primary) | Researchers need to reach you. Choose carefully. Suggest a role address (`security@{fqdn}`) over a personal one. |
-| `contact.abuse.email` | Public (contact page "Abuse Reports" section) unless opted out with `""` | RFC 2142 role address (`abuse@{fqdn}`, the default) recommended over a personal one. |
+| `contact.abuse.email` | Public (`/server/security` page) unless opted out with `""` | RFC 2142 role address (`abuse@{fqdn}`, the default) recommended over a personal one. |
 | `contact.postmaster.email` | NEVER public | Mail-system recipient only. |
 | `contact.general.email` | Public where the DPO page falls back to it and in `llms.txt` when set | Same — role address recommended. |
 | `contact.dpo.email` | Public (DPO page and privacy policy) when set | Same — role address recommended. |
@@ -19573,7 +19421,7 @@ Plain text, no color. The first line is always `{binary_name} {project_version} 
 
 ### Mandatory Route Rules
 
-**GET and HEAD (RFC 9110):** Every route that accepts `GET` also accepts `HEAD` implicitly; route tables need not duplicate the `GET` row. `HEAD` uses the same route resolution, authentication, redirect, status and representation headers as `GET`, but sends no response body. It must not create or mutate product state, issue/rotate/reveal tokens, set or refresh cookies, or trigger build-stamp/cache-purge behavior. Request logging and security rate accounting may still apply. Add `HEAD` to `Allow` and CORS method lists wherever `GET` is allowed. Only a route that does not accept `GET` may reject `HEAD` with `405`, and the one other exception is a WebSocket route (a `GET` whose contract is the upgrade handshake, named "WebSocket upgrade" in its row): a handshake cannot be answered without upgrading, so `HEAD` on it answers `405` with `Allow: GET`, and its row stays a plain `GET` row. Route tests expand each `GET` row to `HEAD` (skipping WebSocket rows) and verify matching status/metadata, an empty body, and no state change. `GET` changes state only in these cases and nowhere else: (1) a compatibility route whose target documents a state-changing `GET` ("What a Compatibility Layer Is"), which changes product state; (2) the preference import `GET /server/preferences/sync/import` and its API mirror, which apply the imported preferences and write the preference cookies; (3) a `?lang=` link, which writes the language cookie when the Preferences consent category is accepted; (4) request protection: issuing or refreshing the CSRF cookie on a frontend page, issuing a CAPTCHA challenge (a form page or its API descriptor), and consuming a one-use delivery cookie on the page it was set for; (5) a protocol callback whose specification requires `GET` (OIDC sign-in and logout callbacks, SAML single logout), which creates or ends a session. Cases 2 and 3 change the visitor's own preference cookies and cases 4 and 5 protection and session state; none of cases 2-5 changes anything else. `HEAD` on any of them still changes nothing: it authenticates and answers the status and headers the `GET` would, without performing the action, issuing a challenge, setting or clearing a cookie, or consuming anything.
+**GET and HEAD (RFC 9110):** Every route that accepts `GET` also accepts `HEAD` implicitly; route tables need not duplicate the `GET` row. `HEAD` uses the same route resolution, authentication, redirect, status and representation headers as `GET`, but sends no response body. It must not create or mutate product state, issue/rotate/reveal tokens, set or refresh cookies, or trigger build-stamp/cache-purge behavior. Request logging and security rate accounting may still apply. Add `HEAD` to `Allow` and CORS method lists wherever `GET` is allowed. Only a route that does not accept `GET` may reject `HEAD` with `405`, and the one other exception is a WebSocket route (a `GET` whose contract is the upgrade handshake, named "WebSocket upgrade" in its row): a handshake cannot be answered without upgrading, so `HEAD` on it answers `405` with `Allow: GET`, and its row stays a plain `GET` row. Route tests expand each `GET` row to `HEAD` (skipping WebSocket rows) and verify matching status/metadata, an empty body, and no state change. `GET` changes state only in these cases and nowhere else: (1) a compatibility route whose target documents a state-changing `GET` ("What a Compatibility Layer Is"), which changes product state; (2) the preference import `GET /server/preferences/sync/import` and its API mirror, which apply the imported preferences and write the preference cookies; (3) a `?lang=` link, which writes the language cookie when the Preferences consent category is accepted; (4) request protection: issuing or refreshing the CSRF cookie on a frontend page, and consuming a one-use delivery cookie on the page it was set for; (5) a protocol callback whose specification requires `GET` (OIDC sign-in and logout callbacks, SAML single logout), which creates or ends a session. Cases 2 and 3 change the visitor's own preference cookies and cases 4 and 5 protection and session state; none of cases 2-5 changes anything else. `HEAD` on any of them still changes nothing: it authenticates and answers the status and headers the `GET` would, without performing the action, issuing a challenge, setting or clearing a cookie, or consuming anything.
 
 | Rule | Requirement | Wrong | Correct |
 |------|-------------|-------|---------|
@@ -20179,7 +20027,7 @@ func getAPIResponseFormat(r *http.Request) string {
 
 **Our client always sends `Accept: application/json` as well**, so it gets JSON from priority 1 on every route and never depends on User-Agent detection; priority 4 covers an older client or a request made without the header. This table, `detectClientType` and the response matrix are the same order.
 
-**Mapping for `Accept: application/json` on a frontend route.** A frontend route with server-owned content pairs with the same path under the API prefix: `/jokes/random` is `/api/{api_version}/jokes/random`, `/server/about` is `/api/{api_version}/server/about`; JSON is that API route’s response, byte for byte for deterministic documents. A per-request document (a fresh CAPTCHA challenge or one-use token reveal) is issued once per request. A page without a pair is a defect unless IDEA.md declares browser-only state or a working-copy form action. Browser-only CRUD runs only in the browser’s `localStorage`, is never sent to or stored by the server, and is not an HTTP action route. A working-copy `POST` action is explicitly listed in `### Page routes` with paired API route `N/A`; it processes only the submitted document, stores no copy, responds `200` with `Cache-Control: no-store`, and answers `406` to `Accept: application/json`. The other no-pair exceptions are `/server/preferences/tokens` (a public form shell whose API operations are Bearer-only) and the one-shot emailed status link `/server/security/report/{tracking_id}` (token-gated and deliberately without an API mirror). A no-pair page or action answers `406` with the canonical `NOT_ACCEPTABLE` error envelope when JSON is requested.
+**Mapping for `Accept: application/json` on a frontend route.** A frontend route with server-owned content pairs with the same path under the API prefix: `/jokes/random` is `/api/{api_version}/jokes/random`, `/server/about` is `/api/{api_version}/server/about`; JSON is that API route’s response, byte for byte for deterministic documents. A per-request document (a one-use token reveal) is issued once per request. A page without a pair is a defect unless IDEA.md declares browser-only state or a working-copy form action. Browser-only CRUD runs only in the browser’s `localStorage`, is never sent to or stored by the server, and is not an HTTP action route. A working-copy `POST` action is explicitly listed in `### Page routes` with paired API route `N/A`; it processes only the submitted document, stores no copy, responds `200` with `Cache-Control: no-store`, and answers `406` to `Accept: application/json`. The other no-pair exception is `/server/preferences/tokens` (a public form shell whose API operations are Bearer-only). A no-pair page or action answers `406` with the canonical `NOT_ACCEPTABLE` error envelope when JSON is requested.
 
 **Health endpoints (`/server/healthz`, `/healthz`) are ordinary frontend routes:** `Accept: application/json` returns the bare health JSON, the same document as `/api/{api_version}/server/healthz` (same fields and schema; the volatile values `uptime`, `timestamp` and the request statistics come from one shared snapshot refreshed together with the cached checks, so two requests inside one refresh window are byte-identical). There is no healthz-specific negotiation.
 
@@ -20864,7 +20712,6 @@ Need additional compatible endpoints?"
 | `/server/about` | GET | None | About page (HTML) |
 | `/server/help` | GET | None | Help page (HTML) |
 | `/server/terms` | GET | None | Terms of service page (HTML) |
-| `/server/contact` | GET, POST | None (POST: CSRF) | Report form page (HTML) and its submit; `POST` validates and files the report; linked from no page, reached from `security.txt` and `/server/security` |
 | `/server/help/mcp` | GET | None | MCP help page (HTML); always registered, the MCP endpoint is always on (JSON at `/api/{api_version}/server/help/mcp`) |
 | `/healthz` | GET | None | Optional direct alias to `/server/healthz` when `healthz.root_alias` is `true` |
 | `/server/metrics[/{service}]` | GET | Bearer token (per-service) | Metrics services — `prometheus`, `grafana`, and `loki` (PART 19); mounted only while metrics are enabled (`metric.enabled`, default on) |
@@ -20897,7 +20744,7 @@ Need additional compatible endpoints?"
 | The cost of forcing clients to read `/api/autodiscover` first is real | Versioning is the whole point (e.g., `/api/{api_version}/items`) |
 
 **Examples that get an alias:** `/api/healthz`, `/api/metrics[/{service}]`, `/api/mcp` (plus the root `/mcp`) (the complete set, see "Unversioned API Exceptions"). `/api/autodiscover` is not an alias; it is unversioned by design.
-**Examples that do NOT get an alias:** `/api/{api_version}/items`, `/api/{api_version}/server/contact` (these stay versioned only).
+**Examples that do NOT get an alias:** `/api/{api_version}/items`, `/api/{api_version}/server/about` (these stay versioned only).
 
 **Why "served directly — no redirect" (not a 301/302 to the versioned URL):**
 
@@ -24214,7 +24061,7 @@ html.theme-light {
 | **Customize through properties** | A component exposes custom properties for what may vary; overriding its selectors from another file is a defect |
 | **No `!important`, no ID selectors** | The `!important` of the print block and of the reduced-motion block is the only exception; both live in `utilities` |
 | **Examples are unwrapped** | The CSS examples in this document are shown without their `@layer` wrapper to stay readable; in a project every rule sits inside its layer |
-| **Lint gate** | A CSS lint test runs in `make test` (Phase 1, no Node and no `package.json`): a unit test in the package that embeds the static files parses every embedded project stylesheet (not the vendored and generated-theme files of the exemption) with a pure-Go CSS parser (`github.com/tdewolff/parse/v2/css`) and fails on an unlayered rule, `!important`, an ID selector, a selector above `(0,4,1)` in `components`, and a descendant or child selector whose subject is the class of ANOTHER component (a component styles only its own elements: `.search-form-input`, never `.search-form-row > .input`) or a bare element under a generic or foreign component class (a component's own block may style its own `dt`, `dd`, `th`, `td`, `pre`, `code`, `input` and `label`, and `.site-footer` its `p` rows and the `a` links in them), plus every check of "CSS lint rules" above (token-bound values, logical properties, cataloged classes). The same test parses every embedded HTML template and fails on a class in markup that no project stylesheet styles (a cataloged name with no rule renders unstyled just like an invented one), except a page hook or a `data-js-*`/state name that sits beside a styled class, or a vendor widget hook class that a third-party script requires (`g-recaptcha`, `h-captcha`: the CAPTCHA contract), which the gate accepts from a fixed list on the same terms and no project stylesheet ever styles; the two lists together are the complete gate; the "Lint additions" of "Frontend Conformance Contract" are the remaining checks |
+| **Lint gate** | A CSS lint test runs in `make test` (Phase 1, no Node and no `package.json`): a unit test in the package that embeds the static files parses every embedded project stylesheet (not the vendored and generated-theme files of the exemption) with a pure-Go CSS parser (`github.com/tdewolff/parse/v2/css`) and fails on an unlayered rule, `!important`, an ID selector, a selector above `(0,4,1)` in `components`, and a descendant or child selector whose subject is the class of ANOTHER component (a component styles only its own elements: `.search-form-input`, never `.search-form-row > .input`) or a bare element under a generic or foreign component class (a component's own block may style its own `dt`, `dd`, `th`, `td`, `pre`, `code`, `input` and `label`, and `.site-footer` its `p` rows and the `a` links in them), plus every check of "CSS lint rules" above (token-bound values, logical properties, cataloged classes). The same test parses every embedded HTML template and fails on a class in markup that no project stylesheet styles (a cataloged name with no rule renders unstyled just like an invented one), except a page hook or a `data-js-*`/state name that sits beside a styled class; that is the complete gate; the "Lint additions" of "Frontend Conformance Contract" are the remaining checks |
 
 ## Reuse Before Creating
 
@@ -24303,7 +24150,7 @@ This rule governs the entire spec — it is not restricted to buttons, not restr
 | **Single submit only** | Clickable once: from the first submit until the response, a second click, tap or Enter does nothing. With JavaScript, `app.js` blocks any repeat `submit` of that form and marks the button `aria-busy="true"` and `aria-disabled="true"`; it never sets `disabled` during submission, because a disabled button drops its own `name`/`value` from the submitted data |
 | **Show action state** | The button shows it is working: the `.btn[aria-busy="true"]` spinner plus the loading text from `data-loading-text` (Saving..., Searching..., Loading...); never a silent wait. A replaced `<input type="submit">` cannot draw the `::before` spinner, so it shows the loading text as its `value` and `aria-busy` styling only |
 | **Works without JavaScript** | Every action is a real `<form method="post" action="…">` (or `method="get"`) whose submit button is inside it or linked with `form="…"`, and it works with JavaScript off: the server processes it and answers with a redirect and a server-rendered result or flash message (Post/Redirect/Get, so refreshing the result page never submits again; "Step forms" below are the one exception), and the browser's own loading indicator is the progress state. A repeat that arrives while the first submission is still running is stopped by the server ("In-flight guard" below) |
-| **Step forms** | A POST that renders the next step with `200` instead of redirecting (a contact form's review and edit steps, 2FA and passkey enrolment, the setup-token step of the setup wizard) is the one exception to Post/Redirect/Get. The in-flight guard applies to it the same way, and a step that saves state (a pending enrolment, or a setup step's durable result, since setup keeps no session) reuses what the first submission saved, so it never creates a second one |
+| **Step forms** | A POST that renders the next step with `200` instead of redirecting (2FA and passkey enrolment, the setup-token step of the setup wizard) is the one exception to Post/Redirect/Get. The in-flight guard applies to it the same way, and a step that saves state (a pending enrolment, or a setup step's durable result, since setup keeps no session) reuses what the first submission saved, so it never creates a second one |
 | **In-flight guard** | The server runs one submission of the same form at a time: it keys each state-changing POST on the session (or the owner cookie, or for an anonymous caller the client address), the method, the path and a hash of the body, in memory. A duplicate that arrives while the first is still running waits for it and receives the same response (the same redirect or the same rendered step), without running the action again. The key is dropped 5 seconds after the first finishes, so nothing is stored, nothing survives a restart and a deliberate second submission later runs normally. There is no hidden form field for this |
 | **HTML and CSS first** | No HTML attribute or CSS selector can yet see that a form is submitting: a `:submitting` pseudo-class (CSS Working Group proposal, 2026) and a `preventmultiplesubmits` attribute (WHATWG proposal) are not in any browser. Until one ships, the small `app.js` block below is the only script, a progressive enhancement over the guard above; when browsers ship it, the busy styles move to that selector and the script is removed |
 | **Re-enable on complete** | After an error response the button returns to its normal state so the user can retry; a page restored from the back/forward cache (`pageshow` with `persisted`) starts ready again |
@@ -25833,7 +25680,7 @@ self.addEventListener('notificationclick', event => {
 
 ### Background Sync
 
-**OPTIONAL: implemented only when IDEA.md defines a feature that must work offline.** IDEA.md names each action that may be queued. Only idempotent actions (a replay is safe) are queued; a queued request never contains a credential (the replay goes through an open page that attaches the token), so the generic `/api/data` below is an illustration, never a real route; a queued request is discarded after success, after any `4xx` response, or after 24 hours; and the UI shows how many changes are waiting, with a control to discard them. A project without such a feature ships no Background Sync code. The queue is written by page code (IndexedDB, as in the example) and the worker only replays it in its `sync` event, so it is not request interception and does not contradict the same-origin GET pass-through. A visitor-submitted form (the contact form, security and abuse reports) is never queued or persisted offline: it carries a CSRF token and an antispam answer, it is not idempotent and it can hold personal data. Offline, the form shows its error and the visitor sends it again when the connection is back.
+**OPTIONAL: implemented only when IDEA.md defines a feature that must work offline.** IDEA.md names each action that may be queued. Only idempotent actions (a replay is safe) are queued; a queued request never contains a credential (the replay goes through an open page that attaches the token), so the generic `/api/data` below is an illustration, never a real route; a queued request is discarded after success, after any `4xx` response, or after 24 hours; and the UI shows how many changes are waiting, with a control to discard them. A project without such a feature ships no Background Sync code. The queue is written by page code (IndexedDB, as in the example) and the worker only replays it in its `sync` event, so it is not request interception and does not contradict the same-origin GET pass-through.
 
 **Queue actions when offline, automatically sync when back online:**
 
@@ -27422,7 +27269,7 @@ document.querySelectorAll('.theme-toggle-form').forEach((form) => {
 | `partial/public/nav_drawer.tmpl` | ✓ | ✓ | | The mobile nav drawer with the same links, after the footer |
 | `partial/public/actions_guest.tmpl` | ✓ | | | Header actions while signed out (the Guest Header) |
 | `partial/public/actions_user.tmpl` | ✓ | ✓ | | Header actions while signed in: notification bell, profile menu (only with sign-in for non-admins) |
-| `partial/public/footer.tmpl` | ✓ | ✓ | | Footer links (never the report form) |
+| `partial/public/footer.tmpl` | ✓ | ✓ | | Footer links |
 | `partial/account/subnav.tmpl` | | ✓ | | Account section navigation |
 | `partial/admin/header.tmpl` | | | ✓ | Brand + bell + admin menu |
 | `partial/admin/sidebar.tmpl` | | | ✓ | Collapsible sidebar navigation |
@@ -27639,7 +27486,7 @@ component/
 |---------|----------|---------|----------|
 | `<nav>` | TOP | Navigation | Links to app sections and, while signed out, the Login link |
 | Header `.site-header-actions` | TOP | Cross-cutting UI state | Profile/preferences zone (Guest Header when no session, Profile dropdown when signed in — see above), then theme toggle — in that order, right of the centered nav links |
-| `<footer>` | BOTTOM | Information | About, Privacy, Help, Preferences, GitHub, version (never the report form) |
+| `<footer>` | BOTTOM | Information | About, Privacy, Help, Preferences, GitHub, version |
 
 **Nav contains (app navigation):**
 - Home link (omitted when it would be the only link and the page is `/`, "Header and Navigation Conformance" rule 2)
@@ -27649,7 +27496,7 @@ component/
 
 **Nav does NOT contain:**
 - Admin link (don't advertise - admins know where it is)
-- Help, About, Privacy and Terms links (they belong in the footer); the Contact form is linked nowhere (see "/server/contact")
+- Help, About, Privacy and Terms links (they belong in the footer)
 - Language selector (language is detected automatically and changed in Preferences, see "Language Selection")
 - Preferences link (lives next to the theme toggle in the header, not in nav — it's UI state, not app content; also always present in the footer for discoverability)
 
@@ -27988,7 +27835,7 @@ body {
 - `.print-include` - Exception for buttons that should print
 
 **Footer contains (informational links):**
-- Standard pages: About, Privacy, Help (the report form exists but no page links to it; PART 15 → "Who can reach the form")
+- Standard pages: About, Privacy, Help
 - External links: the repository (the attribution link of the branding row), and Docs, in the page-link row, to the canonical docs URL (the documentation PART, "Canonical docs URL"; omitted only when none of them answers).
 - Branding: the platform attribution link and the project version, exactly as "Default Application Footer" shows them (the project name is the header brand link and the copyright notice is the one in `LICENSE.md`; neither is repeated in the footer)
 
@@ -28499,7 +28346,7 @@ branding:
 | **Sanitizing** | Every body is sanitized before it renders; nothing the operator writes can run script. `header` and `footer` use the strict policy of "Footer Customization → Custom HTML Validation". `about`, `privacy` and `terms` (after Markdown rendering) use the same policy plus `table`, `thead`, `tbody`, `tr`, `th`, `td`, `pre`, `code`, `blockquote`, `hr`, `dl`, `dt`, `dd`, `sup`, `sub`, so ordinary documents keep their tables and code blocks. No policy allows `<h1>`: the page title is the page's one `<h1>`, and the card already has its one `<h2>`, so a heading in any operator body, Markdown or HTML, is `<h3>` or lower (the re-leveling of the Format row: the shallowest heading present becomes `<h3>`, so a body that starts with `#` or an HTML `<h1>`, and one that starts with `##` or `<h2>`, both begin at `<h3>`; deeper levels keep their offset, capped at `<h6>`) |
 | **Language** | A `body` map picks the request's resolved language (PART 26 → "I18N & A11Y"), then its `default` key, then the built-in content. A plain string is used for every language |
 | **Variables** | The placeholders of "Footer Customization → Available Footer Variables" work in every body |
-| **Links** | A body MUST NOT link `/server/contact` (PART 15 → "Who can reach the form"). Scripts, styles, forms and frames are stripped by the sanitizer |
+| **Active content** | Scripts, styles, forms and frames are stripped by the sanitizer |
 | **Limits** | At most 256 KiB per body. A larger body, an unknown `format` or any other unusable value is ignored, one warning names the key, and the built-in content is used (the "Invalid → default" rule, PART 5) |
 | **Rendering** | One helper returns the final, sanitized, language-resolved HTML for a request: `operatorHTML(r *http.Request, name string) template.HTML`, where `name` is `header`, `about`, `privacy`, `terms` or `footer`. It returns an empty string when there is no usable entry, and then the built-in content applies. Every template calls it. The only other readers are the JSON responses that carry the content itself (`/api/{api_version}/server/about` and `/api/{api_version}/server/terms`): each calls the source helper `operatorSource(r *http.Request, name string) (body, format string, ok bool)`, which returns the language-resolved body after placeholder substitution as written (not sanitized or rendered: the client renders it), with its configured `format` (`md`, `html` or `txt`; the JSON field names them `markdown`, `html` and `text`), and `ok` false when there is no usable entry, then the built-in text applies. The JSON `privacy` response (`/api/{api_version}/server/privacy`) carries only the sanitized extension, as its `extension` field from `operatorHTML(r, "privacy")` (empty when there is none), and never the source. No other handler reads the configuration itself |
 | **Overlay hosts** | Bodies are served as written, except that an external clearnet link in a body renders as plain text. |
@@ -28727,7 +28574,7 @@ seo:
 | Auth pages (`/server/auth/*`) | **NEVER** | - | - |
 | API endpoints (`/api/*`) | **NEVER** | - | - |
 
-**Scope (always on, public frontend pages only):** `/sitemap.xml` is ALWAYS served; there is no setting that turns it off. It lists only public frontend pages: HTML `GET` routes an anonymous visitor can open, and only those that `robots.txt` allows (`web.robots.allow` minus `web.robots.deny`). A URL that `robots.txt` disallows is never in the sitemap, so the two files can never disagree. It never lists `/api/*`, the admin prefix `/server/{admin_path}/*` when PART 28 is implemented, auth or account pages, feeds, files, or anything behind authentication or a token. It never lists `/server/contact`: the report form is reachable only from `security.txt` and `/server/security`.
+**Scope (always on, public frontend pages only):** `/sitemap.xml` is ALWAYS served; there is no setting that turns it off. It lists only public frontend pages: HTML `GET` routes an anonymous visitor can open, and only those that `robots.txt` allows (`web.robots.allow` minus `web.robots.deny`). A URL that `robots.txt` disallows is never in the sitemap, so the two files can never disagree. It never lists `/api/*`, the admin prefix `/server/{admin_path}/*` when PART 28 is implemented, auth or account pages, feeds, files, or anything behind authentication or a token.
 
 **Sitemap Configuration:**
 
@@ -30118,7 +29965,7 @@ These rules tighten "Header Layout" above. A header that breaks one of them is a
 | No. | Rule |
 |-----|------|
 | 1 | **Allowed elements, in this order, and nothing else:** the brand link, `<nav class="nav-links">`, the hamburger label (below the desktop breakpoint), then `.site-header-actions` containing exactly: the Guest Header (the preferences link, then the theme-toggle form, which is left out on `/server/preferences`, rule 7) when there is no session; otherwise the User Menu, whose dropdown ends with the theme-toggle form ("Theme Toggle", "User Menu"). The HYBRID User Menu also includes the instance switcher adjacent to that form, as defined by "Instance Switcher (Core)". No language selector, no search box (a project's search lives in `<main>`), no install button, no sign-in or sign-up buttons in `.site-header-actions` (the Login link is a nav link, rule 2), no sponsor or social icons, no second preferences link for mobile. The one addition is the operator's `branding.content.header` fragment ("Page Content"): when the operator sets it, it is rendered as the last child of `<header>`, after `.site-header-actions`; with the entry unset nothing is rendered. The conformance test renders every page with it unset, and one more render with it set asserts the fragment is the last child and that nothing else in the header changed. This list is the content of `<header>`: the `nav-toggle` checkbox, the drawer panel and the scrim are not header elements but siblings of `<header>` in `<body>` (as in the example), and the `~` selectors need only those three to share that parent |
-| 2 | **Nav is application sections only:** Home plus the project's own sections, plus the Login link while nobody is signed in; labels of one or two words, plain `<a>` elements, no dropdowns. About, Help, Privacy, Terms, Preferences and API or documentation links belong to the footer; the Contact form is linked nowhere (see "/server/contact" → "Who can reach the form"). The current page carries `aria-current="page"`, and the stylesheet selects that attribute (`.nav-link[aria-current="page"]`); no `.active` class. A project with many sections groups them behind a landing page instead of growing the bar **Home is not a lone link:** when Home (`/`) would be the ONLY link of the nav and the current page is `/`, the nav renders no links at all (and no drawer toggle); the brand already links to `/`. |
+| 2 | **Nav is application sections only:** Home plus the project's own sections, plus the Login link while nobody is signed in; labels of one or two words, plain `<a>` elements, no dropdowns. About, Help, Privacy, Terms, Preferences and API or documentation links belong to the footer. The current page carries `aria-current="page"`, and the stylesheet selects that attribute (`.nav-link[aria-current="page"]`); no `.active` class. A project with many sections groups them behind a landing page instead of growing the bar **Home is not a lone link:** when Home (`/`) would be the ONLY link of the nav and the current page is `/`, the nav renders no links at all (and no drawer toggle); the brand already links to `/`. |
 | 3 | **Mobile:** one hamburger (checkbox plus label, no JavaScript) opens the drawer; the preferences link and the theme toggle stay in the bar and never move into the drawer; the drawer holds the nav links plus the `.nav-close` label |
 | 4 | **No JavaScript required:** the theme toggle is a form `POST` whose target is the server-computed next mode; no `<noscript>` copy of a control; option and button labels come from the value enum (`dark`, `light`, `auto` → their translated names), never by position |
 | 5 | **Brand:** the branding logo (with `alt` equal to the application name) or the application name as text, linking to `/`; one brand element |
@@ -30174,7 +30021,6 @@ Language is detected automatically and changed in Preferences. It is never a hea
 | /server/help | IDEA.md → real endpoints, real curl examples, real FAQ |
 | /server/privacy | Built-in privacy text (project data), extended by `branding.content.privacy`; `privacy.*` holds the behavior switches (consent, `privacy.data.sold`) AND the deployment facts the page shows (`privacy.data.sharing`, `retention`, `cookies`, `third_party`); the other sections are built-in text |
 | /server/terms | Config → customizable, default template |
-| /server/contact | Config → `contact.general.*` + `page.contact.*` settings |
 
 ### /server/about
 
@@ -30270,7 +30116,7 @@ Language is detected automatically and changed in Preferences. It is never a hea
 | **CCPA notice** | Conditional | **Only shown when `privacy.data.sold = false`** - the "we do not sell your personal information" text, no control |
 | **CCPA Opt-Out** | Conditional | **Only shown when `privacy.data.sold = true`** - Do Not Sell toggle |
 | Manage Preferences | Link | Button to open cookie preferences modal |
-| Contact | DPO email when set, else a link to `/server/security` (never the report form) | How to make a privacy request |
+| Contact | DPO email when set, else a link to `/server/security` | How to make a privacy request |
 
 **Page Layout** (the page CONTENT, rendered inside the shared page shell and components of PART 16: the `<article>` sits in the shell's `<main>`, each `<section>` is a card section, a table sits in the `table-wrapper` with `scope="col"` headers, and every state-changing POST form carries the `csrf_token` field; the example shows exactly that markup, with the shell around it left out):
 
@@ -30588,182 +30434,6 @@ When the project implements the admin panel (PART 28) these are editable at `/se
 
 **Built-in content provided; the operator extends it with `branding.content.privacy` ("Page Content").**
 
-### /server/contact
-
-**Report form (route `/server/contact`) - for security reports, terms violations at a URL on this site, DMCA notices and privacy requests ONLY. It is NOT for support, bug reports, feature requests, feedback or general questions: the form has no such type, and the page says so above the form.**
-
-| Field | Type | Required | Description | Max length |
-|-------|------|----------|-------------|-------------|
-| Name | Text | Yes | Sender's name | 100 |
-| Email | Email | Yes | Sender's email (for reply) | 254 |
-| Subject | Text | Yes | Message subject | 200 |
-| Message | Textarea | Yes | Message body | 5000 |
-| Type | Hidden field on the web form (chosen on the chooser page), enum in the API | Yes | `abuse`, `dmca` or `privacy`. `security` is offered only in security mode (a valid `security_id`, see PART 11). There is no general, support or bug type | null |
-| Reported URL | Text | No, but required when Type is `abuse` or `dmca` (published as `required_when`) | The URL on THIS site the report is about; its host MUST match the link rule in "Who can reach the form" | 2048 |
-| Reason | Dropdown | No, but required when Type is `abuse` | `illegal_content`, `terms_violation`, `harassment`, `malware_phishing`, `other` | null |
-| Copyrighted work | Textarea | No, but required when Type is `dmca` | Identification of the copyrighted work claimed to be infringed | 2000 |
-| Good-faith statement | Checkbox | No, but required when Type is `dmca` | "I have a good-faith belief that this use is not authorized by the copyright owner, its agent or the law" | null |
-| Accuracy statement | Checkbox | No, but required when Type is `dmca` | "The information is accurate and, under penalty of perjury, I am the owner or authorized to act for the owner" | null |
-| Signature | Text | No, but required when Type is `dmca` | Typed full legal name, which acts as the electronic signature | 100 |
-| Request kind | Dropdown | No, but required when Type is `privacy` | `access`, `export`, `deletion`, `correction`, `opt_out`, `other` | null |
-| Captcha | Captcha | Yes | Spam prevention - rendered on the initial form and required on EVERY `submit` (step 1; anonymous form: no failed-attempt state exists). The `confirm` step (step 2) does NOT repeat it: the signed `review_token` is issued only after the captcha passed. Single-use; a new challenge is issued after each submit, failed or not | null |
-| Website (honeypot) | Text, hidden | No, must stay EMPTY | Antispam trap, see "Contact antispam" below. Never shown to a person; a filled value is dropped silently | 200 |
-| Form token | Hidden | Yes | Signed, single-use token (render time plus nonce), see "Contact antispam" below; the API `GET` returns it and the `POST` echoes it | 128 |
-| Step | Hidden | No (default `submit`) | `submit`, `confirm` or `edit`: the review flow in "Contact antispam" | 10 |
-| Review token | Hidden | Only on `confirm` | Signed token issued by the review step | 300 |
-| Confirmed | Checkbox | Only on `confirm`, and it must be true | "This email address is correct, and this is a genuine report, not an advertisement, a solicitation or spam" | null |
-
-**One form per type: the page never renders a field that does not apply to the chosen type.** A page that shows the Reported URL, the DMCA statements and the privacy request kind at once, whatever the type, is a bug.
-
-| Request | What the page renders |
-|---------|-----------------------|
-| `GET /server/contact` (no `type`) | The purpose notice, then a CHOOSER: one plain link per offered type to `/server/contact?type={type}` (`abuse` "Report abuse", `dmca` "Send a DMCA notice", `privacy` "Make a privacy request"; `security` only in security mode). No form fields. Below it, the two informational sections defined under "Above the form" (Security Issues and Abuse Reports). It works without JavaScript |
-| `GET /server/contact?type={type}` | The purpose notice and ONE form for that type. The type is shown as the page heading and posted as a hidden `type` field; there is no Type dropdown on the web form. An unknown or not-offered `type` renders the chooser |
-| `POST /server/contact` | Validated against that type's field set. A field that is not in the set is an unknown field and fails layer 1; a required field that is missing fails `VALIDATION_FAILED` on that field |
-
-| Web action | Form fields | Paired API route |
-|------------|-------------|------------------|
-| `POST /server/contact` | `type`, the fields of that type's set (table below), the hidden form-token, step and review-token fields, the confirmation checkbox on `confirm`, and the CSRF token | `POST /api/{api_version}/server/contact` |
-
-| Type | Fields, in this order (all required unless marked) |
-|------|-----------------------------------------------------|
-| `abuse` | Name, Email, Reported URL, Reason, Subject, Message, Captcha |
-| `dmca` | Name, Email, Reported URL, Copyrighted work, Good-faith statement, Accuracy statement, Signature, Subject, Message, Captcha |
-| `privacy` | Name, Email, Request kind, Subject, Message, Captcha. The Reported URL is not part of this form |
-| `security` (security mode) | Name, Email, then the security report fields of PART 11 in the order listed there, then Captcha. There is no Type, Subject or Message field: the Vulnerability summary is the subject, and Steps to reproduce and Impact are the message |
-
-| Rendering rule | Detail |
-|----------------|--------|
-| **Order** | Name, Email, the type's own fields, Subject, Message, Captcha, then the Send button. The honeypot is rendered off-screen and is not part of the visible order |
-| **Required** | Every required field the person fills in has the `required` attribute and a visible "required" cue; the checkboxes of a DMCA notice are required. A required HIDDEN field (`type`, `form_token`) cannot carry the attribute, because hidden inputs are barred from constraint validation: the server enforces it, and a missing or invalid one is `VALIDATION_FAILED` on that field. Optional fields are marked "(optional)" |
-| **Reported URL** | `type="url"`, `maxlength` 2048, a help line "A page on this site, for example `https://{fqdn}/...`" and the `{fqdn}` of the request. Its host must match the link rule ("Who can reach the form") |
-| **Labels** | The label text is the Field column of the table above, translated (PART 26 → "I18N & A11Y"). No field is rendered twice and no label belongs to a field that is not on the page |
-| **Below the form** | Only the security pointer ("To report a security vulnerability, see `/server/security`"). There is no "Abuse Reports: use this contact form" section: the user is already on the form |
-| **Tests** | A golden-HTML test per type asserts the exact set of `name` attributes, that none of another type's fields appears, that every required visible field has `required` and no hidden field does, and that the chooser's own content (inside `<main>`) renders no input; the shared header's `nav-toggle` checkbox is not part of the chooser |
-
-**Routing by type:** `abuse` and `dmca` go to the `abuse` role (`contact.abuse.email`, then `general`, then `admin`; PART 12 → "Resolution Order Per Role"); `privacy` goes to `contact.dpo.email`, then `general`, then `admin`; `security` follows the security pipeline (PART 11 → "Submission Flow"). The Type, Reason, Reported URL and DMCA statements are part of the plain-text body.
-
-**API mirror:** `GET /api/{api_version}/server/contact` returns the same form as JSON (the field list with types, required flags and length limits, the captcha descriptor for the configured provider, `form_token`, `types` (the Type values offered to this caller), `security_url` and `abuse_email`); `POST` submits it, echoing `form_token` and omitting `website`. The page and the API are two renderings of the same definition.
-
-**Above the form the page MUST render this purpose notice (the wording may vary, the meaning may not):** "This form is only for security reports, terms violations at a URL on this site, DMCA notices and privacy requests. It cannot be used for support, bug reports, feature requests or general questions."
-
-**Below the chooser (the page shown before a type is selected) the page MUST render exactly two informational sections; below a type-specific form only the Security Issues pointer is rendered — the content is spec'd here; never improvise it:**
-
-| Section | Content |
-|---------|---------|
-| Security Issues | "To report a security vulnerability, consult our security policy at `/server/security`." — rendered as a link to `/server/security`. Never point users at the raw `/.well-known/security.txt` file from this page. |
-| Abuse Reports | "To report abusive content or a terms violation, choose the type Abuse above. To send a DMCA notice, choose the type DMCA." — append " or email {abuse_email}" where `{abuse_email}` resolves to `contact.abuse.email` if set, else `contact.general.email` if set; omit the email clause entirely when neither is set. NEVER render `contact.admin.email` here (it is never public). |
-
-#### Who can reach the form
-
-**The form is never linked from a public page.**
-
-| Rule | Behavior |
-|------|----------|
-| **Entry points** | ONLY the `Contact:` line of `/.well-known/security.txt` (with `security_id`) and `/server/security`, the human rendering of the same file. `/server/security` links to the form for security reports, and, for terms violations, DMCA notices and privacy requests, to the same route without `security_id` |
-| **Forbidden** | A link to `/server/contact` anywhere else: header, navigation, footer, home, about, help, privacy, DPO, terms, error and maintenance pages, `sitemap.xml`, feeds, `llms.txt` and every email or notification template. A page that must point people to a reporting channel (the privacy page, the DPO page) links to `/server/security`, never to the form |
-| **Indexing** | The form pages are served with `X-Robots-Tag: noindex, nofollow` and `<meta name="robots" content="noindex,nofollow">`, and `sitemap.xml` never lists the route. `robots.txt` gets no `Disallow` line for it, because that line would advertise the path |
-| **Switch** | `page.contact.enabled: false` turns the form off: `GET` and `POST` return `404`, and the form `Contact:` line leaves `security.txt` (the GitHub and `mailto:` lines stay) |
-| **Link rule** | In `abuse`, `dmca` and `privacy` submissions a link is accepted ONLY when its host is `{fqdn}` (the request's resolved fqdn, PART 8 → "Resolution Order"), a host in the `DOMAIN` list,. Any other host rejects the submission as `content`. A link in Name or Subject is always rejected. `security` submissions are not restricted, because a vulnerability report cites CVEs, proofs of concept and third-party pages |
-
-#### Captcha providers (`page.contact.captcha.provider`)
-
-| Value | Behavior |
-|-------|----------|
-| `simple` (default) | Built-in, self-hosted challenge: no third party, no keys, works with JavaScript disabled. The server generates a question and stores only the hashed answer; each challenge is single-use, expires after 10 minutes and is rate-limited |
-| `recaptcha` | Google reCAPTCHA v2 checkbox. Needs `page.contact.captcha.site_key` (public, rendered in the page) and `page.contact.captcha.secret_key` (server-side only, kept in `secrets.yml` like every secret, never returned in a response or written to a log). The server verifies by POSTing `secret`, `response` and `remoteip` to `https://www.google.com/recaptcha/api/siteverify` and accepts only `"success": true`; the widget needs JavaScript, so the no-JavaScript fallback below applies |
-| `hcaptcha` | hCaptcha. Same two keys; verified by POSTing `secret` and `response` to `https://api.hcaptcha.com/siteverify` and accepting only `"success": true`; the widget needs JavaScript, so the no-JavaScript fallback below applies |
-
-- **Validation:** `recaptcha` or `hcaptcha` with an empty site key or secret key is an invalid value under "Invalid → default" (PART 12): the server logs ONE warning that names the missing key, uses `simple`, and starts normally; the keys are ignored for `simple`
-- **Fail closed:** if the provider cannot be reached, the submission is rejected with a retryable error — never accepted unverified
-- **CSP:** only the selected provider's hosts are added to `script-src`, `frame-src` and `connect-src` (for example `https://www.google.com/recaptcha/` and `https://www.gstatic.com/recaptcha/`, or `https://hcaptcha.com` and `https://*.hcaptcha.com`)
-
-#### No-JavaScript fallback and the simple challenge
-
-**Every form that carries a CAPTCHA works with JavaScript disabled (PART 16).** The `recaptcha` and `hcaptcha` widgets need JavaScript, so a provider is never the only way to pass:
-
-- **Fallback:** when `captcha` is `recaptcha` or `hcaptcha`, the form renders the provider widget AND, inside `<noscript>`, the built-in simple challenge (the question text, a visible answer field and a hidden `captcha_id`). A browser with JavaScript never shows the fallback; a browser without it shows only the fallback. The fallback involves no provider script, key or request
-- **API clients** cannot solve a provider widget either, so the `GET` descriptor for a provider also carries a `fallback` object (the simple challenge): a program can always pass with the simple answer
-- **What the server accepts:** exactly one proof per submission. A provider token (`captcha_response`; browser forms post the provider's own field, `g-recaptcha-response` or `h-captcha-response`) is verified with the provider; otherwise `captcha_id` + `captcha_answer` is verified as the simple challenge. When both are present only the provider token is checked, and a failure is final (no second try with the other proof)
-- **Fail closed:** a missing, wrong, expired or already used proof rejects the submission with `VALIDATION_FAILED` (`422`) on the field `captcha`, and the error response carries a fresh `captcha` descriptor, so a retry never needs another `GET`
-
-**The simple challenge contract:**
-
-| Rule | Detail |
-|------|--------|
-| Question | Plain text only, never an image or audio, so screen readers, text browsers and browsers at their strictest level all work. A short arithmetic question (two integers from 1 to 20 joined by `+` or `-`, never a negative result) phrased through the translation keys of the visitor's language; the answer is always an integer written in digits |
-| Answer check | The submitted answer is trimmed, then compared in constant time against the stored hash. The answer itself is never stored or logged |
-| Storage | Table `captcha_challenges` in the application database (idempotent startup schema), shown below |
-| Lifetime | Single-use and valid for 10 minutes. A challenge is deleted when it is used or when it expires (the `token_cleanup` task removes the leftovers) |
-| Issuing | A new challenge for every render of the form page, every `GET /api/{api_version}/server/contact` (and the security-report equivalent) and every failed submission. An issued challenge never changes |
-| Rate limit | Issuing and verifying both count against the caller's rate limiter (PART 12) |
-
-```sql
-CREATE TABLE IF NOT EXISTS captcha_challenges (
-    id          VARCHAR(32) PRIMARY KEY,
-    answer_hash VARCHAR(64) NOT NULL,
-    expires_at  TIMESTAMP NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_captcha_challenges_expires ON captcha_challenges(expires_at);
-```
-
-#### Contact antispam
-
-All thresholds named below (`per_ip`, `per_email`, `global`, `window`, `reject_markup`, `strikes`, `ban_hours`, `duplicate_window_hours`, the fill-time and review-time minimums and maximums, the honeypot and the link limit) are FIXED values with the defaults stated here, not settings; the contact page settings are `page.contact.enabled`, the captcha keys and `success_message`.
-
-| Fixed value | Contract |
-|-------------|----------|
-| `per_ip` | 5 accepted submissions per client IP per `window` |
-| `per_email` | 3 accepted submissions per lowercased sender address per `window` |
-| `global` | 60 accepted submissions across all senders per `window` |
-| `window` | 1 hour; also the window for counting strikes |
-| `reject_markup` | `true` for `abuse`, `dmca` and `privacy`; `security` reports are exempt as described below |
-| `min_fill_seconds` / `max_age_seconds` | 3 seconds / 12 hours |
-| `max_links` | 10 links in fields where links are allowed |
-| `strikes` / `ban_hours` | 3 strikes in one `window` / 24 hours |
-| `review_min_seconds` / `review_max_seconds` | 2 seconds / 900 seconds |
-| `duplicate_window_hours` | 24 hours |
-| Honeypot | The `website` field must stay empty; a non-empty value follows layer 2 |
-
-**Antispam is layered, runs on the server, needs no JavaScript and no third party by default (the optional `recaptcha` and `hcaptcha` providers are the one explicit, opt-in exception: they need a third party and JavaScript), and runs BEFORE anything is delivered. The layers run cheapest first, and the first one that rejects ends the request.**
-
-| # | Layer | Rule | On failure |
-|---|-------|------|------------|
-| 1 | Shape | Body at most 256 KiB (security mode alone allows about 40,000 characters, and the confirm step repeats every field), every required field present (an optional field, an unchecked checkbox or `step` may be absent: absent text counts as empty, an absent checkbox as false, an absent `step` as `submit`), no unknown fields, valid UTF-8, no control characters (CR, LF, NUL included) in `name`, `email` and `subject`, no bidirectional-override or zero-width characters in any field, and `email` is ONE address (no comma, semicolon or angle-bracket list). **Origin check** (HTML form posts only, not the JSON API): a present `Origin` (or, when it is absent, `Referer`) must be this site's own origin, a present `Sec-Fetch-Site` must be `same-origin`, and a post that carries none of the three is rejected, because a script that posts without a browser sends none of them | `VALIDATION_FAILED` (`422`) on the field; an origin failure returns the generic message "Please submit the form from this site" |
-| 2 | Honeypot | The hidden field `website` is rendered off-screen (absolute position far outside the viewport, not `display:none`), with `tabindex="-1"`, `autocomplete="off"`, `aria-hidden="true"` and a label "Leave this field empty". This exact pattern is WCAG-conformant and is the one sanctioned honeypot: `tabindex="-1"` takes the input out of the keyboard sequence, so axe-core's `aria-hidden-focus` rule passes it: its checks `focusable-disabled` and `focusable-not-tabbable` examine only the TABBABLE descendants of the `aria-hidden` element, and an input with `tabindex="-1"` is not tabbable (axe-core `lib/checks/keyboard/`). The field never takes `disabled`, which would drop it from the submission. **Test contract:** an accessibility scan of the page (axe-core or equivalent, where the project runs one) scans the form WITH the honeypot and never excludes it, and the page conformance test asserts the exact pattern: the field is inside an `aria-hidden="true"` element, carries `tabindex="-1"` and `autocomplete="off"`, has no `disabled`, and no other focusable element sits inside that `aria-hidden` element. A person never fills it; many bots fill every field | SILENT DROP: nothing is ever delivered and the block is logged, and the visitor sees no difference from a genuine submission at either step: step 1 renders the normal review (the review token carries flag `d`), and step 2 returns the normal success response |
-| 3 | Fill time | `form_token` is `{issued_at}.{nonce}.{hex HMAC-SHA256}` over `contact-form\|{issued_at}\|{nonce}` (a random 128-bit nonce) keyed with `installation_secret`: issuing it writes nothing to the database, and it is issued on every render and every `GET`. A submission is accepted only when the token verifies, its age is between `min_fill_seconds` and `max_age_seconds`, and its nonce is unused. The first submission that presents a valid token records the nonce in a bounded in-memory set (50,000 entries, each dropped when its token expires), and every response to that submission carries a fresh token; a reused token is a replay. The set is per node and a restart clears it, so a replay can succeed at most once per node, which the rate limits bound. The token is not bound to an IP address (mobile clients change it) | Too fast, missing, invalid, expired or already used: `VALIDATION_FAILED` (`422`) on `form_token` with the message "Please wait a moment and submit again", and a fresh token in the response |
-| 4 | Captcha | The existing proof ("No-JavaScript fallback and the simple challenge") | `VALIDATION_FAILED` on `captcha` |
-| 5 | Rate limits | Accepted submissions are counted per client IP (`per_ip`), per sender email, lowercased (`per_email`) and in total (`global`) inside `window`. The counters live in memory and are not written to the database per request. These limits come in ADDITION to the general limits of PART 12. **Strikes:** a rejection or silent drop by layer 2, 4, 6 or 7, an origin failure or a replayed token is a strike against the client IP, counted ONCE per submission at the step that detects it (a flagged review that is then confirmed does not count again at step 2); `strikes` strikes inside `window` ban that IP from the form for `ban_hours` (kept in memory, so a bot that keeps probing stops costing work, and a restart clears it) | `429` with `Retry-After` when a limit is exceeded or the IP is banned; nothing is delivered. A strike changes no response: the layer that rejected the request answers as its own row says |
-| 6 | Content rules | Applies to `abuse`, `dmca` and `privacy`, not to `security`. The form is plain text, so with `reject_markup` (default on) ANY markup in a field is rejected: an HTML tag (`<x`, `</x`, `<!`), an HTML entity that decodes to `<` or `>`, or BBCode (`[url`, `[img`, `[b]`, `[/`). Links: none in `name` or `subject`; elsewhere a link (a `scheme://` URL, a `www.` host, or a bare `domain.tld` token; the domain part of an email address is not a link) is accepted only when its host passes the link rule in "Who can reach the form", and at most `max_links` of them. For `abuse` and `dmca` the Reported URL must name a real location: its path is matched against this app's own router (nothing is fetched) and is rejected when it is `/` or the bare host, the report form itself, an `/api/*` or `/server/{admin_path}` route, or matches no route; when the matched route serves a project resource, the project's own existence check must pass as well | `VALIDATION_FAILED` with the generic message "Your message could not be sent": the response NEVER says which rule matched |
-| 7 | Duplicate | SHA-256 of the normalized `email`, `subject` and `message` (trimmed, lowercased, whitespace collapsed) seen inside `duplicate_window_hours` (an in-memory bounded LRU of 10,000 entries) | SILENT DROP, as in layer 2 |
-
-**Two steps: submit, then review and confirm (every type, including `security`).** The server never delivers on the first POST.
-
-| Step | What happens |
-|------|--------------|
-| **1. `submit`** | Layers 1 to 4 and 6 run. Layer 5 is CHECKED here (an IP already over its limit gets `429`) but not counted. On success nothing is delivered: the server renders the review (below) and issues a `review_token` |
-| **2. `confirm`** | The client repeats every field with `step=confirm`, the `review_token` and `confirmed` checked. The server verifies the token, then layers 1 and 5 (counted now) and 7, and only then delivers. Layer 4 is NOT repeated: a valid `review_token` proves the captcha passed at step 1 |
-| **`edit`** | The review's Edit button posts `step=edit` and gets the form back with its values and a fresh `form_token` |
-
-**Review token:** `{issued_at}.{nonce}.{flags}.{hex HMAC-SHA256}` over `contact-review\|{issued_at}\|{nonce}\|{flags}\|{SHA-256 of the normalized fields}` keyed with `installation_secret`. It is stateless, so any node can verify it, and because it covers a hash of every field, nothing can be changed between the two steps. It is accepted only when its age is between `review_min_seconds` and `review_max_seconds`, its nonce is unused (single-use, same bounded in-memory set), and `confirmed` is true; anything else re-renders the review with a fresh token and the message "Please read the details and confirm". `flags` carries `d` when step 1 hit the honeypot: the review still renders exactly as normal, and step 2 returns the normal success response and delivers nothing.
-
-**The review** shows the email address in large text, the Type and the Subject, a required checkbox "This email address is correct, and this is a genuine report, not an advertisement, a solicitation or spam", a Confirm button and an Edit button. It is drawn as a modal-style panel in pure CSS (a fixed, centered card over the dimmed page, theme variables only, no JavaScript and no `<dialog>` API), so it works with JavaScript off. It is a real server step, not a client-side dialog: a bot that never renders the page still has to make the second call, with a valid token, after `review_min_seconds`.
-
-**JSON API:** the first `POST` returns `{"ok": true, "data": {"review": {"type", "email", "subject"}, "review_token", "confirm_after_seconds"}}` and delivers nothing; the second repeats every field with `review_token` and `"confirmed": true`.
-
-**Delivery safety (after every layer passed):**
-
-- The `From` address is ALWAYS the server's configured sender, never the submitter's. The submitter's address goes only in `Reply-To`.
-- The message is sent as plain text. Submitted values are never placed in a header, never interpreted as HTML, and the subject is prefixed `[{app_name} contact]`.
-- Contact form: exactly ONE email per accepted submission, and NEVER an automatic reply to the submitter (it would turn the form into a mail relay and cause backscatter). The security-report form is the single documented exception (see below).
-
-
-**Visibility:** every rejection and silent drop logs ONE line `contact.spam_blocked` with `reason` (`shape`, `honeypot`, `fill_time`, `captcha`, `rate_ip`, `rate_email`, `rate_global`, `content`, `markup`, `duplicate`, `banned`, `origin`, `replay`, `review`) and the client IP, NEVER the submitted name, email, subject or message. The counter `contact_blocked_total{reason}` is exported (PART 21).
-
-**Security mode** (`/server/contact?security_id=...`) uses layers 1 to 5 and the Delivery-safety rules. Layers 6 and 7 do NOT apply to it, because a vulnerability report legitimately holds links and may be sent twice. **Email count for the report form:** exactly ONE maintainer notification plus at most ONE researcher acknowledgment per accepted report; PART 11 → "Submission Flow" steps 4 and 5 take precedence over the contact form's one-email rule. The acknowledgment is the only automatic reply the server ever sends. It goes out only after layers 1 to 5 passed (so the captcha and the per-IP, per-email and global limits already applied), carries only the `tracking_id` and the status URL and never any submitted text, uses the server's sender in `From`, and is never retried or repeated; a skipped or failed acknowledgment is not an error for the submitter.
-
-**Tests:** one unit test per layer (a filled honeypot gets the normal review at step 1 and the normal success response at step 2, and sends nothing; a token younger than `min_fill_seconds`, a forged token and an expired token are rejected; the sixth submission from one IP inside the window (default `per_ip: 5`) gets `429`; a CR/LF in the subject is rejected; a duplicate sends one email), an `abuse` message holding `<a href=...>` or `[url=...]` is rejected as `markup`, a link to another host is rejected and a link to `{fqdn}` is accepted for `abuse`, `dmca` and `privacy`, a `security` message with an external link is accepted, `abuse` and `dmca` without a Reported URL are rejected, a `dmca` without the good-faith, accuracy or signature field is rejected, a missing or unknown Type (`general`, `support`, `bug`) is rejected, the third strike bans the IP for `ban_hours` (`429`), a post with no `Origin`, `Referer` and `Sec-Fetch-Site` is rejected as `origin`, and so is a mismatched `Origin`, a reused `form_token` is rejected as `replay`, step 1 never delivers, `confirm` without the checkbox, with a token younger than `review_min_seconds`, or after any field changed since the review is rejected, an `abuse` URL that matches no route is rejected, a honeypot hit at step 1 renders the same review as a normal submission, and one test that an accepted submission sends exactly one email whose `From` is the configured sender.
-
 ### /server/help
 
 **Help page - documentation and usage instructions for the application.**
@@ -30925,23 +30595,11 @@ curl -H "Accept: application/xml" https://jokes.example.com/api/{api_version}/jo
 ```yaml
 contact:
   general:
-    # Contact form recipient
+    # Public general address
     # If empty, falls back to contact.admin.email
     email: ""
 
 page:
-  contact:
-    # Enable the report form (security, abuse, DMCA, privacy); false = 404 and no form line in security.txt
-    enabled: true
-    captcha:
-      # Captcha type: simple (built-in, default), recaptcha, hcaptcha
-      provider: simple
-      # Provider keys, required only for recaptcha and hcaptcha (ignored for simple)
-      site_key: ""
-      secret_key: ""
-    # Success message after form submission
-    success_message: "Thank you for your message. We'll respond soon."
-
   help:
     # Help page content (markdown supported)
     # Project-specific - must be defined per application
@@ -30954,7 +30612,6 @@ page:
 |------|-------------|
 | **About Page** | `branding.content.about` (extends the built-in page) |
 | **Privacy Policy** | `branding.content.privacy` (extends the built-in page) |
-| **Contact Page** | `page.contact.enabled`, `page.contact.captcha.provider`, `page.contact.success_message` (recipient: `contact.general.email`, falls back to `contact.admin.email`) |
 | **Help Page** | `page.help.content` (Markdown: one string for every language, or a map of language code to Markdown; the request language is the resolved language and falls back to the map's `default` key, then to the built-in help text; never to a "first entry", because a YAML map has no defined order: the same rule as branding content) |
 | **Terms of Service** | `branding.content.terms` (overrides the built-in terms) |
 
@@ -30966,17 +30623,14 @@ When the project implements the admin panel (PART 28) all pages are editable at 
 |-------|--------|-------------|
 | `/api/{api_version}/server/about` | GET | About page (JSON, no auth): `title`, `content` (the source of `branding.content.about` for the request's language after placeholder substitution, never rendered HTML; the built-in About text derived from IDEA.md (name, description, features, and the `branding.tagline` when set, links) as Markdown when there is no entry) and `format` (`markdown`, `html` or `text`, from its `format`; `markdown` when there is no entry) |
 | `/api/{api_version}/server/privacy` | GET | Privacy policy (JSON) |
-| `/api/{api_version}/server/contact` | GET | Contact form description (JSON, no auth): `fields` (list of `{name, type, required, max_length, required_when, max_length_when}`, see "Length limits"), `captcha` (`{provider: "simple", captcha_id, question}` for `simple`; `{provider, site_key, fallback}` for `recaptcha` and `hcaptcha`, where `fallback` is the same `{provider: "simple", captcha_id, question}` object; a new challenge on every call), `security_url`, `abuse_email`. Nothing else about recipients |
-| `/api/{api_version}/server/contact` | POST | Submit the report form in two calls (the first returns the `review` and a `review_token` and delivers nothing; the second repeats every field with `review_token` and `confirmed: true` and delivers): the fields above (including `type` and the fields that type requires), the `form_token` from the `GET`, no `website`, plus, on the FIRST call only, ONE captcha proof (`captcha_response`, or `captcha_id` + `captcha_answer`; see "No-JavaScript fallback and the simple challenge"); the second call sends no captcha proof, because its `review_token` proves the first call passed it |
 | `/api/{api_version}/server/auth/check` | GET | Token check (machine-only, no page; `Authorization: Bearer` required): `200` with `{kind}` when the token is valid (`kind` is `operator`, `owner` or, where the project has accounts, `user`), `401` otherwise. Side-effect free, rate-limited like other auth endpoints, never echoes the token |
 | `/api/{api_version}/server/reports/{name}` | POST | Browser report intake (machine-only, no page, no auth): `{name}` is `csp`, `nel`, `default`, `deprecation`, `intervention`, `crash`, or `error`; uses route-specific media types (`csp`: `application/csp-report` or `application/reports+json`; `error`: `application/json`; other names: `application/reports+json`), answers `204 No Content` for supported media types, rate-limited per IP (PART 11, "Reporting API") |
 | `/api/{api_version}/server/help` | GET | Help page (JSON, no auth): `title`, `content` (Markdown source of `page.help.content` in the resolved request language, falling back as above), `format` (always `markdown`) and `pages` (the registered help pages, each `{title, path}`, in hub order) |
 | `/api/{api_version}/server/help/mcp` | GET | MCP help (JSON, no auth; the same content as the help page): `enabled`, `url`, `aliases`, `auth`, `tools` and `project` — field names are fixed, see "/server/help/mcp" |
 | `/api/{api_version}/server/terms` | GET | Terms of service (JSON, no auth): `title`, `content` (the source of `branding.content.terms` for the request's language, or the built-in terms in Markdown when there is no entry) and `format` (`markdown`, `html` or `text`) |
 | `/api/{api_version}/server/dpo` | GET | DPO contact (JSON): `name`, `email`, `privacy_url` (absolute, built from the same origin as every other generated URL: the request origin, else the `{fqdn}` order including its machine-hostname fallbacks; `null` only when `{fqdn}` is unresolved too, because no origin is ever invented) |
-| `/api/{api_version}/server/security` | GET | Security overview (JSON, no auth): `contacts` (ordered list of `{type, value}` in RFC 9116 preference order: `github` with the private-vulnerability-reporting URL, `contact_form` with the absolute `/server/contact?security_id={id}` URL for the current id, `email` with the CC address; a channel that is not configured is omitted), `expires`, `pgp` (`{available, url, fingerprint}`: `url` is the absolute `/.well-known/pgp-key.asc` URL and `fingerprint` the 40-character uppercase hex v4 fingerprint without spaces; `available: false` with both `null` when no keypair exists), `policy_url`, `thanks_url`, `report_url` (the absolute `/server/contact` URL without `security_id`, for terms violations, DMCA notices and privacy requests; omitted when `page.contact.enabled` is false) When no safe request origin resolves (PART 8), `policy_url`, `thanks_url`, `report_url` and `pgp.url` are `null` and the `contact_form` contact is omitted: an origin is never invented. |
+| `/api/{api_version}/server/security` | GET | Security overview (JSON, no auth): `contacts` (ordered list of `{type, value}` in RFC 9116 preference order: `github` with the private-vulnerability-reporting URL, `email` with the CC address; a channel that is not configured is omitted), `expires`, `pgp` (`{available, url, fingerprint}`: `url` is the absolute `/.well-known/pgp-key.asc` URL and `fingerprint` the 40-character uppercase hex v4 fingerprint without spaces; `available: false` with both `null` when no keypair exists), `policy_url`, `abuse_email` (the address of the page's other-reports section; omitted when none). When no safe request origin resolves (PART 8), `policy_url` and `pgp.url` are `null`: an origin is never invented. |
 | `/api/{api_version}/server/security/policy` | GET | Disclosure policy (JSON, no auth): `policy` (Markdown) |
-| `/api/{api_version}/server/security/thanks` | GET | Hall of fame (JSON, no auth): `entries` (list of `{credit, date, severity}`; `credit` is the stored credit string, `date` is `disclosed_on` as an ISO 8601 date `YYYY-MM-DD`, `severity` is `critical`, `high`, `medium`, `low` or `informational`; newest first, `[]` when empty) |
 | `/api/{api_version}/server/healthz` | GET | Health check (JSON default; text via API rules) |
 | `/api/{api_version}/server/mcp` | POST | MCP endpoint (Streamable HTTP) |
 
@@ -30995,7 +30649,6 @@ When the project implements the admin panel (PART 28) all pages are editable at 
 | `/server` | Redirect → `/server/about` (301) |
 | `/server/about` | About page (HTML) |
 | `/server/privacy` | Privacy policy page (HTML) |
-| `/server/contact` | Report form page (HTML); linked from no page, reached from `security.txt` and `/server/security` |
 | `/server/help` | Help page (HTML) |
 | `/server/help/mcp` | MCP help page (HTML) |
 | `/server/terms` | Terms of service page (HTML) |
@@ -31003,7 +30656,7 @@ When the project implements the admin panel (PART 28) all pages are editable at 
 | `/server/healthz` | Health page (HTML) |
 | `/healthz` | Optional direct alias to `/server/healthz` when `healthz.root_alias` is `true` |
 
-**This table is descriptive, not a second inventory.** It has no method column, so the drift test does not read it. The methoded rows of the template pages are in the "Root-Level Endpoints" table (`/server/about`, `/server/help`, `/server/help/mcp`, `/server/terms`, `/server/contact`, `/server/healthz`), the "Public Pages" table (the `/server/security` pages) and the Compliance Routes table (`/server/privacy`, `/server/dpo`); those rows are the template page inventory the page-registry leg reads, and every page named here is a row in them. The IDEA.md `### Page routes` subsection adds only the project's own pages and never repeats a template page.
+**This table is descriptive, not a second inventory.** It has no method column, so the drift test does not read it. The methoded rows of the template pages are in the "Root-Level Endpoints" table (`/server/about`, `/server/help`, `/server/help/mcp`, `/server/terms`, `/server/healthz`), the "Public Pages" table (the `/server/security` pages) and the Compliance Routes table (`/server/privacy`, `/server/dpo`); those rows are the template page inventory the page-registry leg reads, and every page named here is a row in them. The IDEA.md `### Page routes` subsection adds only the project's own pages and never repeats a template page.
 
 **All /server/ pages follow standard frontend rules (PART 15):**
 - Full HTML with header/footer
@@ -31512,10 +31165,8 @@ Next run: {next_run}
 | Priority | Source | Applies to |
 |----------|--------|------------|
 | 1 | The recipient's stored language preference | Projects whose recipients have accounts that store one |
-| 2 | The language of the security-report request, resolved at submission and stored as `security_reports.researcher_language` | The automatic `security_report_ack` and every later `security_report_status` email to that researcher; a contact form never sends an automatic reply, and an operator's manual reply is written by the operator |
-| 3 | `i18n.default_language` | Operator notifications (admin, security and abuse roles, scheduler, backup, SSL and the other events above), which have no request context |
-| 4 | `en` | When the chosen language is not in `i18n.available_languages`, and per translation key when a key is missing |
-For a security report, resolve the submitter language from the `lang` cookie, then the best supported `Accept-Language` match, then `i18n.default_language`, then `en`. Store only the canonical supported locale code in `researcher_language`; never store the raw header or cookie value. A later status email uses this stored locale regardless of the language of the operator request that changed the status.
+| 2 | `i18n.default_language` | Operator notifications (admin, security and abuse roles, scheduler, backup, SSL and the other events above), which have no request context |
+| 3 | `en` | When the chosen language is not in `i18n.available_languages`, and per translation key when a key is missing |
 
 
 A custom template that uses translation keys follows this order. Only an operator-authored override in `{config_dir}/template/email/` may use literal text; that text is sent verbatim and is not translated or duplicated per language. Every embedded default, including the default used when no override exists, uses translation keys.
@@ -31882,12 +31533,12 @@ Every project MUST include these scheduled tasks:
 | `ssl_renewal` | Daily at 03:00 | Renew `{config_dir}/ssl/letsencrypt/{fqdn}/` certs when 30 days or fewer remain (the 30-day window is fixed; the run time is fixed) | No |
 | `geoip_update` | Weekly (Sunday, random 03:00-05:59) | Download/update ip-location-db GeoIP databases | Yes |
 | `blocklist_update` | Daily, random 03:00-05:59 | Download/update IP/domain blocklists | Yes |
-| `security_cleanup` | Daily at 03:30 | Delete closed security reports `security.reports.retention` (default `365`) after `closed_at`, delete `audit_log` mirror rows older than the mirror-retention horizon ("Audit Logging" → Mirror retention), and delete the retired PGP private key (`pgp.priv.old.asc.enc`) 30 days after a rotation | No |
+| `security_cleanup` | Daily at 03:30 | Delete `audit_log` mirror rows older than the mirror-retention horizon ("Audit Logging" → Mirror retention), and delete the retired PGP private key (`pgp.priv.old.asc.enc`) 30 days after a rotation | No |
 | `keyserver_retry` | Every 15 minutes | Retry only persisted pending submissions whose `next_attempt` has passed (PGP publishing, PART 11); skip without a public key or pending publish state, and do nothing when no attempt is due | No |
 | `cve_update` | Daily, random 03:00-05:59 | Download/update CVE (NVD) and Trivy vulnerability databases — trivy has no separate scheduled task despite its own directory/config; this task owns it too | Yes |
 | `cookie_key_rotation` | Daily at 03:20 | Rotate `cookie_signing_key` once it is 90 days old ("Scheduled rotation of `cookie_signing_key`") | No |
 | `update_check` | Daily, random 03:00-05:59 | Check release channel for a newer version — notify-only unless `update.auto_install: true` (default false); honors `update.defer` | Yes |
-| `token_cleanup` | Every 15 minutes | Remove expired API tokens and sessions, and used or expired simple-captcha challenges | No |
+| `token_cleanup` | Every 15 minutes | Remove expired API tokens and sessions | No |
 | `public_ip_refresh` | On startup and every 12 hours (`@every 12h`) | Refresh the server's public addresses used for URL display when no higher-priority host source resolves: one address per family by external lookup over that family (containers and NAT hide the real address): `ifcfg.us` is the default, then `ifconfig.co`, `ifconfig.me`, `api.ipify.org`, `icanhazip.com` and `checkip.amazonaws.com`, the first that answers with a 200 and a bare address wins (a service that refuses automated clients, as `ifconfig.co` does from some hosts with a 403, is skipped); the interfaces' global unicast IPv6 address is used only when no lookup answers over IPv6 | Yes |
 | `ip_block_cleanup` | Every minute | Lift IP blocks whose duration has expired ("IP Block Management") | No |
 | `database_check` | Every minute (`@every 1m`) | Database connection probe, the same as `checks.database` in `/server/healthz`; drives the `database_error` notification ("Database Connection Problem") and, with a remote database, the switch to the local mirror (PART 8 → "Local SQLite Mirror") | No |
@@ -33895,7 +33546,7 @@ groups:
 | `app_secrets.json` | ✓ Always | EVERY `app_secrets` row (`installation_secret`, `cookie_signing_key`, `csrf_token_secret`, and all `{name}_previous` and `{name}_previous_until` rows, including `encryption_key_previous` and `encryption_key_previous_until` during the 30-day grace period, so a restore inside it can still decrypt data that depends on the previous key), exported by the server whether the database is local or remote, so a restore can decrypt the PGP private key (PART 11) even when the database is remote with no local cache. A restore into SQLite writes them back and replaces rows that exist; a restore into a remote database applies them only when its `app_secrets` rows are absent, because other nodes use the live rows |
 | `{config_dir}/template/` | ✓ If exists | Custom email templates |
 | `{config_dir}/ssl/` | Optional | SSL certificates (flag: `--include-ssl`) |
-| `{config_dir}/security/pgp.pub.asc`, `pgp.priv.asc.enc` | ✓ If exist | The security-report keypair; the private key stays encrypted (PART 11 → "GPG Keypair Management") |
+| `{config_dir}/security/pgp.pub.asc`, `pgp.priv.asc.enc` | ✓ If exist | The security PGP keypair; the private key stays encrypted (PART 11 → "GPG Keypair Management") |
 | `{config_dir}/security/keyservers.state` | ✓ If exists | Per-keyserver publish state |
 | Connection TLS files | ✓ Always, when referenced | The files named by `db.cache.tls.{ca,cert,key}` and `logging.syslog.tls.{ca,cert,key}`, even without `--include-ssl`; only referenced files, not the whole `ssl/` directory. Restore the syslog files to their configured paths and restore the client key with mode `0600` |
 | External TLS files | ✓ Always, when referenced | The files named by `ssl.cert` and `ssl.key` that lie OUTSIDE `{config_dir}/ssl/` (a manually supplied certificate), even without `--include-ssl`: only those two files, stored under `ssl-external/` in the archive. On restore they are written into `{config_dir}/ssl/` (the key with mode `0600`) and `ssl.cert` and `ssl.key` are rewritten to those paths, so the restored config never points at a file the archive lacks |
@@ -33905,7 +33556,7 @@ groups:
 
 **Where a backup stages its files.** The snapshot and the archive are staged in `{cache_dir}/tmp/` (the application's temporary directory, "Auto-cleaned"), with the archive finished beside its final path in the target directory (`{backup_dir}` or its fallback) so the rename stays on one filesystem. A backup never uses the project temp root of the build and test rules (`${TMPDIR:-$HOME/.local/tmp}/...`): that tree is for development and tests, and a service user's `$HOME` may not exist or be writable (`mkdir /root/.local: permission denied`). `{cache_dir}/tmp/` is created at startup with the other app directories (step 8b, or step 9 in user mode), and a run that finds it missing creates it ("Path Checks"), and `{backup_dir}` is the directory step 8b creates and step 8j probes.
 
-**Remote restore and mismatched key material.** A restore into a remote database compares the archive's `installation_secret` and PGP fingerprint with the live remote rows. A remote database with no `app_secrets` rows has nothing to differ from and is seeded from the archive (next paragraph). When they differ, the archive's secrets and `pgp.*` files are NOT installed (the live remote key material stays authoritative, because other nodes use it), the restore logs one `restore.key_material_kept` WARN naming the mismatch, and reports encrypted under the archived key stay unreadable unless the operator imports that key explicitly (`--maintenance pgp import`).
+**Remote restore and mismatched key material.** A restore into a remote database compares the archive's `installation_secret` and PGP fingerprint with the live remote rows. A remote database with no `app_secrets` rows has nothing to differ from and is seeded from the archive (next paragraph). When they differ, the archive's secrets and `pgp.*` files are NOT installed (the live remote key material stays authoritative, because other nodes use it), the restore logs one `restore.key_material_kept` WARN naming the mismatch, and the archived key is used only when the operator imports it explicitly (`--maintenance pgp import`).
 
 **Remote database (libSQL/Turso driver):** the remote database itself is never part of a backup (its `app_secrets` rows are the one exception, exported as `app_secrets.json`), and that is neither an error nor a warning (a remote database is backed up by its own provider; the backup writes one `info` line naming the driver and records it as the manifest field `source_driver`). On restore with a remote driver configured there is no `server.db` to restore: the archive's `app_secrets.json` is applied to the remote database ONLY when its `app_secrets` rows are absent (a new setup generates them exactly as at first start), and a remote database that already holds application data (any row in a table other than `app_secrets`) is left untouched, which includes never seeding it from the archive's local databases. The two conditions are independent and never override one another: `app_secrets.json` is applied exactly when the remote has no `app_secrets` rows, whether or not it holds application data, and the seeding or untouched rule looks only at the application tables. An archive taken with the SQLite driver (manifest `source_driver` is `sqlite`; a manifest without the field is refused as an unsupported archive, "No Migrations") seeds an empty remote database from its `server.db`, exactly as a new setup initializes it.
 
@@ -35250,11 +34901,11 @@ KillMode=process
 # A leading "-" makes a path OPTIONAL, so a path that does not exist yet never fails the namespace setup.
 # ExecStartPre runs with the "+" prefix (full privileges, OUTSIDE the sandbox) and creates the missing directories BEFORE the sandbox applies.
 # A project whose effective config moves {db_dir} or {backup_dir} elsewhere gets that path added here by the service installer, in the same "-" form.
-ExecStartPre=+/usr/bin/install -d -m 0755 /etc/{internal_org}/{internal_name} /var/lib/{internal_org}/{internal_name} /var/cache/{internal_org}/{internal_name} /var/log/{internal_org}/{internal_name} /var/run/{internal_org}/{internal_name}
-ReadWritePaths=-/etc/{internal_org}/{internal_name}
-ReadWritePaths=-/var/lib/{internal_org}/{internal_name}
-ReadWritePaths=-/var/cache/{internal_org}/{internal_name}
-ReadWritePaths=-/var/log/{internal_org}/{internal_name}
+ExecStartPre=+/usr/bin/install -d -m 0755 /etc/{internal_org}/{internal_name}/server /var/lib/{internal_org}/{internal_name}/server /var/cache/{internal_org}/{internal_name}/server /var/log/{internal_org}/{internal_name}/server /var/run/{internal_org}/{internal_name}
+ReadWritePaths=-/etc/{internal_org}/{internal_name}/server
+ReadWritePaths=-/var/lib/{internal_org}/{internal_name}/server
+ReadWritePaths=-/var/cache/{internal_org}/{internal_name}/server
+ReadWritePaths=-/var/log/{internal_org}/{internal_name}/server
 ReadWritePaths=-/var/run/{internal_org}/{internal_name}
 ReadWritePaths=-/mnt/Backups/{internal_org}/{internal_name}
 # The binary's directory: the update flow replaces the binary in place
@@ -35288,8 +34939,8 @@ command_args="--server system"
 # supervisor PID there and the server would find it and exit "already running"
 pidfile="/var/run/{internal_org}-{internal_name}.pid"
 command_background=true
-output_log="/var/log/{internal_org}/{internal_name}/server.log"
-error_log="/var/log/{internal_org}/{internal_name}/error.log"
+output_log="/var/log/{internal_org}/{internal_name}/server/server.log"
+error_log="/var/log/{internal_org}/{internal_name}/server/error.log"
 
 depend() {
     need net
@@ -35302,7 +34953,7 @@ start_pre() {
     checkpath -d -m 0755 /var/run/{internal_org}
     checkpath -d -m 0755 /var/log/{internal_org}
     checkpath -d -m 0755 -o {internal_name}:{internal_name} /var/run/{internal_org}/{internal_name}
-    checkpath -d -m 0755 -o {internal_name}:{internal_name} /var/log/{internal_org}/{internal_name}
+    checkpath -d -m 0755 -o {internal_name}:{internal_name} /var/log/{internal_org}/{internal_name}/server
 }
 ```
 
@@ -35344,7 +34995,7 @@ DAEMON=/usr/local/bin/{project_name}
 DAEMON_USER={internal_name}
 # The supervisor's pid file (start-stop-daemon --make-pidfile): NOT the server's own PID file (/var/run/{internal_org}/{internal_name}/{internal_name}.pid)
 PIDFILE=/var/run/{internal_org}-{internal_name}.pid
-LOGFILE=/var/log/{internal_org}/{internal_name}/server.log
+LOGFILE=/var/log/{internal_org}/{internal_name}/server/server.log
 
 case "$1" in
     start)
@@ -35426,7 +35077,7 @@ exec /usr/local/bin/{project_name} --server system 2>&1
 **log/run script:**
 ```bash
 #!/bin/sh
-exec svlogd -tt /var/log/{internal_org}/{internal_name}
+exec svlogd -tt /var/log/{internal_org}/{internal_name}/server
 ```
 
 The service is enabled by linking it into the scan directory of the running system `runsvdir`: that process's first non-option argument (`/proc/{pid}/cmdline`), or, when it cannot be read, the first of `/var/service`, `/etc/service` and `/service` that exists. `{scandir}` below is that directory. Both `run` scripts are mode `0755`.
@@ -35459,7 +35110,7 @@ exec /usr/local/bin/{project_name} --server system 2>&1
 **log/run script:**
 ```bash
 #!/bin/sh
-exec s6-log n10 s1000000 /var/log/{internal_org}/{internal_name}
+exec s6-log n10 s1000000 /var/log/{internal_org}/{internal_name}/server
 ```
 
 | Action | Commands |
@@ -35498,7 +35149,7 @@ start_precmd="{internal_name}_prestart"
 # /var/run is cleared at boot, so create the per-service directories before every start
 {internal_name}_prestart()
 {
-    install -d -m 0755 /var/run/{internal_org}/{internal_name} /var/log/{internal_org}/{internal_name}
+    install -d -m 0755 /var/run/{internal_org}/{internal_name} /var/log/{internal_org}/{internal_name}/server
 }
 
 load_rc_config $name
@@ -35527,9 +35178,9 @@ run_rc_command "$1"
     <key>KeepAlive</key>
     <true/>
     <key>StandardOutPath</key>
-    <string>/Library/Logs/{internal_org}/{internal_name}/stdout.log</string>
+    <string>/Library/Logs/{internal_org}/{internal_name}/server/stdout.log</string>
     <key>StandardErrorPath</key>
-    <string>/Library/Logs/{internal_org}/{internal_name}/stderr.log</string>
+    <string>/Library/Logs/{internal_org}/{internal_name}/server/stderr.log</string>
 </dict>
 </plist>
 ```
@@ -37660,7 +37311,7 @@ incus launch images:debian/trixie "$INSTANCE" -c limits.cpu=2 -c limits.memory=6
 
 # Push binary and test data
 incus file push $PROJECT_TMP_DIR/go/bin/{project_name} ${INSTANCE}/usr/local/bin/
-incus exec ${INSTANCE} -- mkdir -p /etc/{internal_org}/{internal_name} /var/lib/{internal_org}/{internal_name}
+incus exec ${INSTANCE} -- mkdir -p /etc/{internal_org}/{internal_name}/server /var/lib/{internal_org}/{internal_name}/server
 
 # Test
 incus exec ${INSTANCE} -- {project_name} --help
@@ -43608,7 +43259,6 @@ Document:
 ## Security Reporting
 
 - Explain how researchers use `/.well-known/security.txt`
-- Explain `/server/contact?security_id=...`
 - Link to `/server/security` (human-readable overview of security.txt + how to report)
 - Link to `/server/security/policy`
 
@@ -43966,7 +43616,6 @@ var localeFS embed.FS
   "nav": {
     "home": "Inicio",
     "about": "Acerca de",
-    "contact": "Contacto",
     "help": "Ayuda",
     "privacy": "Privacidad",
     "terms": "Términos de servicio",
@@ -44020,16 +43669,6 @@ var localeFS embed.FS
     "error": "Error",
     "good": "Bueno",
     "warn": "Advertencia"
-  },
-
-  "contact": {
-    "title": "Contacto",
-    "name": "Nombre",
-    "email": "Correo electrónico",
-    "subject": "Asunto",
-    "message": "Mensaje",
-    "send": "Enviar mensaje",
-    "success": "Gracias por tu mensaje. Responderemos pronto."
   },
 
   "help": {
@@ -45231,7 +44870,6 @@ HYBRID has no application-level Normal User account type (identity is the OS per
 /server/{admin_path}/{admin_username}/preferences # ✓ Admin's own preferences
 /server/{admin_path}/settings                    # ✓ Server settings
 /server/{admin_path}/logs                        # ✓ Server logs
-/server/{admin_path}/security/reports            # ✓ Security reports
 ```
 
 ### API Route Hierarchy (Same Pattern)
@@ -46080,7 +45718,7 @@ The web pages render the same values from the same service calls; a field never 
 | `/server/{admin_path}/maintenance` | GET | Maintenance | Read-only status and fix guidance of the maintenance state (PART 5): maintenance is entered automatically after a critical failure and left by self-healing or the CLI, never by a toggle on this page; the self-healing pacing is fixed, so no settings form or action route exists for it |
 | `/server/{admin_path}/updates` | GET | Updates | Check/apply updates |
 | `/server/{admin_path}/info` | GET | Server Info | Version, environment, deps |
-| `/server/{admin_path}/pages/{page}` | GET | Content Pages | Edit one public page's content; `{page}` is `about`, `privacy`, `contact`, `help` or `terms` (five rows). It is the GET page of the `POST /server/{admin_path}/pages/{page}` action and shows the same content as the `pages/{page}` API routes |
+| `/server/{admin_path}/pages/{page}` | GET | Content Pages | Edit one public page's content; `{page}` is `about`, `privacy`, `help` or `terms` (four rows). It is the GET page of the `POST /server/{admin_path}/pages/{page}` action and shows the same content as the `pages/{page}` API routes |
 | `/server/{admin_path}/seo` | GET | SEO | Verification codes, sitemap and feed settings |
 | `/server/{admin_path}/announcements` | GET | Announcements | The announcements form: the message list (no separate switch: an empty list shows no banner); its `POST` action is the same path and pairs with `PATCH /api/{api_version}/server/{admin_path}/announcements` |
 | `/server/{admin_path}/footer` | GET | Footer | The custom footer HTML with its sanitized and rendered previews; its `POST` action is the same path and pairs with `PATCH /api/{api_version}/server/{admin_path}/footer` |
@@ -46089,7 +45727,6 @@ The web pages render the same values from the same service calls; a field never 
 | `/server/{admin_path}/metrics` | GET | Metrics | Metrics dashboard |
 | `/server/{admin_path}/logs/audit` | GET | Audit Log | Searchable audit entries |
 | `/server/{admin_path}/compliance` | GET | Compliance | Compliance standards, score and controls |
-| `/server/{admin_path}/security/reports` | GET | Security Reports | Researcher report triage list |
 | `/server/{admin_path}/{admin_username}/profile` | GET | Admin Profile | The signed-in admin's own profile and API token regeneration |
 | `/server/{admin_path}/{admin_username}/preferences` | GET | Admin Preferences | The signed-in admin's own preferences (appearance; the interface language is the `/server/preferences` setting, not an admin preference) |
 | `/server/{admin_path}/notifications` | GET | Notifications | Admin push settings (only when IDEA.md requires closed-app notifications) |
@@ -46104,7 +45741,6 @@ Pages that live under a page of the table above. Every row is an HTML `GET` page
 | `/server/{admin_path}/logs/settings` | GET | Log Settings | The form of the `logging.*` keys and `logging.syslog.*` ("Log settings, export, Fail2ban rules and format test"): a format dropdown for each log with a configurable format; the access-log `pattern` field, the `compress` toggle, the syslog group and a test-format control; it posts to `POST /server/{admin_path}/logs/settings` and reads and writes through the `logs/settings` API |
 | `/server/{admin_path}/logs/security/fail2ban` | GET | Fail2ban Rules | A rendered page (never a file): the generated filter and jail files with Copy controls and links to the two downloads, and the line that the operator installs and enables them (the page changes nothing); `409` with the explanation when `logging.security_log.format` is not `fail2ban` |
 | `/server/{admin_path}/logs/{type}` | GET | Log View | Newest-first entries for one built-in log or declared `protocol.{service_id}.{log_id}` log, with the filters of the API route |
-| `/server/{admin_path}/security/reports/{tracking_id}` | GET | Report Detail | One security report (triage controls) |
 | `/server/{admin_path}/{admin_username}/profile/security` | GET | Admin Profile Security | Two-factor, passkeys, recovery keys and the admin's own sessions |
 | `/server/{admin_path}/email/templates` | GET | Email Templates | The template list with the default or custom state of each |
 | `/server/{admin_path}/email/templates/{name}` | GET | Edit Email Template | The editor of one template: subject, body, variable reference, preview and Send Test |
@@ -46153,13 +45789,13 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 | `POST /server/{admin_path}/footer` | `html` (the custom footer HTML, stored as `branding.content.footer` with format `html`) | `PATCH /api/{api_version}/server/{admin_path}/footer` |
 | `POST /server/{admin_path}/web/robots` | the robots fields | `PATCH /api/{api_version}/server/{admin_path}/web/robots` |
 | `POST /server/{admin_path}/web/security` | `expires`, the keyserver list (one host per line), `report_url` and `security_email` (the web twins of the `contact` entries) | `PATCH /api/{api_version}/server/{admin_path}/web/security` |
-| `POST /server/{admin_path}/pages/{page}` | the page content fields; `{page}` is `about`, `privacy`, `contact`, `help` or `terms` | `PATCH /api/{api_version}/server/{admin_path}/pages/{page}` |
-| `POST /server/{admin_path}/pages/{page}/delete` | `confirm` (the page name, typed); `{page}` is `about`, `privacy`, `help` or `terms` (Contact holds settings, not content, so it has no reset) | `DELETE /api/{api_version}/server/{admin_path}/pages/{page}` |
+| `POST /server/{admin_path}/pages/{page}` | the page content fields; `{page}` is `about`, `privacy`, `help` or `terms` | `PATCH /api/{api_version}/server/{admin_path}/pages/{page}` |
+| `POST /server/{admin_path}/pages/{page}/delete` | `confirm` (the page name, typed); `{page}` is `about`, `privacy`, `help` or `terms` | `DELETE /api/{api_version}/server/{admin_path}/pages/{page}` |
 | `POST /server/{admin_path}/email/templates/{name}` | `subject`, `body` (saves the custom template) | `PUT /api/{api_version}/server/{admin_path}/email/templates/{name}` |
 | `POST /server/{admin_path}/email/templates/{name}/reset` | `confirm` (the template name, typed) | `POST /api/{api_version}/server/{admin_path}/email/templates/{name}/reset` |
 | `POST /server/{admin_path}/email/templates/{name}/preview` | `subject`, `body` (answers `200` with the editor and the rendered preview, nothing is saved) | `POST /api/{api_version}/server/{admin_path}/email/templates/{name}/preview` |
 | `POST /server/{admin_path}/email/templates/{name}/test` | `to` (a valid address, default the admin's email), optional `subject` and `body` (the unsaved editor content; omitted means the saved or default template) | `POST /api/{api_version}/server/{admin_path}/email/templates/{name}/test` |
-| `POST /server/{admin_path}/pages/{page}/preview` | the page content fields (answers `200` with the editor and the sanitized preview, nothing is saved); `{page}` is `about`, `privacy`, `help` or `terms` (Contact has no content to preview) | `POST /api/{api_version}/server/{admin_path}/pages/{page}/preview` |
+| `POST /server/{admin_path}/pages/{page}/preview` | the page content fields (answers `200` with the editor and the sanitized preview, nothing is saved); `{page}` is `about`, `privacy`, `help` or `terms` | `POST /api/{api_version}/server/{admin_path}/pages/{page}/preview` |
 | `POST /server/{admin_path}/{admin_username}/profile/security/totp/setup` | `token` (the admin token, re-entered) (answers `200` at the same URL with the secret, the QR code and the code field) | `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/setup` |
 | `POST /server/{admin_path}/{admin_username}/profile/security/totp/verify` | `code` (answers `200` with the recovery keys shown once and the acknowledgement form) | `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/verify` |
 | `POST /server/{admin_path}/{admin_username}/profile/security/totp/disable` | `token` (the admin token, re-entered) and `totp_code` or `recovery_key` | `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/disable` |
@@ -46182,13 +45818,12 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 | `POST /server/{admin_path}/logs/{type}/clear` | `confirm` (the typed word `CLEAR`); `audit` is refused; built-in and declared protocol types are accepted | `DELETE /api/{api_version}/server/{admin_path}/logs/{type}` |
 | `POST /server/{admin_path}/logs/settings` | the `logging.*` keys of "Log settings, export, Fail2ban rules and format test" | `PATCH /api/{api_version}/server/{admin_path}/logs/settings` |
 | `POST /server/{admin_path}/logs/test-format` | `kind`, `type`, `service_id` and `log_id` when `kind` is `protocol`, and `custom` when `type` is `custom` | `POST /api/{api_version}/server/{admin_path}/logs/test-format`; the page answers `200` with the same page and the rendered sample line |
-| `POST /server/{admin_path}/security/reports/{tracking_id}` | `status`, `severity`, `researcher_comment`, `disclosure_date` | `PATCH /api/{api_version}/server/{admin_path}/security/reports/{tracking_id}` |
 | `POST /server/{admin_path}/{admin_username}/profile` | `username`, `email`, `notification_email`, and `token` (the admin token, re-entered) when an address changes (plus `totp_code` when the account email changes and 2FA is enabled) | `PATCH /api/{api_version}/server/{admin_path}/{admin_username}/profile` |
 | `POST /server/{admin_path}/{admin_username}/profile/token` | `token` (the admin token, re-entered) and, when two-factor is on, `totp_code` (an admin has at most one profile token, the `adm_` token named `profile`: the action creates it when absent and otherwise regenerates it in place with the same scopes and expiry; the value is shown once; the admin's other tokens are never touched) | `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/token` |
 | `POST /server/{admin_path}/{admin_username}/profile/token/existing` | `existing_token`, `token` (the admin token, re-entered) and, when two-factor is on, `totp_code` (use an existing token as the profile token: the pasted value is trimmed and must be an active `adm_` token of this same admin, found by a constant-time hash lookup, not expired, not revoked and not scope `agent`; the operator token `server.operator_token` is never accepted. It becomes the admin's `profile` token: the row is renamed `profile` with its value, scope and expiry unchanged and nothing is shown. A different existing `profile` token is revoked first, and pasting the current profile token changes nothing. Any other value gives one generic error, is not echoed, never reveals whether the token exists, and counts as a failed authentication attempt) | N/A (web only: an API request authenticates with a token it already holds, and a credential never travels in a request body) |
 | `POST /server/{admin_path}/{admin_username}/preferences` | the preference fields of the page | `PATCH /api/{api_version}/server/{admin_path}/{admin_username}/preferences` |
 
-A HYBRID admin page that has no row here and no paired API route (Security Reports excepted, which has its own contract) is read-only; a project that adds a form to such a page adds its row to the `### Page routes` table of IDEA.md.
+A HYBRID admin page that has no row here and no paired API route is read-only; a project that adds a form to such a page adds its row to the `### Page routes` table of IDEA.md.
 
 ### System Users Page (`/server/{admin_path}/system-users`)
 
@@ -47004,9 +46639,6 @@ Setup writes every choice to the file that supplies that key, which on a fresh i
 | `/api/{api_version}/server/{admin_path}/network/geoip` | GET | The GeoIP policy, with exactly the keys of the `geoip.*` Settings table and no others (`deny_countries`, `allow_countries`, `unknown`, `content_restrictions`, `presets`), and the state of each database (`file`, `database_type`, `build_epoch`, `size`). There is no `action` field: `unknown` carry that choice |
 | `/api/{api_version}/server/{admin_path}/network/geoip` | PATCH | Update the GeoIP policy; the writable fields are exactly the six above and an omitted field is unchanged (an unknown field answers `400`, an invalid value `422`). `deny_countries` and `allow_countries` are arrays of uppercase ISO 3166-1 alpha-2 codes; `unknown` are `allow` or `block`; `presets` replaces the whole map (`name` matches `[a-z0-9_-]{1,64}`, at most 250 codes each). Selecting a preset only pre-fills a form and is not an API call; the page form is `POST /server/{admin_path}/network/geoip`, which also takes `preset_name` and `preset_source` (`deny` or `allow`) to save the submitted selection as one preset in the same request |
 | `/api/{api_version}/server/{admin_path}/network/geoip/update` | POST | Refresh the databases now (`202` with `status_url` naming `GET /api/{api_version}/server/{admin_path}/scheduler/geoip_update`; runs that task once); the page form is `POST /server/{admin_path}/network/geoip/update` |
-| `/api/{api_version}/server/{admin_path}/security/reports` | GET | List security reports: the standard pagination envelope (`page` default 1, `limit` default 250, 1–250, out of range `422`; the response carries `data` and `pagination`), newest first, filter `status`; each item holds the metadata only, never the encrypted body |
-| `/api/{api_version}/server/{admin_path}/security/reports/{tracking_id}` | GET | One report: metadata, status, researcher comment, disclosure date and the decrypted body (the decrypting action is audited) |
-| `/api/{api_version}/server/{admin_path}/security/reports/{tracking_id}` | PATCH | Update `status`, `severity`, `researcher_comment` and `disclosure_date`; the page form is `POST /server/{admin_path}/security/reports/{tracking_id}` |
 
 ### Admin - System Users (`/api/{api_version}/server/{admin_path}/system-users/`)
 
@@ -47069,7 +46701,7 @@ SSL `GET` and `PATCH` use the schema above (writable `enabled`, `letsencrypt.*` 
 | `/api/{api_version}/server/{admin_path}/web/robots` | PATCH | Update robots.txt |
 | `/api/{api_version}/server/{admin_path}/web/robots/preview` | GET | Preview robots.txt |
 | `/api/{api_version}/server/{admin_path}/web/security` | GET | Get security.txt config |
-| `/api/{api_version}/server/{admin_path}/web/security` | PATCH | The ONE writer of the security.txt inputs (`web.security_txt.*` and `contact.security.email`; there are no well-known settings, so `/web/well-known` has no writer): body `{"contact": [...], "expires": "RFC 3339", "keyservers": [...]}`, every key optional and an omitted key unchanged; `contact` maps `web.security_txt.report_url` and the optional `mailto:` to `contact.security.email`, and the generated report-form URL is read-only. Answers `200` with the full settings object; an invalid value is `422` |
+| `/api/{api_version}/server/{admin_path}/web/security` | PATCH | The ONE writer of the security.txt inputs (`web.security_txt.*` and `contact.security.email`; there are no well-known settings, so `/web/well-known` has no writer): body `{"contact": [...], "expires": "RFC 3339", "keyservers": [...]}`, every key optional and an omitted key unchanged; `contact` maps `web.security_txt.report_url` and the optional `mailto:` to `contact.security.email`. Answers `200` with the full settings object; an invalid value is `422` |
 | `/api/{api_version}/server/{admin_path}/web/security/preview` | GET | Preview security.txt |
 | `/api/{api_version}/server/{admin_path}/web/well-known` | GET | Get the read-only well-known metadata: the supported entries, their source and status (there are no well-known settings) |
 | `/api/{api_version}/server/{admin_path}/web/well-known/preview/{name}` | GET | Preview the exact rendered body for one well-known entry |
@@ -47085,14 +46717,12 @@ SSL `GET` and `PATCH` use the schema above (writable `enabled`, `letsencrypt.*` 
 | `/api/{api_version}/server/{admin_path}/pages/about` | PATCH | Update about page |
 | `/api/{api_version}/server/{admin_path}/pages/privacy` | GET | Get privacy policy |
 | `/api/{api_version}/server/{admin_path}/pages/privacy` | PATCH | Update privacy policy |
-| `/api/{api_version}/server/{admin_path}/pages/contact` | GET | Get the contact page settings: `enabled`, `recipient_email` (the `contact.general.email` value), `captcha` and `success_message` |
-| `/api/{api_version}/server/{admin_path}/pages/contact` | PATCH | Update the contact page settings: the same four fields, an omitted field is unchanged, an invalid `recipient_email` answers `422`; `recipient_email` sets `contact.general.email` |
 | `/api/{api_version}/server/{admin_path}/pages/help` | GET | Get help page content |
 | `/api/{api_version}/server/{admin_path}/pages/help` | PATCH | Update help page |
 | `/api/{api_version}/server/{admin_path}/pages/terms` | GET | Get terms of service |
 | `/api/{api_version}/server/{admin_path}/pages/terms` | PATCH | Update terms of service |
 | `/api/{api_version}/server/{admin_path}/pages/{page}` | DELETE | Reset the page to its default (removes the override entry; `{page}` is `about`, `privacy`, `terms` or `help`) |
-| `/api/{api_version}/server/{admin_path}/pages/{page}/preview` | POST | Render the submitted content with the page's sanitizer without saving it (the preview of the admin editor); `{page}` is `about`, `privacy`, `terms` or `help`, never `contact` |
+| `/api/{api_version}/server/{admin_path}/pages/{page}/preview` | POST | Render the submitted content with the page's sanitizer without saving it (the preview of the admin editor); `{page}` is `about`, `privacy`, `terms` or `help` |
 
 ### Admin - Email (`/api/{api_version}/server/{admin_path}/email/`)
 
