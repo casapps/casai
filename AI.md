@@ -1,4 +1,4 @@
-# {PROJECT_NAME} GO HYBRID Specification - 0.0.202701021229
+# {PROJECT_NAME} GO HYBRID Specification - 0.0.202701021253
 
 **Name**: {project_name}
 
@@ -4512,6 +4512,7 @@ db:
 | `audit_log` / `srv_audit_log` | Config changes, request log, and security events |
 | `app_secrets` / `srv_app_secrets` | Generated secrets and rotation rows |
 | `server_state` / `srv_server_state` | Persistent non-secret server state, such as `spec_version` |
+| `ip_blocks` / `srv_ip_blocks` | Automatic temporary IP blocks |
 | `learned_origins` / `srv_learned_origins` | Trusted-proxy origins used by CORS and CSP |
 | `scheduler_tasks` / `srv_scheduler_tasks` | Scheduled task definitions |
 | `scheduler_history` / `srv_scheduler_history` | Task execution history |
@@ -5274,6 +5275,7 @@ An option of one standard, such as a GDPR region allow-list, is not a template k
 | `seo.meta_tags` | `{}` | Your own extra meta tags |
 | `seo.canonical_url` | `""` | Preferred address search engines should index; empty uses the request origin |
 | `seo.noindex` | `false` | Ask search engines not to index; the sitemap and feeds are still served |
+| `seo.sitemap.include_images` | `false` | Add image entries to the sitemap |
 | `seo.opengraph.enabled` | `true` | Send OpenGraph link-preview tags |
 | `seo.opengraph.image` | `""` | Preview image |
 | `seo.opengraph.site_name` | `""` | Preview site name; empty uses the title |
@@ -13931,7 +13933,7 @@ type APIResponse struct {
     Data    any             `json:"data,omitempty"`
     Error   string          `json:"error,omitempty"`
     Message string          `json:"message,omitempty"`
-    // The canonical error object carries structured "details" only when present (PART 14)
+    // The canonical error object carries structured "details" only when present (PART 13)
     Details map[string]any  `json:"details,omitempty"`
 }
 
@@ -13966,8 +13968,14 @@ func mapAPIErrorCodeToHTTPStatus(code string) int {
         return 405
     case "NOT_ACCEPTABLE":
         return 406
+    case "REQUEST_TIMEOUT":
+        return 408
     case "CONFLICT":
         return 409
+    case "CONTENT_TOO_LARGE":
+        return 413
+    case "UNSUPPORTED_MEDIA_TYPE":
+        return 415
     case "RATE_LIMITED":
         return 429
     case "MAINTENANCE":
@@ -14032,7 +14040,6 @@ func logError(ctx context.Context, err *AppError) {
 | 2 | 1s | 1s |
 | 3 | 2s | 3s |
 | 4 | 4s | 7s |
-| 5 | 8s | 15s |
 | Max | 30s | - |
 
 **Retry scope.** Only idempotent operations are retried automatically (`GET`, `HEAD`, `PUT`, `DELETE`, and any call that carries an idempotency key the receiver honors, such as a webhook delivery id). A non-idempotent `POST` (an email send, a notification delivery without a delivery id) is retried only when the request provably never reached the peer (DNS failure, connection refused, TLS failure before the request is written); a timeout or reset after the request was sent is never retried blindly, because the effect may already have happened. **One retry set everywhere.** A failure is retried only when it is a network error (DNS failure, connection refused or reset before a response, TLS failure, timeout) or the HTTP status `408`, `429`, `502`, `503` or `504`; every other status is final (no other 4xx, no `500`, no `501`). This set governs the retries inside one call; a scheduled task that runs again after a failure is a new call under the task's own policy ("Retry Policy"). Client and server alike make 3 retries (at most 4 attempts) from a 1 second base; both are fixed values, not keys. The wait before retry n is the base times 2^(n-1), capped at 30 seconds, with jitter (a random wait between half and the full computed value). A `Retry-After` header (seconds or an HTTP date) replaces the computed wait; a wait that would pass the context deadline ends the call at once with the last error. The retry helper never parses error text: the caller returns an error type that carries the status and the parsed `Retry-After` (`HTTPStatusError{Status, RetryAfter}` found with `errors.As` in Go; the `is_retryable` and `retry_after` methods of the `IsRetryable` trait in Rust). The webhook failure rules below keep their own longer schedule over this set plus every `5xx`.
@@ -14117,7 +14124,7 @@ See **PART 12: SERVER CONFIGURATION, HEALTH & VERSIONING** for full Valkey/Redis
 | `{type}:{id}` | `user:123` | Single resource |
 | `{type}:{id}:{field}` | `user:123:sessions` | Resource sub-field |
 | `{type}:list:{filter}` | `jokes:list:category=puns` | Filtered list |
-| `{scope}:{type}:{id}` | `org:42:settings` | Scoped resource |
+| `{scope}:{type}:{id}` | `owner:42:settings` | Scoped resource |
 | `rate:{type}:{key}` | `rate:api:192.168.1.1` | Rate limiting |
 | `lock:{resource}` | `lock:backup` | Distributed locks |
 
@@ -14136,7 +14143,7 @@ See **PART 12: SERVER CONFIGURATION, HEALTH & VERSIONING** for full Valkey/Redis
 | User profile | 5 minutes | Balance freshness and load |
 | Configuration | 1 minute | Quick propagation of changes |
 | Static content hash | 24 hours | Immutable content |
-| GeoIP data | 7 days | The weekly update refreshes it; it is stale (health `degraded`) only after 21 days without an update (PART 19) |
+| GeoIP data | 7 days | The weekly update refreshes it; it is stale (health `degraded`) only after 21 days without an update (PART 18) |
 | Blocklist | 1 hour | Security updates |
 | Page cache | 5 minutes | Dynamic content |
 | API response cache | 30 seconds | Frequently changing data |
@@ -14187,7 +14194,7 @@ func GetUserWithVersion(ctx context.Context, userID int, version int) (*User, er
 |--------------|---------------------|-------------|
 | Static assets with matching `?v=` build stamp | `public, max-age=31536000, immutable` | 1 year — URL changes every release, so this can never go stale |
 | Static assets without / with mismatched `?v=` | `no-cache` + `ETag` | Always revalidated — never trusted across updates |
-| HTML pages (public) | `no-store` | Always fetch fresh; an authenticated page overrides this with the row below. The service worker's Cache API copy is separate from the HTTP cache and follows "Offline copies are for public pages only" (PART 16) |
+| HTML pages (public) | `no-store` | Always fetch fresh; an authenticated page overrides this with the row below. The service worker's Cache API copy is separate from the HTTP cache and follows "Offline copies are for public pages only" (PART 15) |
 | `/sw.js` and `/manifest.json` | `no-cache` + `ETag` | Browser must see the new service worker on its next update check — never immutable |
 | API responses (public) | `public, max-age=30` | The API response cache TTL (30 seconds, "Cache TTL Defaults"), so the header and the server-side cache never disagree. Only a response that the "API response cache scope" admits carries it (a public read that is identical for every visitor) |
 | API responses (every other) | `private, no-store` | User-specific data, and every public response that is not identical for every visitor (the health endpoints carry per-request values such as `uptime` and `timestamp`) |
@@ -14262,12 +14269,18 @@ the stale client and evicts its caches in one response.
 
 ```go
 func versionPurge(w http.ResponseWriter, r *http.Request) {
+    dest, mode := r.Header.Get("Sec-Fetch-Dest"), r.Header.Get("Sec-Fetch-Mode")
+    // Top-level documents only; absent headers mean an old browser
+    if r.Method == http.MethodHead || (dest != "" && dest != "document") || (mode != "" && mode != "navigate") {
+        return
+    }
     stamp := buildinfo.AssetStamp()
     if c, err := r.Cookie("{project_name}_build"); err == nil && c.Value != stamp {
         w.Header().Set("Clear-Site-Data", `"cache", "storage"`)
     }
     http.SetCookie(w, &http.Cookie{
         Name: "{project_name}_build", Value: stamp, Path: "/",
+        MaxAge: 31536000, Secure: true, SameSite: http.SameSiteLaxMode,
     })
 }
 ```
@@ -14280,7 +14293,7 @@ Called from the HTML middleware only, and only for a successful (2xx) top-level 
 |------|--------|
 | **Top-level documents only** | The build-stamp cookie is compared and refreshed in these cases only, so an error response never refreshes the cookie and a stale client still receives the purge on its next successful navigation. Emit the header only when `Sec-Fetch-Dest: document` and `Sec-Fetch-Mode: navigate` (or those headers are absent on an old browser) - never for iframes, prefetch, XHR/fetch, `HEAD`, redirects (3xx) or error responses (4xx/5xx) |
 | **No IndexedDB dependency** | The app MUST NOT hold long-lived IndexedDB connections open (the `storage` wipe blocks on them); open, use and close per operation |
-| **Client watchdog** | `app.js` starts a 10 s boot timer (cleared when the first render completes). On expiry, and at most once per tab (`sessionStorage` flag `{project_name}_recovered`), it unregisters every service worker, deletes every Cache API cache and reloads. A second expiry replaces the page body with an error panel that `app.js` builds itself (no network, no cache, no static file): the translated strings the page stores for the worker's offline page (PART 16: `title`, `heading`, `message` and `reload`, the label of the reload link), with the English defaults only before any were stored; it never loops |
+| **Client watchdog** | `app.js` starts a 10 s boot timer (cleared when the first render completes). On expiry, and at most once per tab (`sessionStorage` flag `{project_name}_recovered`), it unregisters every service worker, deletes every Cache API cache and reloads. A second expiry replaces the page body with an error panel that `app.js` builds itself (no network, no cache, no static file): the translated strings the page stores for the worker's offline page (PART 15: `title`, `heading`, `message` and `reload`, the label of the reload link), with the English defaults only before any were stored; it never loops |
 | **Never a dependency** | The page works with the purge header ignored: HTML is `no-store`, assets are stamped, so a missed purge costs one revalidation, never a stuck page |
 
 ### Cache Warming
@@ -14330,7 +14343,7 @@ Core table names and stores are listed in **Full Database Schema Summary** (PART
 
 | Table group | Created when | Defined in |
 |-------------|--------------|------------|
-| Core server (`server.db`): `rate_limits`, `audit_log`, `app_secrets`, `learned_origins`, `scheduler_tasks`, `scheduler_history`, `update_check_state`, `backups`, `owners`, `api_tokens`, `health_request_totals`, `health_request_buckets`, `security_pgp_key_metadata` | Always | PART 8 / PART 10 / PART 11 / PART 13 |
+| Core server (`server.db`): `rate_limits`, `audit_log`, `app_secrets`, `server_state`, `ip_blocks`, `learned_origins`, `scheduler_tasks`, `scheduler_history`, `update_check_state`, `backups`, `owners`, `api_tokens`, `health_request_totals`, `health_request_buckets`, `security_pgp_key_metadata` | Always | PART 8 / PART 10 / PART 11 / PART 13 |
 | Core user (`users.db`): `system_users` | Always | PART 8 |
 | Admin panel tables (admin sessions, panel state) | Project implements the admin panel | PART 28 |
 
@@ -14383,7 +14396,7 @@ var createTables = []string{
 // Phase 2 statements - each runs once and a repeat is ignored by isColumnExistsError
 var addColumns = []string{
     // Example: a column introduced after the reset cutoff
-    `ALTER TABLE users ADD COLUMN org_visibility INTEGER NOT NULL DEFAULT 1`,
+    `ALTER TABLE users ADD COLUMN visibility INTEGER NOT NULL DEFAULT 1`,
 }
 
 // Phase 3 statements - each is idempotent through IF NOT EXISTS
@@ -14525,7 +14538,7 @@ SQLite allows ONE writer at a time. Without the rules below, concurrent requests
 | Writes only through `Write` | Every INSERT, UPDATE, DELETE, DDL and every transaction that may write goes through `Write`. A read-then-write flow runs entirely inside ONE `Write` transaction; it never reads on `readDB` and then writes |
 | Short transactions | A write transaction holds no network call, email send, file I/O, sleep or user callback. Target under 100 ms; `Write` defaults to a 10 s context deadline; only the startup schema step and the other explicitly documented 5-minute atomic operations call `WriteWithTimeout(ctx, 5*time.Minute, fn)`, which uses the same writer and retry path. The two operations the specification requires to be ONE atomic transaction, owner privacy deletion and PGP key rotation re-encryption (PART 11), are explicit exceptions to this target and to the batch limit below: each runs as one transaction under a dedicated 5-minute deadline, bounded by the owner's own rows or the stored reports, and keeps its crash-recovery marker inside the same transaction |
 | Rows are closed first | Rows from a query are fully read and closed before a write in the same flow: collect the ids, close, then write. A cursor held open across a write is a defect |
-| Batches | Cleanup, retention, audit purge and import work in batches of at most 500 rows per transaction, with a short yield between batches (the scheduler tasks of PART 19). `VACUUM` runs only from a maintenance task on the write handle, never inside a transaction and never during a request |
+| Batches | Cleanup, retention, audit purge and import work in batches of at most 500 rows per transaction, with a short yield between batches (the scheduler tasks of PART 17). `VACUUM` runs only from a maintenance task on the write handle, never inside a transaction and never during a request |
 | Hot counters | Rate-limit counters, request metrics, session `last_used` and other per-request bookkeeping are NOT written per request. They live in memory and one goroutine flushes them every 30 s and on shutdown, in one transaction per database file (a single transaction cannot span `server.db` and `users.db`): a failed flush of one file leaves its counters in memory for the next flush and never blocks or rolls back the other. `last_used` (a token's `last_used_at`, and a session's where the template has sessions) is updated only when the stored value is older than 60 seconds and then reaches the database with the next flush, so a token or session is written at most once a minute |
 | Retry | `Write` makes at most 5 attempts (the first one and 4 retries) on a busy or locked error (`SQLITE_BUSY`, `SQLITE_LOCKED` and their extended codes) with exponential backoff (25 ms base, doubled each time) plus jitter, always inside the context deadline. A callback is never retried after its commit succeeded |
 | One process | Only the server process writes the file. A CLI or `--maintenance` command that runs while the server is up uses the same store helper (same pragmas, same busy timeout, short transactions). A second server instance is refused by the PID check; `--maintenance restore` requires the server to be stopped (the WebUI and API restore run the same flow inside the running server, see "Restore Behavior"; they exist only when PART 28 is implemented, and without it restore is CLI only). A CLI or `--maintenance` command started as root drops to `{internal_name}:{internal_name}` (after creating any missing directory and repairing ownership as start steps 8b-8d do) BEFORE it opens the database or writes any app file, so no `-wal`, `-shm`, database, backup, key or `secrets.yml` file is ever left owned by root (the ONE exception is the step that replaces the installed binary, `--update yes` and the install step of `--maintenance update`: it stays root because replacing the binary needs it, and it touches only the binary path and its temporary sibling; every other update command, `--update check` and `--update branch` included, drops to the service user like any other command before it writes update state or `server.yml`): such a file makes every write of the server fail with `attempt to write a readonly database` (or a permission error) until the next start repairs it |
@@ -14851,7 +14864,7 @@ For SQLite this retry lives in the `Write` helper of "SQLite Concurrency Contrac
 | Specific internal IPs / hostnames (`db.internal.lan`, `10.0.0.5`, `192.168.1.5`) | Network topology + lateral-movement aid. |
 | API tokens, session tokens, CSRF tokens of any user | Direct credential exposure. |
 | PGP private keys, signing material | Direct credential exposure. |
-| Other users' email addresses, real names, phone numbers | PII / GDPR. The user's own profile follows `privacy.profile_*_public` config. |
+| Other users' email addresses, real names, phone numbers | PII / GDPR. |
 | Other users' session activity, IP, last-seen | PII / privacy. |
 | Filesystem paths from build output, log paths, config paths | Source-tree disclosure. |
 | Account-existence signals — "token valid vs not" / "resource found vs not" | Enumeration. |
@@ -14955,7 +14968,7 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 | **Opaque resource IDs** | Resource IDs exposed in URLs, JSON bodies, or logs MUST be opaque — UUID v4 (random) or UUID v7 (time-ordered for indexable workloads). NEVER expose sequential integer primary keys (`/users/1`, `/users/2`, ...) in any public-facing surface; they enable trivial enumeration and IDOR. Internal DB primary keys may remain `BIGSERIAL` for performance, but all external identifiers go through an opaque ID column, except in a table whose schema in this specification defines `id` itself as the UUID (`owners`, `api_tokens`): there `id` is the one public identifier and no integer key exists. |
 | **No credential echo** | Never include a submitted password, raw token, or full-token hash in an error response, log, or audit event. For token correlation only, `token_prefix_sha256[:8]` is the explicitly permitted truncated hash of the stored token prefix; treat it as a pseudonymous identifier, never as a credential or authentication input. |
 
-**Response-time floor.** Covered endpoints: login (every method that checks a password, token or code), password forgot and reset, username forgot, account activation and invite-token checks, email verification, registration, and any other endpoint whose answer would differ by whether an account or resource exists. A covered response is measured from the moment the request was read, on a monotonic clock, and delayed (a sleep, never a busy wait) until at least 100 ms have elapsed; a response already slower than 100 ms is never delayed further, and the floor is a constant, not a setting. Parity is judged between the outcomes of ONE endpoint (a client chooses the endpoint, so no outcome of another endpoint is a comparison): an endpoint whose natural work exceeds the floor, such as a login that always runs the Argon2id verification, stays equal across its outcomes because every outcome performs that same work, and an endpoint that does no slow work (a bearer or invite-token check) is lifted to the floor by the padding. The expensive work is NOT skipped for a missing account: a login for an unknown identifier verifies the submitted password against a fixed dummy Argon2id hash with the same parameters, so the slow path runs either way and the floor only absorbs the remainder. The work after the credential check is part of that same natural work: a success writes its token or session row and a failure writes its failed-attempt row, each ONE short write transaction of one row (an insert or an upsert) with no other I/O, so the two outcomes differ by one comparable write and the 25 ms bound below is the test that they do. A rate-limited request (`429`) is not padded. Testable bound: against an idle server, 200 alternating requests of each outcome (known and unknown account, correct and wrong credential, valid and invalid token) must each have a median latency of at least 100 ms, and the medians of any two outcomes OF THE SAME ENDPOINT must differ by at most 25 ms (outcomes of different endpoints are not compared); this test belongs to the security test suite.
+**Response-time floor.** Covered endpoints: login (every method that checks a token or code), setup-token checks, and any other endpoint whose answer would differ by whether a resource exists. A covered response is measured from the moment the request was read, on a monotonic clock, and delayed (a sleep, never a busy wait) until at least 100 ms have elapsed; a response already slower than 100 ms is never delayed further, and the floor is a constant, not a setting. Parity is judged between the outcomes of ONE endpoint (a client chooses the endpoint, so no outcome of another endpoint is a comparison): an endpoint whose natural work exceeds the floor, such as a login that always runs the Argon2id verification, stays equal across its outcomes because every outcome performs that same work, and an endpoint that does no slow work (a bearer or invite-token check) is lifted to the floor by the padding. The expensive work is NOT skipped for a missing account: a login for an unknown identifier verifies the submitted password against a fixed dummy Argon2id hash with the same parameters, so the slow path runs either way and the floor only absorbs the remainder. The work after the credential check is part of that same natural work: a success writes its token or session row and a failure writes its failed-attempt row, each ONE short write transaction of one row (an insert or an upsert) with no other I/O, so the two outcomes differ by one comparable write and the 25 ms bound below is the test that they do. A rate-limited request (`429`) is not padded. Testable bound: against an idle server, 200 alternating requests of each outcome (known and unknown account, correct and wrong credential, valid and invalid token) must each have a median latency of at least 100 ms, and the medians of any two outcomes OF THE SAME ENDPOINT must differ by at most 25 ms (outcomes of different endpoints are not compared); this test belongs to the security test suite.
 
 ### Output Sanitization Pipeline
 
@@ -14965,8 +14978,8 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 |-------|--------|
 | 1. Allow-list fields | Marshal only fields explicitly tagged for the response shape. Drop any field not in the allow-list. (Defense against accidentally adding a sensitive field to a struct returned by a public handler.) |
 | 2. Redact known-sensitive query params | URL fields in the response body (and logged URLs): drop or hash query params named `token`, `session`, `code`, `key`, `password`, `secret`, `auth`, `pwd`, `api_key`, `apikey`, `access_token`, `refresh_token`. Match case-insensitive. |
-| 3. Strip internal IPs / paths | Regex-detect `10\.|172\.(1[6-9]\|2[0-9]\|3[01])\.|192\.168\.|127\.|169\.254\.` and filesystem paths in any string field; replace with `[redacted]`. An application-relative route the server itself sends for navigation (`redirect`, the SAML `redirect_url`) is not a filesystem path and is never redacted. |
-| 4. Truncate | Strings to 256 chars (URLs), 200 chars (messages, samples), 2KB (stacks); the one exception is a protocol redirect URL the server itself builds (the SAML `redirect_url`), returned whole and not query-redacted. Long fields are a leakage and DOS risk. |
+| 3. Strip internal IPs / paths | Regex-detect `10\.|172\.(1[6-9]\|2[0-9]\|3[01])\.|192\.168\.|127\.|169\.254\.` and filesystem paths in any string field; replace with `[redacted]`. An application-relative route the server itself sends for navigation (`redirect`) is not a filesystem path and is never redacted. |
+| 4. Truncate | Strings to 256 chars (URLs), 200 chars (messages, samples), 2KB (stacks). Long fields are a leakage and DOS risk. |
 | 5. Strip dev-only fields | In production mode, drop fields tagged `dev_only:"true"` (e.g., `_debug`, `_internal_id`). Dev mode keeps them for troubleshooting. |
 | 6. Constant-time finalize | For write endpoints and sensitive operations, pad response time to a fixed minimum (e.g., 100ms) so success/fail timing doesn't leak internal state. |
 
@@ -14981,7 +14994,6 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 | User-supplied HTML | Do NOT render inline by default. Show escaped source or a sanitized preview only for explicitly approved operator-controlled (`server.yml`) customization fields. | Force `Content-Disposition: attachment` unless the content was sanitized for a very narrow allow-list use case. | User HTML is executable content in a browser origin. Treat it as dangerous. |
 | SVG / XML / other browser-active text | Never inline untrusted SVG/XML in templates, `<img src="data:...">`, or same-origin previews. | Force attachment or convert to a safe raster/text representation before display. | SVG can execute scripts, external loads, and event handlers. |
 | Binary/file downloads | Serve with exact `Content-Type`, `X-Content-Type-Options: nosniff`, and explicit allow-listing. | For user-controlled active MIME types (`text/html`, `application/xhtml+xml`, `image/svg+xml`, `text/xml`, `application/xml`), force `Content-Disposition: attachment`. | Browsers must not be allowed to "helpfully" execute uploaded content. |
-| SAML SP metadata (server-generated) | Never rendered in a page. | `Content-Type: application/samlmetadata+xml; charset=utf-8` (the registered SAML metadata media type) with `X-Content-Type-Options: nosniff`, on both `GET /server/auth/saml/{provider}/metadata` and the admin provider-metadata download; the public route is served inline, the admin download adds `Content-Disposition: attachment; filename="{provider}-sp-metadata.xml"`. | The document is generated by the server, never user content, so the active-type rule above does not apply; it is never sent as `text/xml` or `application/xml`. |
 
 **Non-negotiable rules:**
 1. **NEVER** cast user-controlled file content to `template.HTML`.
@@ -15038,7 +15050,6 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 | CSP on by default with sensible per-directive allow-list | "Just works" for typical apps; auto-detects own domain (PART 11 → CSP) |
 | CORS on by default, credential-aware | "Just works" for public APIs and authenticated apps (PART 15 → CORS) |
 | Rate limit on by default | Per-IP + per-identifier on auth endpoints; configurable but non-zero by default |
-| Argon2id for passwords | No bcrypt/MD5/SHA-* options — secure algorithm not negotiable |
 | Operator token (`server.operator_token`) defined in `secrets.yml` | No hardcoded default credentials shipped in binary |
 | `--debug` / `DEBUG=true` requires explicit opt-in | Debug endpoints disabled in production by default (PART 4) |
 | Errors return canonical generic messages | Stack traces only in `debug.log`, never in HTTP response (PART 5) |
@@ -15081,7 +15092,7 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 
 ### Secure-by-Design Rule for Internet-Facing Servers
 
-- These applications are servers first. Unless the user explicitly says otherwise, AI MUST treat them as internet-facing and hostile-traffic-exposed by default
+- Unless the user explicitly says otherwise, AI MUST treat the server persona as internet-facing and hostile-traffic-exposed by default
 - Usability work MUST make the secure path easier; it MUST NOT make the secure path weaker
 - If a security feature feels painful, solve it with:
   - automatic safe defaults
@@ -15166,7 +15177,7 @@ The root secret all other derived material hangs off. Without it, in-flight HMAC
 
 | Key | Length | Storage | Purpose | Rotation |
 |-----|--------|---------|---------|----------|
-| `security.encryption_key` | 32 bytes (AES-256-GCM), written as standard base64 (RFC 4648 section 4, `+/` alphabet, `=` padding: 44 characters); a value that does not decode to exactly 32 bytes is invalid | `secrets.yml` (auto-generated on first run) | At-rest encryption for ALL sensitive server data: API token hashes, and any future at-rest encrypted data. | Manual via `--maintenance secret rotate encryption_key` (PART 11 → "Secret Rotation"). Sensitive-operation flow (PART 5 → "Sensitive Operations"): require a typed confirmation and, when the run is authorized by `server.operator_token`, re-prompt for it (a run as root is not asked for the token), log to `audit.log` as `security.encryption_key_rotated`. 30-day grace for in-flight encrypted data. |
+| `security.encryption_key` | 32 bytes (AES-256-GCM), written as standard base64 (RFC 4648 section 4, `+/` alphabet, `=` padding: 44 characters); a value that does not decode to exactly 32 bytes is invalid | `secrets.yml` (auto-generated on first run) | At-rest encryption for ALL sensitive server data: the `token_enc` copies of owner and linked tokens, and any future at-rest encrypted data. | Manual via `--maintenance secret rotate encryption_key` (PART 11 → "Secret Rotation"). Sensitive-operation flow (PART 5 → "Sensitive Operations"): require a typed confirmation and, when the run is authorized by `server.operator_token`, re-prompt for it (a run as root is not asked for the token), log to `audit.log` as `security.encryption_key_rotated`. 30-day grace for in-flight encrypted data. |
 
 ### Secret Rotation (`--maintenance secret` / `server.operator_token`)
 
@@ -15337,7 +15348,7 @@ web:
 
 **`Sec-GPC` is the load-bearing one.** While `web.headers.honor_gpc` is `true` (the default, and the value a declared compliance profile pre-fills at first run), the binary MUST honor every received `Sec-GPC: 1` without further qualification; `false` is the operator's explicit, post-setup override of the whole behavior (nothing below applies, no `compliance.gpc_honored` event is written), and the operator carries the compliance consequence. When honored and received, the binary MUST:
 1. Set the request's `gpc_opt_out=true` flag throughout the request lifecycle.
-2. Skip personalization, behavioral analytics, and any cookie not strictly required (the theme and language preference cookies are not strictly required, so they are not set until the visitor explicitly accepts them, and that includes the preference import and the API save: PART 16 sync contract, rule 18).
+2. Skip personalization, behavioral analytics, and any cookie not strictly required (the theme and language preference cookies are not strictly required, so they are not set until the visitor explicitly accepts them, and that includes the preference import and the API save: PART 15 sync contract, rule 18).
 3. Surface in the audit log so the compliance officer can prove honoring.
 4. Echo back a `Sec-GPC` notice on the privacy/preferences page indicating the signal was received.
 
@@ -15349,7 +15360,7 @@ web:
 
 | Header | Validated on | Reject if |
 |--------|--------------|-----------|
-| `Sec-Fetch-Site` | POST/PUT/PATCH/DELETE | `cross-site` AND frontend route (never `/api/**` or a compatibility-layer route) AND no Bearer token AND path is neither a SAML ACS or SLO endpoint nor a cross-site callback IDEA.md declares |
+| `Sec-Fetch-Site` | POST/PUT/PATCH/DELETE | `cross-site` AND frontend route (never `/api/**` or a compatibility-layer route) AND no Bearer token AND path is not a cross-site callback IDEA.md declares |
 | `Sec-Fetch-Dest` | every frontend page | `iframe` or `frame` on a page whose effective CSP `frame-ancestors` is `'none'` (every other page leaves framing to the browser's `frame-ancestors` enforcement) |
 
 **Why a separate layer when CSRF tokens already exist:** CSRF tokens defend against cross-origin form POSTs from attacker-controlled pages. `Sec-Fetch-Site=cross-site` catches the same class earlier (before token validation runs), and also catches subresource fetches that don't carry tokens. Both layers stay enabled — see PART 11 → "Public Endpoint Safety Principle" → defense in depth.
@@ -15380,7 +15391,7 @@ Server-Timing: db;dur=12.4, render;dur=3.1, total;dur=18.7
 
 **Production: header is NEVER emitted.** Server-Timing leaks internal subsystem latency (DB, cache, third-party calls) — Tier 3 information per the Public Endpoint Safety Principle (PART 11).
 
-**Debug mode (`--debug` / `DEBUG=true`):** emitted on every response while `web.headers.server_timing` is `true` (with `false` it is never emitted). Useful for in-browser DevTools "Network" panel timing breakdown. The Output Sanitization Pipeline (PART 11) strips it in production by tag.
+**Debug mode (`--debug` / `DEBUG=true`):** Server-Timing is emitted in debug mode only, on every response. Useful for in-browser DevTools "Network" panel timing breakdown. The Output Sanitization Pipeline (PART 11) strips it in production by tag.
 
 ## IDEA.md → Header Tightening Auto-Map
 
@@ -15393,7 +15404,7 @@ Server-Timing: db;dur=12.4, render;dur=3.1, total;dur=18.7
 | `IDEA.md` declares | Headers auto-tightened |
 |--------------------|------------------------|
 | `audience: children` OR `compliance: coppa` | COOP=`same-origin`, CORP=`same-site`, `web.headers.honor_gpc=true`, `clear_site_data.reload_tabs=true`, Permissions-Policy locks all sensors/camera/mic/geo to `()`, Referrer-Policy=`no-referrer` |
-| `compliance: hipaa` OR `data_class: phi` | CORP=`same-origin`, `server_timing_in_debug_only=true` (already default), Cache-Control=`no-store, no-cache` on PHI endpoints (PART 13), `web.headers.honor_gpc=true` |
+| `compliance: hipaa` OR `data_class: phi` | CORP=`same-origin`, Cache-Control=`no-store, no-cache` on PHI endpoints (PART 13), `web.headers.honor_gpc=true` |
 | `compliance: pci-dss` OR `data_class: cardholder` | COEP=`require-corp`, COOP=`same-origin`, frame-ancestors=`'none'` on payment pages, Referrer-Policy=`no-referrer`, X-Frame-Options=`DENY` on payment pages |
 | `compliance: gdpr` OR `compliance: ccpa` OR `compliance: ukgdpr` OR `compliance: lgpd` | `web.headers.honor_gpc=true`, `clear_site_data.consent_withdrawal=true` (already default), Referrer-Policy=`strict-origin-when-cross-origin` (already default) |
 | `compliance: glba` OR `audience: financial` | as PCI-DSS + Referrer-Policy=`no-referrer`, COOP=`same-origin-allow-popups` (preserves OAuth/SSO pop-ups) |
@@ -15494,7 +15505,7 @@ report-uri /api/{api_version}/server/reports/csp
 |-----------|---------|--------|
 | `default-src` | `'self'` | Strict baseline; all unset directives fall back here. |
 | `script-src` | `'self'` | All JS lives in external files under `static/js/` (`app.js` and the declared scoped files) — no inline scripts (the `application/ld+json` block is data that is never executed) and no inline handlers — so `'self'` costs nothing and blocks every injected `<script>`, inline or cross-origin. |
-| `style-src` | `'self' 'unsafe-inline'` | Application code NEVER emits inline `style=""` attributes or `<style>` blocks (all CSS lives in static files, PART 16); the one runtime exception is a CSSOM custom-property write, `--btn-hold-width` ("Submit Button Behavior"), which adds no `style` attribute to server-rendered markup. `'unsafe-inline'` stays in `style-src` only as a tolerance for styles injected by third parties (browser extensions, embedded widgets); it is not permission for application code, and the frontend tests assert that rendered pages contain no inline styles. |
+| `style-src` | `'self' 'unsafe-inline'` | Application code NEVER emits inline `style=""` attributes or `<style>` blocks (all CSS lives in static files, PART 15); the one runtime exception is a CSSOM custom-property write, `--btn-hold-width` ("Submit Button Behavior"), which adds no `style` attribute to server-rendered markup. `'unsafe-inline'` stays in `style-src` only as a tolerance for styles injected by third parties (browser extensions, embedded widgets); it is not permission for application code, and the frontend tests assert that rendered pages contain no inline styles. |
 | `img-src` | `'self' data: blob: https:` | `data:` for inline icons/SVG, `blob:` for client-side generated previews, `https:` so user avatars / CDN images / OG embeds work without per-host config. (HTTP images explicitly excluded — TLS only.) |
 | `font-src` | `'self' data: https:` | Web fonts (Google Fonts, FontAwesome CDN, custom CDNs) work without per-host config. HTTPS only, plus `data:` for a vendored stylesheet that embeds its fonts as `data:` URLs. |
 | `connect-src` | `'self' {learned_origins}` | XHR/fetch/EventSource/WebSocket. `{learned_origins}` = DOMAIN env entries + reverse-proxy-detected hosts (same source as CORS — see PART 15 → "CORS Allow-list Resolution Order"). |
@@ -15504,7 +15515,7 @@ report-uri /api/{api_version}/server/reports/csp
 | `frame-src` | `'self'` | iframes from own host only by default. A project that embeds a declared third party (a video player, a payment frame) adds that host in code; there is no operator setting. |
 | `frame-ancestors` | `'self'` | Matches the fixed `X-Frame-Options: SAMEORIGIN` policy. Domain aliases and reverse-proxy hosts are not frame ancestors; both headers stay set for legacy browser compatibility. |
 | `base-uri` | `'self'` | Prevents `<base>` tag injection redirecting relative URLs. |
-| `form-action` | `'self'` | Forms can only submit back to the app. The configured OAuth providers are added automatically. |
+| `form-action` | `'self'` | Forms can only submit back to the app. |
 | `object-src` | `'none'` | Blocks `<object>`, `<embed>`, `<applet>` — legacy plugin attack surface. |
 | `upgrade-insecure-requests` | when HTTPS | Sent only when the effective request is HTTPS; browsers then upgrade `http://` references to `https://`, eliminating mixed-content warnings. Omitted on plain HTTP |
 | `report-to` | `default` group | Included only when a safe absolute origin resolves and the `Report-To` group is emitted. |
@@ -15692,7 +15703,7 @@ func extractContextFromPath(path string) (*Context, error) {
 
 | Tier | Entries | Rule |
 |------|---------|------|
-| **Required** (every project, no toggle) | `security.txt`, `llms.txt` | Always served; never disabled by config; an operator file in `{data_dir}/web/.well-known/` may replace the generated body of the SAME entry for clearnet requests, but the entry itself cannot be turned off |
+| **Required** (every project, no toggle) | `security.txt`, `llms.txt` | Always served; never disabled by config; an operator file in `{data_dir}/web/.well-known/` may replace the generated body of the SAME entry, but the entry itself cannot be turned off |
 | **Feature-gated** (exists automatically with its feature) | `pgp-key.asc` and `acme-challenge/{token}` | Present exactly while the feature exists and `404` otherwise; there is no separate toggle, because the feature IS the toggle |
 | **Optional** (present when defined) | `webfinger`, `nodeinfo`, `openid-configuration`, `oauth-protected-resource`, `oauth-authorization-server`, `assetlinks.json`, `apple-app-site-association`, `mta-sts.txt`, `gpc.json`, `openpgpkey/`, `est/`, `autoconfig/mail/config-v1.1.xml`, `host-meta` | Present only when the matching feature is defined in `IDEA.md` or project config (Optional-entry rule); there is no runtime switch: once present it is always served, and a project that does not define the feature has no such route (it answers `404` like any unknown entry) |
 
@@ -15751,7 +15762,7 @@ Files can be served from:
 3. Embedded files in binary for file-backed entries the project implements only
 4. Dynamically generated config-backed content (for example `security.txt`, `pgp-key.asc`, or generated JSON discovery files)
 
-**Serving-order rule:** a file in `{data_dir}/web/.well-known/` may override an embedded default for the SAME implemented entry, but it MUST NOT override protocol-owned dynamic handlers such as `/.well-known/acme-challenge/{token}`. An operator `security.txt` file replaces the CLEARNET body only:
+**Serving-order rule:** a file in `{data_dir}/web/.well-known/` may override an embedded default for the SAME implemented entry, but it MUST NOT override protocol-owned dynamic handlers such as `/.well-known/acme-challenge/{token}`. An operator `security.txt` file replaces the generated body.
 
 ### Adding New Well-Known Entries
 
@@ -15810,7 +15821,7 @@ web:
     report_url: "https://github.com/{project_org}/{project_name}/security/advisories/new"
     # The secondary/CC contact email is `contact.security.email` (PART 12, Contact Configuration); there is no key for it here
     # The security PGP public key is served at /.well-known/pgp-key.asc and as the Encryption: line of security.txt for as long as a keypair exists; there is no switch
-    # Keyservers the public key is published to: a list of bare host names (no scheme or path), validated at load; [] publishes nowhere. An ordinary key: in the config files on a single instance, shared through `srv_config` in Cluster Mode like every other key
+    # Keyservers the public key is published to: a list of bare host names (no scheme or path), validated at load; [] publishes nowhere. An ordinary key: in the config files, like every other key
     keyservers:
       - keys.openpgp.org
     # Disclosure policy page body (Markdown); empty uses the built-in default safe-harbor text
@@ -15869,7 +15880,7 @@ Security: {security_contact}
 
 **`custom_sections` shape and rendering.** Each item is `{ title, content }`: `title` is 1–80 characters, `content` is Markdown of at most 4096 characters. The sections follow the generated ones in list order, each as `## {title}` followed by its content. Content is rendered as Markdown text only: HTML tags are escaped, never interpreted, and links are limited to `https://` and relative paths. At most 10 sections; an item that breaks a limit is skipped with one warning.
 
-**Examples are illustrations.** Every `Authentication:` and endpoint line is generated from the project's actual routes and auth contract: the login and user-token lines above appear only when the project has accounts (the optional Multi-User feature); an API project names its owner-token route, and a product with no accounts or no authenticated routes names none (`Authentication: none` when every route is public). The `MCP:` line is never `none`: MCP always requires a Bearer token ("MCP Endpoint"), so it always names the token a client uses: a per-system-user token (`sys_`, "Per-System-User Tokens"), an owner token (`own_`) where the project has owners, or a Server Admin token (`adm_`).
+**Examples are illustrations.** Every `Authentication:` and endpoint line is generated from the project's actual routes and auth contract: a project with owner tokens names its owner-token route, and a product with no authenticated routes names none (`Authentication: none` when every route is public). The `MCP:` line is never `none`: MCP always requires a Bearer token ("MCP Endpoint"), so it always names the token a client uses: a per-system-user token (`sys_`, "Per-System-User Tokens"), an owner token (`own_`) where the project has owners, or a Server Admin token (`adm_`).
 
 **Auto-Generation Rules:**
 - Project name and description from `IDEA.md` or config
@@ -15906,7 +15917,7 @@ Security: {security_contact}
 | Canonical route | `/api/{api_version}/server/mcp` |
 | Aliases | `/api/mcp` and `/mcp` — direct aliases for the current `{api_version}`; the SAME handler mounted at all three paths, never a redirect (see "Unversioned API aliases") |
 | Route class | All three paths, including the root `/mcp` alias, are API-class: never content-negotiated, no User-Agent detection, never HTML or plain text. Every response, including `400`, `403`, `404` and `405`, is JSON (a JSON-RPC error object when the request parsed, otherwise the canonical error body); success is a single `application/json` object, or `text/event-stream` only when the tool being called streams progress AND the client's `Accept` lists `text/event-stream` |
-| Reserved name | `mcp` is in `reservedNames` so no user, org, or project slug can claim `/mcp` |
+| Reserved name | `mcp` is in `reservedNames` so no project slug can claim `/mcp` |
 | Help page | `/server/help/mcp` documents how to connect a client (see "/server/help/mcp"); `/server/help` links to it |
 | Methods | `POST` only. `GET` and `DELETE` → `405 Method Not Allowed` (the server keeps no sessions and opens no standalone stream) |
 | Responses | A single `application/json` object per request; an SSE stream only when a tool needs to stream progress AND the client's `Accept` lists `text/event-stream` (a client that does not accept it gets the one JSON object, the tool's final result without progress). Server-initiated requests are never sent |
@@ -15928,7 +15939,7 @@ Security: {security_contact}
 | No token | **Rejected.** Every MCP request carries `Authorization: Bearer ...`; without a valid token the endpoint answers `401` (with `WWW-Authenticate: Bearer`, PART 8 → "Auth Token Presentation") and a JSON-RPC error, and `tools/list` is never served. The public REST API is different: its ordinary operations work without a token (a route marked Bearer-protected still needs its token), and a token only links what the caller creates to its owner and unlocks MCP |
 | OAuth | Not implemented by this template: MCP authenticates with the static Bearer tokens above, and although the MCP specification makes authorization optional, this template requires a valid Bearer token on every MCP request (`401` otherwise): the specification's option never overrides that rule; `adm_` is for the operator-only tools, and a general client uses the owner (`own_`) or system-user (`sys_`) token the project already issues. If a project implements or enables OAuth, its MCP endpoint MUST then support OAuth as the specification defines it (protected resource metadata at `https://{fqdn}/.well-known/oauth-protected-resource`, built per request with `BuildURL` and served as an optional allowlisted well-known entry that exists only while OAuth is enabled, a `resource_metadata` parameter in the `401` challenge carrying that URL, audience-bound tokens), alongside the static tokens |
 | Authorization | Per tool call, with the caller's token, by the same checks as the matching API endpoint. A token that cannot call an endpoint over REST cannot call its tool |
-| Rate limiting, audit | The same limiters and audit events as the API; the audit entry's top-level `source` field (PART 11 → "Audit Log Format") is `mcp` so MCP traffic is distinguishable |
+| Rate limiting, audit | The same limiters and audit events as the API; the audit entry's `unmapped.source` field (PART 11 → "Audit Log Format") is `mcp` so MCP traffic is distinguishable |
 | Operator-only endpoints | Exposed as tools only to a caller whose token is already operator/admin-scoped; for any other caller they are absent from `tools/list` AND rejected on `tools/call` |
 | MCP clients | Use the user's own `sys_` token for per-user work (it reaches only that OS user's context), or an owner primary/linked token for that owner's resources within its scope. Never hand `server.operator_token` to an MCP client — it is full operator access. No MCP-specific token exists |
 | Token issuance | **Never a tool.** A new owner and its primary token are issued only by an explicit REST API or web-form POST, never inside a tool result: tool results enter the model's context and the provider's logs. An MCP client always starts from a token it was given |
@@ -15999,22 +16010,22 @@ Repo-level (source-code) vulnerabilities are reported through GitHub private vul
 
 ### Security Administration (config file)
 
-**Server security is managed via config file. There are no web routes for server administration.**
+**Server security is managed via config file. Unless the project implements PART 28, there are no web routes for server administration.**
 
 **Security namespaces:**
 
 | Concern | Configuration |
 |---------|---------------|
 | **Disclosure feature** — `security.txt`, security overview and policy pages, GPG keypair | Configured via config file; served by the public routes above |
-| **Runtime defense** — IP blocks, allow-lists, token revocation | Configured via config file; see PART 11 → "IP Block Management" |
-| **`security.txt` content** — `Expires`, keyservers list, languages | `Expires` and the keyservers via `web.security.*`; the `Preferred-Languages` line has no key of its own: it is derived from `i18n.available_languages` ("`Preferred-Languages`" in the security.txt field table) |
+| **Runtime defense** — IP blocks, allow-lists | Configured via config file; see PART 11 → "IP Block Management" |
+| **`security.txt` content** — `Expires`, keyservers list, languages | `Expires` and the keyservers via `web.security_txt.*`; the `Preferred-Languages` line has no key of its own: it is derived from `i18n.available_languages` ("`Preferred-Languages`" in the security.txt field table) |
 | **Disclosure policy page** — `/server/security/policy` body | Configured via `web.security_txt.policy` (Markdown) |
 
 ### GPG Keypair Management (`--maintenance pgp` / `server.operator_token`)
 
 **One project-level GPG keypair. Used to sign a rotated public key with the previous key (see Rotate below), and provide the `Encryption:` line in security.txt and `/.well-known/pgp-key.asc`. It does NOT sign outbound notifications: an email carries no PGP signature, and a webhook is authenticated by its own HMAC ("Outbound webhook signing").**
 
-**Sensitive-action controls:** every export/import/delete attempt requires the authorization above, fresh authentication (admin password for an admin session, token re-prompt when authorized by `server.operator_token`; root is not prompted), action-specific typed confirmation and a reason. Audit both accepted and rejected attempts with action, actor identifier, reason, origin (`local` for CLI; the source IP only while `pci_dss` is on, "Audit Log Format") and outcome; never record key material. Actor identity is the admin id for a web admin, the server-token principal (never the token value) for `server.operator_token`, or the OS uid for root. Limit attempts to five per hour per actor; private-key export has the stricter limit of one per hour per actor. Both limits persist across restarts.
+**Sensitive-action controls:** every export/import/delete attempt requires the authorization above, fresh authentication (token re-prompt when authorized by `server.operator_token`; root is not prompted), action-specific typed confirmation and a reason. Audit both accepted and rejected attempts with action, actor identifier, reason, origin (`local` for CLI; the source IP only while `pci_dss` is on, "Audit Log Format") and outcome; never record key material. Actor identity is the server-token principal (never the token value) for `server.operator_token`, or the OS uid for root. Limit attempts to five per hour per actor; private-key export has the stricter limit of one per hour per actor. Both limits persist across restarts.
 
 **There is no web UI and no admin API route for keypair management. All actions run through the existing `--maintenance` dispatcher (PART 5): `{project_name} --maintenance pgp <action>`, authorized like other sensitive operations (`server.operator_token` OR root). This reuses an existing PART 8 flag — no new flag is added.**
 
@@ -16177,7 +16188,7 @@ logpath  = {log_dir}/security.log
 maxretry = 5
 ```
 
-**Log settings, export, Fail2ban rules and format test (admin API of SERVER and HYBRID projects).** All routes are Server Admin routes (`adm_` token or admin session), JSON in the standard envelope, and every one has an admin page action; a failure is the standard error body.
+**Log settings, export, Fail2ban rules and format test (admin API, only when the project implements PART 28).** All routes are Server Admin routes (`adm_` token or admin session), JSON in the standard envelope, and every one has an admin page action; a failure is the standard error body.
 
 | Route | Contract |
 |-------|----------|
@@ -16269,7 +16280,7 @@ logging:
     retention: 0
 ```
 
-The server, error and debug logs take their line format (`text` or `json`) from the project ("Project-Defined Values"), and so does each declared protocol log `logging.protocol.{service_id}.{log_id}`.
+The server, error and debug logs take their line format (server and debug: `text` or `json`; error: `nginx`, `text` or `json`) from the project ("Project-Defined Values"), and so does each declared protocol log `logging.protocol.{service_id}.{log_id}`.
 
 ### Remote Log Delivery
 
@@ -16439,7 +16450,7 @@ metric:
 ### OCSF Format
 
 ```json
-{"class_uid":3002,"class_name":"Authentication","category_uid":3,"activity_id":1,"type_uid":300201,"time":1736937000123,"time_dt":"2025-01-15T10:30:00.123Z","severity_id":1,"status_id":1,"metadata":{"uid":"01JHZQ8M3K5N7P9R2T4V6W8X0Y","event_code":"admin.login","version":"1.10.0","product":{"name":"{project_name}","vendor_name":"{project_org}","version":"1.0.0"}},"actor":{"user":{"uid":"steward","type":"admin"}},"user":{"uid":"steward","type":"admin"},"service":{"name":"{project_name}"},"unmapped":{"category":"authentication","source":"web","details":{"mfa_used":true},"node_id":"node-1","prev":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}}
+{"class_uid":3002,"class_name":"Authentication","category_uid":3,"activity_id":1,"type_uid":300201,"time":1736937000123,"time_dt":"2025-01-15T10:30:00.123Z","severity_id":1,"status_id":1,"metadata":{"uid":"01JHZQ8M3K5N7P9R2T4V6W8X0Y","event_code":"admin.login","version":"1.10.0","product":{"name":"{project_name}","vendor_name":"{project_org}","version":"1.0.0"}},"actor":{"user":{"uid":"steward","type":"admin"}},"user":{"uid":"steward","type":"admin"},"service":{"name":"{project_name}"},"unmapped":{"category":"authentication","source":"web","details":{"mfa_used":true},"prev":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}}
 ```
 
 | Field | Value |
@@ -16451,11 +16462,11 @@ metric:
 | `metadata.uid` | A raw 26-character ULID (Crockford base32), no prefix |
 | `metadata.event_code` | The event name (`admin.login`) |
 | `metadata.product` | Project name, organization and version |
-| `actor.user.type` | `admin`, `user`, `anonymous` or `system` |
+| `actor.user.type` | `admin`, `user`, `operator`, `anonymous` or `system` |
 | `actor.user.uid` | The account ID; omitted for `system` and `anonymous`, never a placeholder |
 | `actor.user.name` | Only where the event needs it (a failed login's attempted name), masked by the audit rules |
 | `http_request.user_agent` | Only while `logging.audit_log.include_user_agent` is on and the request carried one: control characters removed, cut to 256 bytes at a UTF-8 boundary, never for `system` actors |
-| `unmapped.category`, `.source`, `.details`, `.reason`, `.node_id`, `.target` | The event category, where the action came in (`web`, `api`, `mcp`, `cli`, `scheduler`), event details, the given reason, the cluster node, what was acted on |
+| `unmapped.category`, `.source`, `.details`, `.reason`, `.target` | The event category, where the action came in (`web`, `api`, `mcp`, `cli`, `scheduler`), event details, the given reason, what was acted on |
 | `unmapped.prev` | Lowercase hex SHA-256 of the previous entry's line ("Audit Log Integrity") |
 
 ### CEF Format
@@ -16476,21 +16487,19 @@ A log sent to another host uses RFC 5424 syslog messages, over TLS per RFC 5425.
 
 Every audit event has one OCSF class and activity (`type_uid` = `class_uid` × 100 + `activity_id`). A project event follows the same pattern. With activity `99` (Other), `activity_name` is the event name. An event named in no row below is Application Error (`6008`) when it reports a failure and Entity Management (`3004`) activity `99` otherwise.
 
+The `admin.*` events exist only when the project implements PART 28.
+
 | Class (`class_uid`) | Required object | `activity_id`: events |
 |---|---|---|
-| Authentication (`3002`) | user; service = this application | 1: `admin.login`, `user.login`, `oidc.login`, `ldap.login`, `saml.login`; 2: `admin.logout`, `user.logout`, `oidc.logout`, `oidc.backchannel_logout`, `saml.slo_completed`, `admin.session_expired`, `admin.session_revoked`, `oidc.session_revoked`, `ldap.session_revoked`, `saml.session_revoked`; 99: `saml.slo_initiated`, `oidc.token_refreshed`, `admin.profile_token_adopted`; 1 (failure): `admin.login_failed`, `user.login_failed`, `oidc.login_failed`, `ldap.login_failed`, `saml.login_failed` |
-| Account Change (`3001`) | user | 1: `admin.created`, `user.registered`, `user.created`, `oidc.user_created`, `ldap.user_created`, `saml.user_created`; 2: `admin.enabled`, `user.unsuspended`; 3: `admin.password_changed`, `user.password_changed`; 4: `user.password_reset_requested`, `user.password_reset_completed`, `user.password_reset_sent`; 5: `admin.disabled`, `user.suspended`; 6: `admin.deleted`, `user.deleted`, `compliance.data_deletion_completed`; 9: `ldap.bind_locked`; 10: `admin.mfa_enabled`, `user.mfa_enabled`; 11: `admin.mfa_disabled`, `user.mfa_disabled`; 99: `admin.demoted`, `admin.restore_verified`, `admin.credentials_recovered`, `admin.mfa_recovered`, `admin.passkey_renamed`, `user.email_verified`, `user.external_username_conflict`, `user.external_id_migrated`, `user.recovery_key_used`, `compliance.data_deletion_requested` |
-| User Management (`3007`) | user |  |
-| Role Management (`3008`) | iam_role = the role | 1: `org.role_created`; 2: `org.role_updated`; 3: `org.role_deleted` |
-| Group Management (`3006`) | group = the organization | 6: `org.created`; 5: `org.deleted`; 3: `org.member_joined`; 4: `org.member_removed`, `org.member_left`; 9: `org.settings_updated`, `org.enabled`, `org.disabled`, `org.ownership_transferred`, `org.email_changed`, `org.email_preferences_changed`, `org.billing_updated`; 99: `org.member_invited`, `org.creation_code_issued`, `org.creation_code_revoked` |
-| User Access Management (`3005`) | user | 1: `oidc.admin_granted`, `ldap.admin_granted`, `saml.admin_granted`; 2: `oidc.admin_revoked`, `ldap.admin_revoked`, `saml.admin_revoked`; 3: `user.role_changed`, `org.role_changed` |
-| Entity Management (`3004`) | entity = the thing changed (token, setting, node, block, standard) | 1: `token.created`, `org.token_created`, `agent.task_created`, `security.ip_blocked`, `security.ip_allowlisted`, `config.oidc_provider_added`, `config.ldap_provider_added`, `config.saml_provider_added`, `cluster.token_generated`, `cluster.api_key_set`, `config.secret_generated`; 2: `token.used`; 3: `config.updated`, `config.secret_migrated`, `config.secret_changed`, `config.secret_replaced`, `config.headers_auto_tightened`, `config.smtp_updated`, `config.ssl_updated`, `config.tor_address_regenerated`, `config.branding_updated`, `config.oidc_provider_updated`, `config.ldap_provider_updated`, `config.saml_provider_updated`, `config.saml_sp_cert_regenerated`, `config.admin_groups_updated`, `token.rotated`, `admin.token_regenerated`, `agent.signing_key_rotated`, `security.installation_secret_rotated`, `security.cookie_signing_key_rotated`, `security.encryption_key_rotated`, `security.operator_token_regenerated`, `security.ip_block_extended`, `cluster.mode_changed`, `compliance.consent_updated`, `compliance.gpc_honored`; 4: `security.ip_unblocked`, `security.ip_allowlist_removed`, `config.oidc_provider_removed`, `config.ldap_provider_removed`, `config.saml_provider_removed`, `cluster.api_key_removed`; 6: `cluster.node_joined`; 7: `cluster.node_removed`, `cluster.node_pruned`, `cluster.removed_self_cleanup`; 8: `compliance.standard_enabled`; 9: `compliance.standard_disabled`; 10: `agent.shell_opened`; 11: `agent.shell_closed`, `token.revoked`, `token.expired`, `org.token_revoked`, `agent.signing_key_revoked`, `agent.task_cancelled`, `cluster.node_failed`; 99: `agent.task_finished`, `email.template_test` |
+| Authentication (`3002`) | user; service = this application | 1: `admin.login`; 2: `admin.logout`, `admin.session_expired`, `admin.session_revoked`; 99: `admin.profile_token_adopted`; 1 (failure): `admin.login_failed` |
+| Account Change (`3001`) | user | 1: `admin.created`; 2: `admin.enabled`; 3: `admin.password_changed`; 5: `admin.disabled`; 6: `admin.deleted`, `compliance.data_deletion_completed`; 10: `admin.mfa_enabled`; 11: `admin.mfa_disabled`; 99: `admin.demoted`, `admin.restore_verified`, `admin.credentials_recovered`, `admin.mfa_recovered`, `admin.passkey_renamed` |
+| Entity Management (`3004`) | entity = the thing changed (token, setting, block, standard) | 1: `token.created`, `agent.task_created`, `security.ip_blocked`, `security.ip_allowlisted`, `config.secret_generated`; 2: `token.used`; 3: `config.updated`, `config.secret_migrated`, `config.secret_changed`, `config.secret_replaced`, `config.headers_auto_tightened`, `config.smtp_updated`, `config.ssl_updated`, `config.branding_updated`, `token.rotated`, `admin.token_regenerated`, `agent.signing_key_rotated`, `security.installation_secret_rotated`, `security.cookie_signing_key_rotated`, `security.encryption_key_rotated`, `security.operator_token_regenerated`, `security.ip_block_extended`, `compliance.consent_updated`, `compliance.gpc_honored`; 4: `security.ip_unblocked`, `security.ip_allowlist_removed`; 8: `compliance.standard_enabled`; 9: `compliance.standard_disabled`; 10: `agent.shell_opened`; 11: `agent.shell_closed`, `token.revoked`, `token.expired`, `agent.task_cancelled`; 99: `agent.task_finished`, `email.template_test` |
 | Application Lifecycle (`6002`) | app = this application | 3: `server.started`; 4: `server.stopped`; 5: `server.restart_requested`; 8: `server.updated`, `update.installed`; 99: `db.recovered`, `server.ready`, `server.restarted`, `server.maintenance_entered`, `server.maintenance_exited`, `update.staged`, `update.install_skipped`, `update.rollback_started`, `update.rolled_back` |
 | Detection Finding (`2004`) | finding_info = the rule that fired | 1: `security.rate_limit_exceeded`, `security.country_blocked`, `security.csrf_failure`, `security.audit_chain_broken`, `security.invalid_token`, `security.brute_force_detected`, `security.suspicious_activity`, `security.csp_violation`, `security.browser_report`, `webhook.inbound_rejected`, `config.ssl_expired` |
-| Web Resources Activity (`6001`) | web_resources = what was exported or generated | 1: `compliance.report_generated`, `compliance.breach_report_generated`; 7: `log.exported`, `security.private_key_exported`, `compliance.data_export_requested`, `compliance.data_export_completed` |
+| Web Resources Activity (`6001`) | web_resources = what was exported or generated | 1: `compliance.report_generated`, `compliance.breach_report_generated`; 7: `log.exported`, `security.private_key_exported`, `compliance.data_export_completed` |
 | Scheduled Job Activity (`1006`) | device = this server; job = the task | 6: `scheduler.task_run`, `scheduler.task_manual_run`, `scheduler.task_failed` |
 | File System Activity (`1001`) | device = this server; actor; file | 1: `backup.created`, `backup.failed`, `backup.daily_updated`, `backup.skipped_disk_full`; 3: `backup.restored`, `config.file_changed`; 4: `backup.deleted`, `backup.delete_rejected`, `backup.retention_cleanup`; 2: `backup.verification_failed` |
-| Application Error (`6008`) | no required object | 1: `db.degraded`, `db.sync_conflict`, `server.self_healing_exhausted`, `update.rollback_failed`, `security.decrypt_failed`, `config.reload_rejected`, `cluster.secret_version_drift`, `audit.mirror_failed` |
+| Application Error (`6008`) | no required object | 1: `db.degraded`, `db.sync_conflict`, `server.self_healing_exhausted`, `update.rollback_failed`, `security.decrypt_failed`, `config.reload_rejected`, `audit.mirror_failed` |
 
 ## Severity Levels
 
@@ -16554,6 +16563,8 @@ logging:
 - Or use separate ID field that doesn't expose token value
 
 ## Audit Log
+
+The log viewer exists only when the project implements PART 28; the audit log itself is always written.
 
 | Element | Type | Description |
 |---------|------|-------------|
@@ -16676,11 +16687,7 @@ A standard sets a limit, never a value ("Priority"): an operator may go stricter
 | `logging.audit_log.retention` | at least the matrix minimum, the longest of the enabled standards | every standard |
 | `logging.retention` for the access and security logs | at least `1y`, or the audit minimum when longer | every standard |
 | `session.admin.idle_timeout`, `session.user.idle_timeout` | at most `15m` | HIPAA, SOC2, PCI-DSS, FedRAMP |
-| `security.password.min_length` | at least 12 | HIPAA, SOC2, PCI-DSS, GDPR, ISO27001, FedRAMP |
-| `security.password.require_uppercase`, `.require_number`, `.require_special` | on | HIPAA, SOC2, PCI-DSS |
-| `security.password.max_age` | at most `90d`, not `0` | HIPAA, SOC2, PCI-DSS |
-| `security.password.history` | at least 12 | HIPAA, SOC2, PCI-DSS |
-| `mfa.admin_required`, `mfa.user_required` | on | HIPAA, SOC2, PCI-DSS, FedRAMP |
+| `mfa.admin_required` | on | HIPAA, SOC2, PCI-DSS, FedRAMP |
 | `db.tls.mode`, `db.cache.tls.mode` | at least `require` | every standard except CCPA |
 | `notify.email.smtp.tls.mode` | at least `starttls` | every standard except CCPA |
 | `logging.syslog.transport`, `metric.loki.url` | `tls`, `https` | every standard except CCPA |
@@ -16897,7 +16904,7 @@ In the audit events below, the subject field is one random opaque subject ID, ne
 
 ### Standard Settings, Scores, and Findings
 
-The authenticated server-admin control endpoint is `PATCH /api/{api_version}/server/{admin_path}/compliance/standards` with body `{"standard":"gdpr","enabled":true}` (`enabled` adds the standard to `compliance.standards` or removes it). It accepts exactly one supported standard and boolean value, requires server-admin authorization, and atomically updates the list in the file that supplies `compliance.standards` (PART 5 → "Configuration Files": a drop-in when one sets it, otherwise `server.yml`). Unknown standards or malformed bodies return `422`; an idempotent update succeeds without emitting a change event. `GET /api/{api_version}/server/{admin_path}/compliance/standards` returns every supported standard and its enabled state. A successful state change emits exactly one `compliance.standard_enabled` or `compliance.standard_disabled` event with standard, prior/new state, and actor; it never logs credentials.
+When the project implements PART 28, the authenticated server-admin control endpoint is `PATCH /api/{api_version}/server/{admin_path}/compliance/standards` with body `{"standard":"gdpr","enabled":true}` (`enabled` adds the standard to `compliance.standards` or removes it). It accepts exactly one supported standard and boolean value, requires server-admin authorization, and atomically updates the list in the file that supplies `compliance.standards` (PART 5 → "Configuration Files": a drop-in when one sets it, otherwise `server.yml`). Unknown standards or malformed bodies return `422`; an idempotent update succeeds without emitting a change event. `GET /api/{api_version}/server/{admin_path}/compliance/standards` returns every supported standard and its enabled state. A successful state change emits exactly one `compliance.standard_enabled` or `compliance.standard_disabled` event with standard, prior/new state, and actor; it never logs credentials.
 
 Compliance status is an implementation checklist, not a certification claim. Each standard uses the versioned requirement rows in the compliance matrix in this template as its control inventory; the stable control ID is `standard/` plus the normalized requirement label. A dash is not applicable; operator-only rows are labeled as operator responsibilities and excluded from the product score. Each remaining product-enforced control has status `pass`, `partial`, or `fail`. Only enabled standards are scored; disabled standards return `score: null` and no findings. The score is `round_half_up(100 * (pass_count + 0.5 * partial_count) / (pass_count + partial_count + fail_count))`; when the denominator is zero the score is `null`, never 100. Each `partial` or `fail` control yields one finding with its control ID, evidence reference, remediation, and deterministic severity (`high` for `fail`, `medium` for `partial`). Findings are ordered by severity, then control ID. The API and dashboard return the same control statuses, score, and finding set; they do not infer legal compliance or invent additional controls.
 
@@ -16907,10 +16914,8 @@ Compliance status is an implementation checklist, not a certification claim. Eac
 |-------|-------------|-------------|
 | `compliance.standard_enabled` | Standard enabled | Standard name, enabled by |
 | `compliance.standard_disabled` | Standard disabled | Standard name, disabled by |
-| `compliance.data_export_requested` | User requested data export | Opaque subject ID, request ID |
-| `compliance.data_export_completed` | Data export ready | Opaque subject ID, request ID, file size |
-| `compliance.data_deletion_requested` | User requested deletion | Opaque subject ID, request ID |
-| `compliance.data_deletion_completed` | Deletion completed | Opaque subject ID, request ID, deleted/anonymized counts; audit entries are never rewritten |
+| `compliance.data_export_completed` | Data export ready | Opaque subject ID, file size |
+| `compliance.data_deletion_completed` | Deletion completed | Opaque subject ID, deleted/anonymized counts; audit entries are never rewritten |
 | `compliance.consent_updated` | A visitor or owner changed cookie consent | Consent type, new value, policy version (`privacy.consent.policy_version`); `actor.id` only when the visitor holds an owner cookie, otherwise `actor.type: anonymous` and no `actor.id`; `actor.ip` the real client address (never anonymized, "Privacy settings schema contract"),|
 | `compliance.report_generated` | Compliance report generated | Report type, generated by |
 
@@ -16920,7 +16925,6 @@ Compliance status is an implementation checklist, not a certification claim. Eac
 
 | Data Type | Protection | Method |
 |-----------|------------|--------|
-| Login passwords (only where a project defines account login) | Always hashed | Argon2id |
 | Backup password (`backup.encryption.password`) | Encrypted at rest (`enc:v1:`), never hashed, because the server must use it | AES-256-GCM at rest; Argon2id derives the archive key from it |
 | API tokens | Always hashed | SHA-256 |
 | Backups | Encrypted if password set | AES-256-GCM (derived key) |
@@ -16966,7 +16970,7 @@ The application does **not** implement database-level encryption. This is intent
 **Request-flood semantics:**
 - **Counted:** every request received from the IP, including those answered `429`, in a sliding 60-second `window`. The abuse window is fixed and independent of the configurable `limit.*.window` values.
 - **"10x" means the class limit:** a flood is detected when the count in one endpoint class (read, write, health) exceeds `multiplier` × that class's limit normalized to the abuse window (`limit.rate.{class}.requests` × 60 ÷ the fixed window of the class in seconds, rounded up), or when the total across all classes exceeds `multiplier` × `limit.rate.per_client_max`.
-- **Action:** an automatic temporary block of `block_duration`, an `abuse.request_flood` audit event and an email. Allowlisted IPs are never counted or blocked.
+- **Action:** an automatic temporary block of `security.ip_block.first_duration`, an `abuse.request_flood` audit event and an email. Allowlisted IPs are never counted or blocked.
 
 ### IP Block Management
 
@@ -17226,7 +17230,7 @@ labels:
 **Behavior:**
 - All routes prefixed with baseurl (e.g., `/myproject/server/healthz`, `/myproject/api/{api_version}/...`)
 - Static assets served from `{baseurl}/static/`
-- Server administration is via config file (no admin web panel)
+- Server administration is via config file (and the admin panel when PART 28 is implemented)
 - Generated URLs (redirects, links) use detected baseurl
 - Trailing slash normalized (both `/myproject` and `/myproject/` work)
 - Empty string treated as `/`
@@ -17261,7 +17265,7 @@ No single timeout fits every request: a 16 GB upload, a page, an event stream an
 | Class | For | Deadline | Body size |
 |-------|-----|----------|-----------|
 | `standard` | pages, forms, ordinary API calls | `limit.timeout.read` and `limit.timeout.write` | `limit.max_body_size` |
-| `upload` | file and archive uploads | no total deadline; aborted (`408`) when no byte arrives for the stall time | the route's own limit from IDEA.md (`import.*` for archives); streamed to disk, never held in memory |
+| `upload` | file and archive uploads | no total deadline; aborted (`408`) when no byte arrives for the stall time | the route's own limit from IDEA.md (the fixed archive import limits for archives); streamed to disk, never held in memory |
 | `download` | large files, exports, backups | no total deadline; closed when the client accepts no byte for the stall time | standard |
 | `stream` | server-sent events, WebSocket, tailing | no total deadline; heartbeat or ping, closed after missed answers | per message |
 | `job` | work that outlasts a request (scrape, report, build) | the request answers `202` with a status URL; the work has the deadline of its own task | standard |
@@ -17271,7 +17275,7 @@ No single timeout fits every request: a 16 GB upload, a page, an event stream an
 - `upload`, `download` and `stream` requests count toward `limit.max_active_requests`, and one client (the token owner when authenticated, else the client IP) holds at most the per-client transfer limit of them at once: the next one answers `429` with `Retry-After`. Allowlisted clients are exempt, as with rate limits.
 - A reverse proxy in front must allow the same: the body size, and no buffering or read timeout on `upload`, `download` and `stream` routes.
 - Outbound calls follow their purpose too: an API call has a total deadline (30s by default); a file or feed download has a stall timeout and a size cap instead; scraping has a per-page deadline inside its job's deadline.
-- CLI and agent clients: `server.timeout` bounds connecting and waiting for the answer of an ordinary call; a transfer uses the stall timeout, never a total deadline.
+- The agent: `server.timeout` bounds connecting and waiting for the answer of an ordinary call; a transfer uses the stall timeout, never a total deadline.
 
 ## Response Compression
 
@@ -17331,7 +17335,7 @@ proxy:
     - 192.0.2.77
 ```
 
-**On a public-facing direct deployment (no proxy in front)** leave `additional: []`. The X-Forwarded headers from random internet peers are then dropped, falling back to `r.Host` and `r.RemoteAddr` for URL construction — exactly the behavior we want.
+**On a public-facing direct deployment (no proxy in front)** leave `proxy.trusted: []`. The X-Forwarded headers from random internet peers are then dropped, falling back to `r.Host` and `r.RemoteAddr` for URL construction — exactly the behavior we want.
 
 ## Rate Limiting
 
@@ -17376,7 +17380,7 @@ limit:
 
 **Response when limited:** `429 Too Many Requests` with `Retry-After` header set to seconds until the window resets. Body: `{"ok":false,"error":"RATE_LIMITED","message":"Too many requests"}` — the wait time is conveyed via the `Retry-After` header only, never as a top-level body field (see PART 13 error-response rules).
 
-**Note:** The keys are `limit.rate.{read,write,health,token_ops}.requests`, `limit.rate.auth_failures.per_ip` and `limit.rate.per_client_max` (in the merged configuration, `server.yml` or a `server.d/` drop-in); each accepts 1 to 1,000,000, and an invalid value follows "Unset, empty and invalid values". There are no window keys, and no settings API exists for these keys.
+**Note:** The keys are `limit.rate.{read,write,health,token_ops,upload}.requests`, `limit.rate.auth_failures.per_ip` and `limit.rate.per_client_max` (in the merged configuration, `server.yml` or a `server.d/` drop-in); each accepts 1 to 1,000,000, and an invalid value follows "Unset, empty and invalid values". There are no window keys, and no settings API exists for these keys.
 
 ## Internationalization (i18n)
 
@@ -17544,9 +17548,9 @@ if !subtle.ConstantTimeCompare([]byte(got), []byte(want)) {
 
 **Per webhook** (`.../{webhook_id}`, for receivers that several accounts register): `{webhook_id}` is an opaque random identifier that selects the webhook, its owning account and its secret, never anything read from the body. The secret is 32 random bytes generated by the server, shown once at creation and stored as an `enc:v1:` value in the webhook's row, never in a log or a response afterwards. IDEA.md declares the creation, rotation and revocation routes with their full contract; a per-webhook receiver whose IDEA.md names no such registration is not built, and the gap is reported like any incomplete route. Rotation creates a new secret and keeps the previous one valid for 10 minutes; revoking deletes the webhook, and later deliveries and an unknown `{webhook_id}` answer `404`.
 
-**One per provider** (`/api/{api_version}/webhooks/{provider}`, with no `{webhook_id}`): the installation has ONE webhook for that provider; `{provider}` selects the webhook, its signature scheme and its secret, and its owner is the installation (the Server Admins), never an account. The secret is the project-specific secret `webhooks.{provider}.secret` of `secrets.yml` ("Secrets File"), its ONLY storage: the server generates it at start when the key is absent (32 random bytes), so the route is live from the first start; it is read only from `secrets.yml` as root (no API, page or log ever shows it), is shared by every node of a cluster like every key of that file, and is compared in constant time. Rotation and the revocation of a leaked value are the same step: blank the key and restart; the new value replaces the old one at that restart with no grace period, so the provider's configuration is updated right after. A `{provider}` that IDEA.md does not name answers `404`. IDEA.md declares no registration routes for this shape, only the provider and its events.
+**One per provider** (`/api/{api_version}/webhooks/{provider}`, with no `{webhook_id}`): the installation has ONE webhook for that provider; `{provider}` selects the webhook, its signature scheme and its secret, and its owner is the installation (the Server Admins), never an account. The secret is the project-specific secret `webhooks.{provider}.secret` of `secrets.yml` ("Secrets File"), its ONLY storage: the server generates it at start when the key is absent (32 random bytes), so the route is live from the first start; it is read only from `secrets.yml` as root (no API, page or log ever shows it), and is compared in constant time. Rotation and the revocation of a leaked value are the same step: blank the key and restart; the new value replaces the old one at that restart with no grace period, so the provider's configuration is updated right after. A `{provider}` that IDEA.md does not name answers `404`. IDEA.md declares no registration routes for this shape, only the provider and its events.
 
-**Both shapes.** Verification runs on the RAW body bytes before any parsing and compares in constant time: GitHub `X-Hub-Signature-256` (`sha256=` plus the hex HMAC-SHA256 of the body), Gitea and Forgejo `X-Gitea-Signature` or `X-Forgejo-Signature` (the hex HMAC-SHA256 of the body), GitLab `X-Gitlab-Token` (equal to the secret), Bitbucket Cloud and Data Center `X-Hub-Signature` (`sha256=` plus the hex HMAC-SHA256 of the body); any other provider uses its documented scheme as declared in IDEA.md. The body is at most 1 MiB (`413`) and its type is `application/json` (`415`). A delivery id header (`X-GitHub-Delivery`, `X-Gitea-Delivery`, `X-Forgejo-Delivery`, `X-Gitlab-Event-UUID`, Bitbucket Cloud `X-Request-UUID` or Bitbucket Data Center `X-Request-Id`) is remembered for 24 hours and a repeat answers `200` without being processed again; only the header of the webhook's own provider is read. A verified delivery with no such header, or an empty one, takes `sha256:` plus the hex SHA-256 of its raw body as its id, so it still gets its row before it is processed and a byte-identical repeat within 24 hours answers `200`. Bitbucket documents its header only as the UUID of the request, so a retry that arrives with a new id is a new delivery. The ids are kept in the project's own `webhook_deliveries` table (`provider`, `delivery_id`, `received_at`; primary key `(provider, delivery_id)`; server state, so `server.db`, and the `srv_` table of a shared remote database, "Project-owned tables"), written with one insert-if-absent BEFORE the event is queued: an insert that adds a row means process the delivery, a conflict means a repeat. The table is durable and, in a cluster, shared, so a restart and a retry routed to another node give the same answer; on a standalone node it is that node's own. A row older than 24 hours is deleted by the session cleanup task. When the row cannot be written, or queuing the event fails after the row was written (the row is then deleted), the answer is `503` with `Retry-After`: an event is never processed without its record. Answers: `401` with an empty body for a missing or wrong signature and `202` once the event is queued; the limits of the failed-authentication class apply per IP and per webhook (per provider in the one-per-provider shape). A rejected delivery is audited as `webhook.inbound_rejected` with the reason and the webhook id (the provider in the one-per-provider shape), never the body or the signature.
+**Both shapes.** Verification runs on the RAW body bytes before any parsing and compares in constant time: GitHub `X-Hub-Signature-256` (`sha256=` plus the hex HMAC-SHA256 of the body), Gitea and Forgejo `X-Gitea-Signature` or `X-Forgejo-Signature` (the hex HMAC-SHA256 of the body), GitLab `X-Gitlab-Token` (equal to the secret), Bitbucket Cloud and Data Center `X-Hub-Signature` (`sha256=` plus the hex HMAC-SHA256 of the body); any other provider uses its documented scheme as declared in IDEA.md. The body is at most 1 MiB (`413`) and its type is `application/json` (`415`). A delivery id header (`X-GitHub-Delivery`, `X-Gitea-Delivery`, `X-Forgejo-Delivery`, `X-Gitlab-Event-UUID`, Bitbucket Cloud `X-Request-UUID` or Bitbucket Data Center `X-Request-Id`) is remembered for 24 hours and a repeat answers `200` without being processed again; only the header of the webhook's own provider is read. A verified delivery with no such header, or an empty one, takes `sha256:` plus the hex SHA-256 of its raw body as its id, so it still gets its row before it is processed and a byte-identical repeat within 24 hours answers `200`. Bitbucket documents its header only as the UUID of the request, so a retry that arrives with a new id is a new delivery. The ids are kept in the project's own `webhook_deliveries` table (`provider`, `delivery_id`, `received_at`; primary key `(provider, delivery_id)`; server state, so `server.db`, and the `srv_` table of a shared remote database, "Project-owned tables"), written with one insert-if-absent BEFORE the event is queued: an insert that adds a row means process the delivery, a conflict means a repeat. The table is durable, so a restart gives the same answer. A row older than 24 hours is deleted by the `token_cleanup` task. When the row cannot be written, or queuing the event fails after the row was written (the row is then deleted), the answer is `503` with `Retry-After`: an event is never processed without its record. Answers: `401` with an empty body for a missing or wrong signature and `202` once the event is queued; the limits of the failed-authentication class apply per IP and per webhook (per provider in the one-per-provider shape). A rejected delivery is audited as `webhook.inbound_rejected` with the reason and the webhook id (the provider in the one-per-provider shape), never the body or the signature.
 
 **Failure handling:** a `2xx` answer is delivered. A timeout, a connection error, `408`, `429` and every `5xx` answer are retried with exponential backoff (1m, 5m, 15m, 1h, 6h, 24h — then drops); a `Retry-After` longer than the next step delays that attempt. Every other answer (`3xx` and the remaining `4xx`, for example `400`, `401`, `403`, `404`, `410`, `422`) is permanent: it is not retried and is logged at once as `notify.webhook_failed`. Retries reuse the same `X-Webhook-ID` so the receiver can dedupe. Permanent failures are logged as `notify.webhook_failed`, rate-limited per `{role}.{transport}` (at most one line per minute for each), because a background delivery has no request IP; a broken receiver therefore never floods the logs.
 
@@ -17571,7 +17575,7 @@ if !subtle.ConstantTimeCompare([]byte(got), []byte(want)) {
 | `contact.postmaster.email` | NEVER public | Mail-system recipient only. |
 | `contact.general.email` | Public where the DPO page falls back to it and in `llms.txt` when set | Same — role address recommended. |
 | `contact.dpo.email` | Public (DPO page and privacy policy) when set | Same — role address recommended. |
-| Any `webhooks_*` | NEVER public | URLs contain secrets / chat IDs / etc. |
+| Any `contact.{role}.webhooks.*` | NEVER public | URLs contain secrets / chat IDs / etc. |
 
 ### Canonical Contact Keys Only
 
@@ -17738,7 +17742,7 @@ analytics:
 
 **Tracking MUST NOT weaken the CSP (`script-src 'self'`, no `'unsafe-inline'`).** The snippets below are shown in HTML form for readability, but they are never written inline into pages:
 
-- Every inline `<script>` body is served as same-origin JavaScript from `GET /server/tracking.js`, generated from the `tracking` config. It sends `Cache-Control: no-cache` and returns `404` when tracking is disabled or consent has not been given.
+- Every inline `<script>` body is served as same-origin JavaScript from `GET /server/tracking.js`, generated from the `analytics` config. It sends `Cache-Control: no-cache` and returns `404` when tracking is disabled or consent has not been given.
 - The page includes only external tags: the provider's `<script async src="...">` line and `<script async src="/server/tracking.js"></script>`, and only when tracking is configured AND consent is given.
 - The CSP builder adds only the configured provider's host to `script-src` and `connect-src` (for example `https://www.googletagmanager.com`, `https://www.google-analytics.com`, or the Matomo, Piwik or OWA host). No `'unsafe-inline'`, nonce or hash is ever added for tracking.
 
@@ -17758,7 +17762,7 @@ func jsString(v string) string {
     return string(b)
 }
 
-// trackerFor maps the root `tracking` section (`analytics.provider`, `analytics.id`, `analytics.url`) to its tags and script body.
+// trackerFor maps the root `analytics` section (`analytics.provider`, `analytics.id`, `analytics.url`) to its tags and script body.
 func trackerFor(cfg TrackingConfig) (tracker, bool) {
     id := html.EscapeString(cfg.ID)
     base := strings.TrimSuffix(cfg.URL, "/")
@@ -17876,7 +17880,7 @@ func TrackingNoscript() template.HTML {
 
 ### Analytics Tracking Configuration (config file)
 
-Analytics tracking is configured via `tracking` config keys.
+Analytics tracking is configured via `analytics` config keys.
 
 **Conditional URL Field:**
 ```
@@ -18015,7 +18019,7 @@ privacy:
   # ============================================================
   retention:
     # How long user data is kept (shown on privacy page)
-    period: "Account data is retained while your account is active. Upon account deletion, all personal data is permanently deleted within 30 days. Anonymized analytics data may be retained for up to 12 months."
+    period: "Your data is retained while you use the service. When it is deleted, all personal data is permanently removed within 30 days. Anonymized analytics data may be retained for up to 12 months."
 
   # ============================================================
   # CONSENT BANNER
@@ -18104,7 +18108,7 @@ privacy:
 
 - **Provide the service:** Authentication, core functionality
 - **Improve the experience:** Performance optimization, bug fixes, feature improvements
-- **Ensure security:** Prevent abuse, detect fraud, protect your account
+- **Ensure security:** Prevent abuse, detect fraud, protect your data
 - **Communicate:** Service updates, security alerts, and (with consent) product news
 
 **Your data is NEVER:**
@@ -18120,12 +18124,12 @@ privacy:
 
 - **Provide the service:** Authentication, core functionality
 - **Improve the experience:** Performance optimization, bug fixes, feature improvements
-- **Ensure security:** Prevent abuse, detect fraud, protect your account
+- **Ensure security:** Prevent abuse, detect fraud, protect your data
 - **Communicate:** Service updates, security alerts, and (with consent) product news
 - **Third-party sharing:** Your data may be shared with or sold to third parties for analytics, advertising, or other purposes as described below
 
 **Your rights:**
-- You can opt out of data sales via your account privacy settings
+- You can opt out of data sales with the opt-out form on this page
 - You can request deletion of your data at any time
 - See "Your Rights" section below for details
 ```
@@ -18187,19 +18191,13 @@ type SharingCondition struct {
 
 // ConsentConfig is the privacy.consent tree of the configuration file (flat keys, as in the schema)
 type ConsentConfig struct {
-    ShowUntilAcknowledged bool   `yaml:"show_until_acknowledged"`
     // Used when data.sold = false
     Message               string `yaml:"message"`
     // Used when data.sold = true
     MessageIfSold         string `yaml:"message_sold"`
-    PolicyText            string `yaml:"policy_text"`
     PolicyURL             string `yaml:"policy_url"`
     // Recorded in every compliance.consent_updated event; default "1"
     PolicyVersion         string `yaml:"policy_version"`
-    ButtonsDecline        string `yaml:"buttons_decline"`
-    ButtonsAccept         string `yaml:"buttons_accept"`
-    ShowPreferences       bool   `yaml:"show_preferences"`
-    PreferencesText       string `yaml:"preferences_text"`
 }
 
 // ConsentBannerConfig is what the banner template renders
@@ -18209,7 +18207,6 @@ type ConsentBannerConfig struct {
     PolicyURL       string
     DeclineText     string
     AcceptText      string
-    ShowPreferences bool
     PreferencesText string
 }
 
@@ -18271,7 +18268,7 @@ func (p *PrivacyConfig) IsCCPAApplicable() bool {
 
 // Template function for privacy page
 func privacyData(r *http.Request) PrivacyTemplateData {
-    cfg := config.Get().Server.Privacy
+    cfg := config.Get().Privacy
     tracking := config.Get().Tracking
 
     // Check CCPA opt-out cookie
@@ -18287,6 +18284,7 @@ func privacyData(r *http.Request) PrivacyTemplateData {
         Tracking:     &tracking,
         // From cookie check
         CCPAOptedOut: ccpaOptedOut,
+        DPOEmail:     config.Get().Contact.DPO.Email,
         // Built-in text (.Content.*), never from server.yml
         Content:      builtinPrivacy,
         // Sanitized branding.content.privacy for this request's language, or ""
@@ -18303,6 +18301,8 @@ type PrivacyTemplateData struct {
     Tracking     *TrackingConfig
     // From ccpa_opt_out cookie
     CCPAOptedOut bool
+    // contact.dpo.email, "" when unset
+    DPOEmail     string
     // Built-in privacy text: .Content.DataCollection, .Content.DataSecurity
     Content      PrivacyContent
     // Sanitized operator extension (branding.content.privacy), "" when there is none
@@ -18317,7 +18317,6 @@ type PrivacyTemplateData struct {
 | `message` | GDPR notice | Main banner text |
 | `policy_url` | "/server/privacy" | Link destination (the full key is `privacy.consent.policy_url`) |
 | `policy_version` | `"1"` | The full key is `privacy.consent.policy_version`: the ONE policy version, recorded in every `compliance.consent_updated` event |
-| `show_preferences` | `true` | Show "Manage Preferences" link |
 
 ### Cookie Categories
 
@@ -18325,7 +18324,7 @@ type PrivacyTemplateData struct {
 |----------|-------------|-------------|
 | **Essential** | No | Sessions, CSRF tokens, security - required |
 | **Preferences** | Yes | Theme, language, UI settings |
-| **Analytics** | Yes | Tracking (only if `tracking` configured) |
+| **Analytics** | Yes | Tracking (only if `analytics` configured) |
 
 ### Consent Storage
 
@@ -18380,22 +18379,21 @@ Privacy consent, data retention, and third-party service settings are configured
 
 ```go
 // GetConsentConfig returns privacy consent configuration
-func GetConsentConfig() ConsentBannerConfig {
-    cfg := config.Get().Server.Privacy.Consent
+func GetConsentConfig(lang string) ConsentBannerConfig {
+    cfg := config.Get().Privacy.Consent
     return ConsentBannerConfig{
         Message:         cfg.Message,
-        PolicyText:      cfg.PolicyText,
+        PolicyText:      i18n.T(lang, "privacy.consent.policy_label"),
         PolicyURL:       cfg.PolicyURL,
-        DeclineText:     cfg.ButtonsDecline,
-        AcceptText:      cfg.ButtonsAccept,
-        ShowPreferences: cfg.ShowPreferences,
-        PreferencesText: cfg.PreferencesText,
+        DeclineText:     i18n.T(lang, "privacy.consent.decline"),
+        AcceptText:      i18n.T(lang, "privacy.consent.accept"),
+        PreferencesText: i18n.T(lang, "privacy.consent.preferences"),
     }
 }
 
 // Template function for consent banner
-func consentBanner() template.HTML {
-    cfg := GetConsentConfig()
+func consentBanner(lang string) template.HTML {
+    cfg := GetConsentConfig(lang)
     // Render banner HTML with config values
     // Values are HTML-escaped automatically by template engine
     return template.HTML(renderConsentBanner(cfg))
@@ -18524,10 +18522,10 @@ All settings above are configured via config file:
 | Section | Settings |
 |---------|----------|
 | Request Limits | Body size, timeouts |
-| Compression | Enable, level, MIME types |
+| Compression | Level (0 = off) |
 | Trusted Proxies | Additional IPs/CIDRs, client IP header |
-| Session | Cookie name, max age, secure, http_only, same_site |
-| Rate Limiting | Enable, requests, window |
+| Session | Idle timeouts (PART 28 only) |
+| Rate Limiting | Requests per class |
 | i18n | Default language, supported languages |
 | Cache | Type, connection settings, prefix, TTL |
 
@@ -18584,7 +18582,7 @@ All settings above are configured via config file:
 
 #### Backend Structure (Go)
 
-**Based on specification PARTS: branding (PART 15), modes (PART 4), database (PART 10), features (PARTS 18, 26), scheduler (PART 17).**
+**Based on specification PARTS: branding (PART 15), modes (PART 4), database (PART 10), features (PARTS 18, 12), scheduler (PART 17).**
 
 ```go
 // HealthResponse - canonical field order for /server/healthz
@@ -18621,7 +18619,7 @@ type HealthResponse struct {
     // current UTC time
     Timestamp time.Time `json:"timestamp"`
 
-    // 5. Features - PUBLIC only (PARTS 19, 31)
+    // 5. Features - PUBLIC only (PARTS 18, 12)
     Features FeaturesInfo `json:"features"`
 
     // 6. Component health checks
@@ -18681,13 +18679,13 @@ type FeaturesInfo struct {
     // Always the literal "active"; availability is reported by checks.
     GeoIP string `json:"geoip"`
 
-    // PART 15: rate-limit counter backend
+    // PART 12: rate-limit counter backend
     Cache CacheInfo `json:"cache"`
 
     // APP-SPECIFIC: Add your app's features with enabled/disabled status
 }
 
-// CacheInfo - from the cache layer (PART 15). Fallback is true while the external cache is unreachable and the in-process counters serve
+// CacheInfo - from the cache layer (PART 12). Fallback is true while the external cache is unreachable and the in-process counters serve
 // (see "Counter backend unavailable"); it is false otherwise, including when `db.cache.type` is `memory` or `none`
 type CacheInfo struct {
     Fallback bool `json:"fallback"`
@@ -18732,7 +18730,7 @@ type StatsInfo struct {
 | `status` | `getOverallStatus()` | - |
 | `pending_restart` | `configManager.PendingRestart()` | - |
 | `restart_reason` | `configManager.RestartSettings()` | - |
-| `degraded_reasons` | the credential checks of "Secrets File", and the credential checks | - |
+| `degraded_reasons` | the credential checks of "Secrets File" | - |
 | `version` | `version.Version` (build var) | 7 |
 | `go_version` | `runtime.Version()` | 7 |
 | `build.commit` | `version.Commit` (build var) | 7 |
@@ -19044,7 +19042,7 @@ type StatsInfo struct {
 
 **Refresh contract (accessible, and the one definition of the countdown).** WCAG 2.2.1 and 2.2.2 fail a timed refresh the visitor cannot stop, so the page NEVER uses `<meta http-equiv="refresh">`.
 - **Always (no JavaScript):** a plain `Refresh` link to the same URL, beside the `Last checked` line. That is the working baseline.
-- **With JavaScript (an `app.js` enhancement, never required; the one page-specific feature that lives in `app.js`, and, with the Logs page auto-refresh of PART 17, the only timed refresh allowed):** the page refreshes in place every 30 seconds and shows the `p.auto-refresh` line (`Auto-refreshing in {n}s`) with a `Pause` button (`aria-pressed`, label switching to `Resume`); a paused or reduced-motion visitor (`prefers-reduced-motion: reduce`) starts paused, and the countdown text is not a live region (it is not announced every second).
+- **With JavaScript (an `app.js` enhancement, never required; the one page-specific feature that lives in `app.js`, and, with the Logs page auto-refresh of PART 28 when the admin panel exists, the only timed refresh allowed):** the page refreshes in place every 30 seconds and shows the `p.auto-refresh` line (`Auto-refreshing in {n}s`) with a `Pause` button (`aria-pressed`, label switching to `Resume`); a paused or reduced-motion visitor (`prefers-reduced-motion: reduce`) starts paused, and the countdown text is not a live region (it is not announced every second).
 - **Without JavaScript** the `p.auto-refresh` line is not rendered, so the conformance assertion for the line applies only to the JavaScript run of the test.
 
 #### JSON (Accept: application/json)
@@ -19073,7 +19071,8 @@ type StatsInfo struct {
   "mode": "production",
   "timestamp": "2024-01-15T10:30:00Z",
   "features": {
-    "geoip": "active"
+    "geoip": "active",
+    "cache": {"fallback": false}
   },
   "checks": {
     "database": "ok",
@@ -19112,7 +19111,7 @@ These rules apply to the health payload in every format and on every health rout
 |----------|---------------|---------|
 | **Version** | App version, Go version, build info | `1.0.0`, `<runtime.Version()>` |
 | **Status** | Health status, uptime | `healthy`, `2 days 5 hours` |
-| **Features** | Enabled PUBLIC features only (not /server/metrics) | `multi_user: false` |
+| **Features** | Enabled PUBLIC features only (not /server/metrics) | `geoip: active` |
 | **Checks** | Service status (ok/error only) | `database: ok` |
 | **Stats** | Aggregate counts only | `requests_total: 12345` |
 | **Mode** | Production/development/debug | `production` |
@@ -19159,7 +19158,7 @@ Statistics
 | Rule | Detail |
 |------|--------|
 | **One feature per line** | `{Label}: {status}` plus ` - {hostname}` when the feature has an address. Never one line per sub-field (`enabled`/`running`/`status`/`hostname` are NOT separate lines) |
-| **Status words** | `healthy`, `starting`, `disabled`, `error: {short message}` (from `features.*.status`,); a boolean feature shows `enabled` / `disabled` |
+| **Status words** | `healthy`, `starting`, `disabled`, `error: {short message}` (from `features.*.status`); a boolean feature shows `enabled` / `disabled` |
 | **Durations** | `format.Duration()` — `2 days 5 hours`, never `2d 5h 30m` or raw seconds |
 | **Timestamps** | The same user-facing timestamp contract as the HTML page ("Footer timestamp format": `%B %d, %Y at %H:%M:%S %Z` is the `en` rendering, locale `format.datetime`, request-resolved zone) — never ISO 8601 and never the `Z`-suffixed machine form in the text output |
 | **Counts** | thousands separators (`1,234,567`) |
@@ -19260,7 +19259,7 @@ Same underlying health response as `/server/healthz`, but formatted using the st
 | `maintenance` | Maintenance mode active | 503 |
 | `shutting_down` | Graceful shutdown in progress | 503 |
 
-**Health-test verdict:** Transport success and health success are separate assertions. HTTP `200` means the response follows the HTTP mapping; it does not mean the reported state is `healthy` because `degraded` intentionally also returns `200`. A test expecting full health MUST parse the documented response and assert `status == "healthy"`, plus assert that every component the fixture declares required and enabled has reached its documented ready/`ok` state. A degradation test passes only when it explicitly expects `degraded` and asserts the corresponding check or reason. `curl -f`, HTTP `200`, or an installed executable alone is never a full-health pass. If a documented outbound-network `SKIP` applies, report the overlay test as skipped, not fully healthy.
+**Health-test verdict:** Transport success and health success are separate assertions. HTTP `200` means the response follows the HTTP mapping; it does not mean the reported state is `healthy` because `degraded` intentionally also returns `200`. A test expecting full health MUST parse the documented response and assert `status == "healthy"`, plus assert that every component the fixture declares required and enabled has reached its documented ready/`ok` state. A degradation test passes only when it explicitly expects `degraded` and asserts the corresponding check or reason. `curl -f`, HTTP `200`, or an installed executable alone is never a full-health pass.
 
 **Unexpected `degraded` diagnosis:** Read `degraded_reasons`, non-`ok` `checks.*`, and related `features.*` states when the response defines them; otherwise inspect the health contract's diagnostics and related service logs. Confirm the fixture enables the component and the runtime image contains its required package/executable for the service's runtime user. Then confirm the service actually starts with the expected configuration, permissions, ports and connectivity, and reaches readiness within the documented timeout. Verify the health handler observes and aggregates that actual readiness. Fix the image dependency, fixture configuration, service startup/lifecycle, or health implementation/probe as indicated. Never make a healthy-path test pass by accepting `degraded` or masking an unavailable required component.
 
@@ -19428,7 +19427,7 @@ Plain text, no color. The first line is always `{binary_name} {project_version} 
 
 ### Mandatory Route Rules
 
-**GET and HEAD (RFC 9110):** Every route that accepts `GET` also accepts `HEAD` implicitly; route tables need not duplicate the `GET` row. `HEAD` uses the same route resolution, authentication, redirect, status and representation headers as `GET`, but sends no response body. It must not create or mutate product state, issue/rotate/reveal tokens, set or refresh cookies, or trigger build-stamp/cache-purge behavior. Request logging and security rate accounting may still apply. Add `HEAD` to `Allow` and CORS method lists wherever `GET` is allowed. Only a route that does not accept `GET` may reject `HEAD` with `405`, and the one other exception is a WebSocket route (a `GET` whose contract is the upgrade handshake, named "WebSocket upgrade" in its row): a handshake cannot be answered without upgrading, so `HEAD` on it answers `405` with `Allow: GET`, and its row stays a plain `GET` row. Route tests expand each `GET` row to `HEAD` (skipping WebSocket rows) and verify matching status/metadata, an empty body, and no state change. `GET` changes state only in these cases and nowhere else: (1) a compatibility route whose target documents a state-changing `GET` ("What a Compatibility Layer Is"), which changes product state; (2) the preference import `GET /server/preferences/sync/import` and its API mirror, which apply the imported preferences and write the preference cookies; (3) a `?lang=` link, which writes the language cookie when the Preferences consent category is accepted; (4) request protection: issuing or refreshing the CSRF cookie on a frontend page, and consuming a one-use delivery cookie on the page it was set for; (5) a protocol callback whose specification requires `GET` (OIDC sign-in and logout callbacks, SAML single logout), which creates or ends a session. Cases 2 and 3 change the visitor's own preference cookies and cases 4 and 5 protection and session state; none of cases 2-5 changes anything else. `HEAD` on any of them still changes nothing: it authenticates and answers the status and headers the `GET` would, without performing the action, issuing a challenge, setting or clearing a cookie, or consuming anything.
+**GET and HEAD (RFC 9110):** Every route that accepts `GET` also accepts `HEAD` implicitly; route tables need not duplicate the `GET` row. `HEAD` uses the same route resolution, authentication, redirect, status and representation headers as `GET`, but sends no response body. It must not create or mutate product state, issue/rotate/reveal tokens, set or refresh cookies, or trigger build-stamp/cache-purge behavior. Request logging and security rate accounting may still apply. Add `HEAD` to `Allow` and CORS method lists wherever `GET` is allowed. Only a route that does not accept `GET` may reject `HEAD` with `405`, and the one other exception is a WebSocket route (a `GET` whose contract is the upgrade handshake, named "WebSocket upgrade" in its row): a handshake cannot be answered without upgrading, so `HEAD` on it answers `405` with `Allow: GET`, and its row stays a plain `GET` row. Route tests expand each `GET` row to `HEAD` (skipping WebSocket rows) and verify matching status/metadata, an empty body, and no state change. `GET` changes state only in these cases and nowhere else: (1) a compatibility route whose target documents a state-changing `GET` ("What a Compatibility Layer Is"), which changes product state; (2) the preference import `GET /server/preferences/sync/import` and its API mirror, which apply the imported preferences and write the preference cookies; (3) a `?lang=` link, which writes the language cookie when the Preferences consent category is accepted; (4) request protection: issuing or refreshing the CSRF cookie on a frontend page, and consuming a one-use delivery cookie on the page it was set for; (5) a protocol callback whose specification requires `GET` and that IDEA.md declares, which creates or ends a session. Cases 2 and 3 change the visitor's own preference cookies and cases 4 and 5 protection and session state; none of cases 2-5 changes anything else. `HEAD` on any of them still changes nothing: it authenticates and answers the status and headers the `GET` would, without performing the action, issuing a challenge, setting or clearing a cookie, or consuming anything.
 
 | Rule | Requirement | Wrong | Correct |
 |------|-------------|-------|---------|
@@ -19459,7 +19458,7 @@ Plain text, no color. The first line is always `{binary_name} {project_version} 
 
 | API Type | Frontend Required | Example |
 |----------|-------------------|---------|
-| **Project-specific features** | Yes (non-privileged ones; privileged operations of an API project are API and CLI only, PART 1 pairing rule) | `/api/{api_version}/items` → `/items` page |
+| **Project-specific features** | Yes (non-privileged ones) | `/api/{api_version}/items` → `/items` page |
 | **Admin features** | Yes when the project implements the optional admin panel (PART 28), otherwise No | `/api/{api_version}/server/{admin_path}/*` → `/server/{admin_path}/*` pages; without PART 28 administration is file-only and has no web routes |
 | **System-only (machine) endpoints** | No (API-only, marked "machine-only" in its route row) | `/api/{api_version}/server/auth/check`, the MCP endpoint, `/api/autodiscover` |
 | **Health/status** | Yes | `/server/healthz` has HTML frontend (with emojis), `/api/{api_version}/server/healthz` is JSON, `/api/healthz` is direct alias JSON |
@@ -19469,7 +19468,7 @@ Plain text, no color. The first line is always `{binary_name} {project_version} 
 | **API first** | API is complete and works standalone |
 | **Frontend consumes API** | Frontend makes requests to API, displays responses |
 | **Full functionality** | User-facing features work completely in browser |
-| **CRUD parity** | If a user can do it in the API, they can do it in the frontend (non-privileged features; privileged operations of an API project have no page) |
+| **CRUD parity** | If a user can do it in the API, they can do it in the frontend (non-privileged features) |
 
 **Example - Project-Specific API Features:**
 
@@ -19592,7 +19591,7 @@ Before adding ANY route, verify:
 | Scope | Web Route | API Route | ID Required | Description |
 |-------|-----------|-----------|-------------|-------------|
 | **Server** | `/server/*` | `/api/{api_version}/server/*` | No | Server-owned public pages, docs, health |
-| **Project** | `/*` | `/api/{api_version}/*` | Varies | Project-specific resources (open, no auth) |
+| **Project** | `/*` | `/api/{api_version}/*` | Varies | Project-specific resources (signed-in user required; public only when IDEA.md says so) |
 
 **Note:** Examples throughout this document use `/api/{api_version}/` as the default value. In code, always use `APIBasePath()` or `{api_version}` - never hardcode `v1`.
 
@@ -20123,7 +20122,7 @@ When an HTTP tool (curl, wget, httpie) is detected, the server MUST:
 | **HTTP Tools** | curl, wget, httpie | User-Agent patterns | Formatted text (HTML2TextConverter) | **NO** (just dump output) | N/A |
 
 **Interactive clients handle their own rendering:**
-- **Our Client** - receives JSON, renders beautiful TUI/GUI itself
+- **The agent** - receives JSON
 - **Text Browsers** - receive **no-JS HTML alternative** (server-rendered, forms work via POST, no AJAX)
 
 **Non-interactive tools get pre-formatted text:**
@@ -20240,7 +20239,7 @@ func isNonInteractiveClient(r *http.Request) bool {
 | **HTTP Tools** (curl, wget) | Formatted text | Plain text | NON-INTERACTIVE, just dump output |
 
 **Interactive Clients (render their own output):**
-- **Our Client** - receives JSON, renders beautiful TUI/GUI with colors, tables, progress bars
+- **The agent** - receives JSON
 - **Text Browsers** - receive no-JS HTML (`renderNoJSHTML()`), render in text mode, forms via POST
 
 **Non-Interactive Clients (need pre-formatted output):**
@@ -20390,7 +20389,7 @@ ID: joke_123
 func handleFrontendRequest(w http.ResponseWriter, r *http.Request) {
     data := getData(r)
 
-    // 1. Format: explicit Accept preference first, then client class (see detectClientType above)
+    // 1. Format: explicit Accept preference first, then client class (see detectClientType below)
     switch detectClientType(r) {
     case "json":
         // Accept: application/json, or our own client - INTERACTIVE, renders its own TUI/GUI
@@ -20456,8 +20455,8 @@ HYBRID has ONE API form, the REST API, with MCP as its front door for AI clients
 | Rule | Description |
 |------|-------------|
 | **Optional routes** | Every route that depends on a flag or a setting (the root aliases, optional well-known files, optional features) carries a `mounted-when` condition naming it (for example the setting that enables the feature); a PAGE-class root alias (`/healthz`) takes the condition of the versioned API route it aliases, or the one its own inventory row names. The drift test compares the inventory with the route table |
-| **Source of truth** | AI.md defines the TEMPLATE routes and the `### API routes` inventory in IDEA.md defines EVERY project-defined route, including any native or compatibility API of the project; together they are the API CONTRACT: routes, methods, auth and shapes. AI.md never enumerates project routes. The code implements that contract. Drift is detected by a test with two legs: the router's registered routes, and the union of the AI.md template routes and the IDEA.md `### API routes` inventory. A route present in one leg and missing from another fails the build, naming the route and the missing place; a project whose IDEA.md has no `### API routes` subsection fails with that message instead of passing vacuously. A deliberate change is made in AI.md or IDEA.md first, then the code **Pages and form actions** are inventoried the same way: the project's own server-rendered pages and actions (unversioned paths such as `/devices` or `/shares/{code}`, and the admin pages and actions of a project-defined feature under `/server/{admin_path}/`, such as billing plans or federation) are listed in the IDEA.md `### Page routes` subsection, a Markdown table whose header has the `Path` and `Method` columns (the two the drift test reads) plus `Page or action`, `Auth`, `Purpose`, `Form fields` and `Paired API route` columns (`N/A` on a page row), and that follows the parse rules of the template route inventory (an explicit method on every row; a page row is `GET`, each form action is its own `POST` row with its paired API route). The PAGE leg of the drift test compares the router's registered page and action routes with the union of the AI.md template page and action tables and that subsection, and a project that has pages but no `### Page routes` subsection fails with that message. **User and project credential pages** (an API feature that manages credentials) follow the `/users/tokens` pattern: a list showing metadata only (`id`, `name`, `prefix`, `scopes`, `created_at`, `last_used_at`, `expires_at`), a create form that shows the secret ONCE, and a revoke form per row; the secret is never shown again and never listed. Every template and project inventory row carries an explicit method, and a route that a feature section describes is inventoried by that section's own table, which the drift test reads like any other. |
-| **Template route inventory** | The template leg of the drift test is read from the project's own `AI.md` at test time, deterministically: a template route is a row of a Markdown table whose header row has a path column (`Endpoint`, `Path`, `Route` or `API Route`) and a method column (`Method` or `Methods`), in any order and with any other columns (rows are read by those headers, never by column position): the path cell is exactly one backticked path starting with `/` (or with the leading `{base}` token of the Scoped Agents API table, which is expanded first) and the method cell lists one or more of the registrable HTTP methods (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`: the `Route` method set; `HEAD` is implied by every `GET` and `OPTIONS` is answered by the CORS middleware, so neither is ever a row of a template table, and a template row naming one is malformed; an IDEA.md `### API routes` row for a standards PROTOCOL route (WebDAV, CalDAV and the like) may also name `HEAD`, `OPTIONS` and the protocol's own methods (`PROPFIND`, `PROPPATCH`, `MKCOL`, `COPY`, `MOVE`, `LOCK`, `UNLOCK`, `REPORT`, `SEARCH`, or any other token of capital ASCII letters the protocol defines), and the router leg then counts every such method the router registers EXPLICITLY on that path, while an implicit `HEAD` of a `GET` row and the CORS `OPTIONS` answer stay unlisted and uncounted) separated by `/` or `,` and nothing else (each method of the path is its own route; a restriction such as "GET for queries only" belongs in the description cell, never in the method cell), and the method is always explicit. A row of such a table (in AI.md or in an IDEA.md inventory) whose path cell is not exactly one backticked path, or whose method cell is empty or holds anything but that method list, is MALFORMED: the drift test fails on it, naming the file, the line and the cell, and never skips it silently. A table with a path column but no method column, such as the Unversioned API Exceptions table or a monitoring-endpoint summary, is descriptive and declares no route, even when a cell names several paths; every route such a table mentions has its own one-path, methoded row in a route table (the aliases, `/mcp`, every metrics path and the preferences and sync routes with their API mirrors do), and that row is what the drift test reads. The same holds for prose, response-shape tables, web-to-API pairing tables and other descriptive lists: they are descriptive, and the page-registry leg reads the methoded `GET` rows of PAGE-class routes and the frontend page-list rows (below). A methodless row outside the frontend page lists (an access table, an overview) never implies `GET` or any other method: the methods are those of the route's methoded row. The admin Metrics dashboard `GET /server/{admin_path}/metrics` is a PAGE of the admin panel, and its settings routes (`POST /server/{admin_path}/metrics`, `GET` and `PATCH /api/{api_version}/server/{admin_path}/metrics`) are ordinary admin routes, not INTERNAL metrics routes: INTERNAL covers only the scrape routes (`/server/metrics[/{service}]`, `/metrics[/{service}]` and their API forms). A row whose method cell is `ALL` and whose path ends in `/*` declares a PREFIX, not routes (the admin panel and admin API rows): the drift test does not expand it, the concrete routes under the prefix are the rows of the tables that define them (each with explicit methods), and the test requires at least one registered route under the prefix and every registered route under it to be such a row; `ALL` is valid only on a prefix row. Route classes: a row whose path starts with `/api/`, or is a root alias of an API route (`/mcp`), is an API route and is compared with both legs; a non-`/api` path that the project lists under `### API routes` (a native or compatibility endpoint such as a short-link redirect `GET /{slug}`) is an API-class route by that listing, compared with the router and the inventory, while a project path listed under `### Page routes` is PAGE-class and a project path listed in neither fails the drift test; every other row (`/`, `/server/healthz` and its root alias `/healthz` (the alias of the frontend handler, never of the API one), the admin pages, the preferences forms) is a PAGE-class route, compared with the router's registered routes and, when it renders a page, with the page registry (an action route that only changes state, such as `GET /server/preferences/sync/import`, is a route but not a page and is never in the page registry). INTERNAL is a class of path, not a marker on each row: every path of the INTERNAL services (metrics with its `/metrics`, `/api/metrics` and versioned aliases, the `/debug/*` routes and the local-CLI control routes;txt and MCP; an alias is its own row (a path cell never holds two paths); optional-segment brackets such as `/metrics[/{service}]` expand to two routes, the path without and the path with the bracketed segment. A row in a fenced code block or in a table introduced as an illustrative example (for example the generic REST row `/api/{api_version}/{resource}`) is not a template route. `{api_version}` is the API version in use, `{admin_path}` the configured admin path, a representation suffix (`.txt`) of an inventoried route is the same handler and is not inventoried by itself, with ONE exception: `/api/{api_version}/server/healthz.txt` has its own methoded `GET` row (probes, the Makefile and the E2E suite call that exact path), so it is an API route like any other row, a leading `{base}` (the Scoped Agents API table only) is replaced by the Base Route of each enabled scope (admin always, user with the optional Multi-User feature, org with the optional Organizations feature), any other `{name}` segment matches a path parameter. A row under a section marked OPTIONAL counts only when the project enables that feature (its `mounted-when` condition); root aliases are classified by the handler they invoke: `/healthz` is PAGE-class, while `/metrics` is INTERNAL; their mount condition is the `mounted-when` of the versioned API route they alias; a row whose description names its own condition (an alias that exists `when healthz.root_alias is true`) is optional in the same way and carries that condition as its `mounted-when`. A row whose condition is IDEA.md (`only when IDEA.md defines organization billing`) is decided by the project's IDEA.md `### API routes` inventory: the route counts and must be mounted when that inventory lists it, and must not be mounted when it does not. The frontend page lists (`Path`/`Route` tables without a method column that list the web pages) and the static-file lists are the one methodless exception, read exactly this way: a row whose description restricts its methods (logout's "POST only") or says it is not a page (the SAML ACS and SLO protocol endpoints) has exactly the methods it names and is not a page; every other row is a page implying `GET` and `HEAD`, any other method its description mentions (a form's `POST`) needs its own explicit-method row, and the drift check requires its path in RouteRegistry and its rendered-page metadata in PageRegistry; the Well-Known Support Matrix is the named methodless route-matrix exception parsed only by PART 11, “Drift-test reading of this matrix” (ordinary entries are `GET` with implicit `HEAD`; Well-Known Protocol Exceptions supply their own methods). A methodless table is read only when it is a route table: a table of filesystem locations (a directory layout, the per-platform path tables, install and mount points; recognizable by a `Platform`, `OS`, `Placeholder`, `Gitignored`, `Present` or `Allowed` column, or by cells that begin with a directory placeholder such as `{config_dir}` or `{data_dir}`, with `~/` or `%`, or with an operating-system root such as `/etc`, `/var`, `/usr`, `/opt`, `/Library`, `/home`, `/srv`, `/run`, `/tmp` or `/data`) is not an inventory and is never compared with the RouteRegistry. A state-changing route never sits in a methodless table: it is an explicit-method row. Any additional method, including `POST`, is declared in an explicit-method inventory row. A table that writes the method inside the route cell (`GET /path`) instead of a method column illustrates the page/API pairing and is not an inventory: its routes are inventoried by the section tables that define them. The one exception is the `Web action` table of the HTML action registry (the "Admin web actions" table and the feature contracts' web-action tables), whose first cell is `POST /path` by design: it is read by its `Web action` header, each row is an explicit-method PAGE-class action route (a `POST`, never in the page registry), and its paired-API cell is compared with the API inventory. A route table in any other form is not a route inventory: a new template route is added to AI.md in this form, and nothing is copied into a project |
+| **Source of truth** | AI.md defines the TEMPLATE routes and the `### API routes` inventory in IDEA.md defines EVERY project-defined route, including any native or compatibility API of the project; together they are the API CONTRACT: routes, methods, auth and shapes. AI.md never enumerates project routes. The code implements that contract. Drift is detected by a test with two legs: the router's registered routes, and the union of the AI.md template routes and the IDEA.md `### API routes` inventory. A route present in one leg and missing from another fails the build, naming the route and the missing place; a project whose IDEA.md has no `### API routes` subsection fails with that message instead of passing vacuously. A deliberate change is made in AI.md or IDEA.md first, then the code **Pages and form actions** are inventoried the same way: the project's own server-rendered pages and actions (unversioned paths such as `/devices` or `/shares/{code}`, and the admin pages and actions of a project-defined feature under `/server/{admin_path}/`, such as billing plans or federation) are listed in the IDEA.md `### Page routes` subsection, a Markdown table whose header has the `Path` and `Method` columns (the two the drift test reads) plus `Page or action`, `Auth`, `Purpose`, `Form fields` and `Paired API route` columns (`N/A` on a page row), and that follows the parse rules of the template route inventory (an explicit method on every row; a page row is `GET`, each form action is its own `POST` row with its paired API route). The PAGE leg of the drift test compares the router's registered page and action routes with the union of the AI.md template page and action tables and that subsection, and a project that has pages but no `### Page routes` subsection fails with that message. **User and project credential pages** (an API feature that manages credentials) follow one pattern: a list showing metadata only (`id`, `name`, `prefix`, `scopes`, `created_at`, `last_used_at`, `expires_at`), a create form that shows the secret ONCE, and a revoke form per row; the secret is never shown again and never listed. Every template and project inventory row carries an explicit method, and a route that a feature section describes is inventoried by that section's own table, which the drift test reads like any other. |
+| **Template route inventory** | The template leg of the drift test is read from the project's own `AI.md` at test time, deterministically: a template route is a row of a Markdown table whose header row has a path column (`Endpoint`, `Path`, `Route` or `API Route`) and a method column (`Method` or `Methods`), in any order and with any other columns (rows are read by those headers, never by column position): the path cell is exactly one backticked path starting with `/` and the method cell lists one or more of the registrable HTTP methods (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`: the `Route` method set; `HEAD` is implied by every `GET` and `OPTIONS` is answered by the CORS middleware, so neither is ever a row of a template table, and a template row naming one is malformed; an IDEA.md `### API routes` row for a standards PROTOCOL route (WebDAV, CalDAV and the like) may also name `HEAD`, `OPTIONS` and the protocol's own methods (`PROPFIND`, `PROPPATCH`, `MKCOL`, `COPY`, `MOVE`, `LOCK`, `UNLOCK`, `REPORT`, `SEARCH`, or any other token of capital ASCII letters the protocol defines), and the router leg then counts every such method the router registers EXPLICITLY on that path, while an implicit `HEAD` of a `GET` row and the CORS `OPTIONS` answer stay unlisted and uncounted) separated by `/` or `,` and nothing else (each method of the path is its own route; a restriction such as "GET for queries only" belongs in the description cell, never in the method cell), and the method is always explicit. A row of such a table (in AI.md or in an IDEA.md inventory) whose path cell is not exactly one backticked path, or whose method cell is empty or holds anything but that method list, is MALFORMED: the drift test fails on it, naming the file, the line and the cell, and never skips it silently. A table with a path column but no method column, such as the Unversioned API Exceptions table or a monitoring-endpoint summary, is descriptive and declares no route, even when a cell names several paths; every route such a table mentions has its own one-path, methoded row in a route table (the aliases, `/mcp`, every metrics path and the preferences and sync routes with their API mirrors do), and that row is what the drift test reads. The same holds for prose, response-shape tables, web-to-API pairing tables and other descriptive lists: they are descriptive, and the page-registry leg reads the methoded `GET` rows of PAGE-class routes and the frontend page-list rows (below). A methodless row outside the frontend page lists (an access table, an overview) never implies `GET` or any other method: the methods are those of the route's methoded row. The admin Metrics dashboard `GET /server/{admin_path}/metrics` is a PAGE of the admin panel, and its settings routes (`POST /server/{admin_path}/metrics`, `GET` and `PATCH /api/{api_version}/server/{admin_path}/metrics`) are ordinary admin routes, not INTERNAL metrics routes: INTERNAL covers only the scrape routes (`/server/metrics[/{service}]`, `/metrics[/{service}]` and their API forms). A row whose method cell is `ALL` and whose path ends in `/*` declares a PREFIX, not routes (the admin panel and admin API rows): the drift test does not expand it, the concrete routes under the prefix are the rows of the tables that define them (each with explicit methods), and the test requires at least one registered route under the prefix and every registered route under it to be such a row; `ALL` is valid only on a prefix row. Route classes: a row whose path starts with `/api/`, or is a root alias of an API route (`/mcp`), is an API route and is compared with both legs; a non-`/api` path that the project lists under `### API routes` (a native or compatibility endpoint such as a short-link redirect `GET /{slug}`) is an API-class route by that listing, compared with the router and the inventory, while a project path listed under `### Page routes` is PAGE-class and a project path listed in neither fails the drift test; every other row (`/`, `/server/healthz` and its root alias `/healthz` (the alias of the frontend handler, never of the API one), the admin pages, the preferences forms) is a PAGE-class route, compared with the router's registered routes and, when it renders a page, with the page registry (an action route that only changes state, such as `GET /server/preferences/sync/import`, is a route but not a page and is never in the page registry). INTERNAL is a class of path, not a marker on each row: every path of the INTERNAL services (metrics with its `/metrics`, `/api/metrics` and versioned aliases, the `/debug/*` routes and the local-CLI control routes;txt and MCP; an alias is its own row (a path cell never holds two paths); optional-segment brackets such as `/metrics[/{service}]` expand to two routes, the path without and the path with the bracketed segment. A row in a fenced code block or in a table introduced as an illustrative example (for example the generic REST row `/api/{api_version}/{resource}`) is not a template route. `{api_version}` is the API version in use, `{admin_path}` the configured admin path, a representation suffix (`.txt`) of an inventoried route is the same handler and is not inventoried by itself, with ONE exception: `/api/{api_version}/server/healthz.txt` has its own methoded `GET` row (probes, the Makefile and the E2E suite call that exact path), so it is an API route like any other row, any `{name}` segment matches a path parameter. A row under a section marked OPTIONAL counts only when the project enables that feature (its `mounted-when` condition); root aliases are classified by the handler they invoke: `/healthz` is PAGE-class, while `/metrics` is INTERNAL; their mount condition is the `mounted-when` of the versioned API route they alias; a row whose description names its own condition (an alias that exists `when healthz.root_alias is true`) is optional in the same way and carries that condition as its `mounted-when`. A row whose condition is IDEA.md (`only when IDEA.md defines the agent`) is decided by the project's IDEA.md `### API routes` inventory: the route counts and must be mounted when that inventory lists it, and must not be mounted when it does not. The frontend page lists (`Path`/`Route` tables without a method column that list the web pages) and the static-file lists are the one methodless exception, read exactly this way: a row whose description restricts its methods (logout's "POST only") or says it is not a page has exactly the methods it names and is not a page; every other row is a page implying `GET` and `HEAD`, any other method its description mentions (a form's `POST`) needs its own explicit-method row, and the drift check requires its path in RouteRegistry and its rendered-page metadata in PageRegistry; the Well-Known Support Matrix is the named methodless route-matrix exception parsed only by PART 11, “Drift-test reading of this matrix” (ordinary entries are `GET` with implicit `HEAD`; Well-Known Protocol Exceptions supply their own methods). A methodless table is read only when it is a route table: a table of filesystem locations (a directory layout, the per-platform path tables, install and mount points; recognizable by a `Platform`, `OS`, `Placeholder`, `Gitignored`, `Present` or `Allowed` column, or by cells that begin with a directory placeholder such as `{config_dir}` or `{data_dir}`, with `~/` or `%`, or with an operating-system root such as `/etc`, `/var`, `/usr`, `/opt`, `/Library`, `/home`, `/srv`, `/run`, `/tmp` or `/data`) is not an inventory and is never compared with the RouteRegistry. A state-changing route never sits in a methodless table: it is an explicit-method row. Any additional method, including `POST`, is declared in an explicit-method inventory row. A table that writes the method inside the route cell (`GET /path`) instead of a method column illustrates the page/API pairing and is not an inventory: its routes are inventoried by the section tables that define them. The one exception is the `Web action` table of the HTML action registry (the "Admin web actions" table and the feature contracts' web-action tables), whose first cell is `POST /path` by design: it is read by its `Web action` header, each row is an explicit-method PAGE-class action route (a `POST`, never in the page registry), and its paired-API cell is compared with the API inventory. A route table in any other form is not a route inventory: a new template route is added to AI.md in this form, and nothing is copied into a project |
 
 ## External API Compatibility
 
@@ -20871,7 +20870,7 @@ A response body written in a route table or contract as `200 { ... }`, `201 { ..
 
 #### Pagination (default: 250 items)
 
-Every list route takes the query `page` (from 1) and `limit` and answers with this one `pagination` object (`page`, `limit`, `total`, `pages`). `limit` defaults to 250 and is at most 250 unless the route states a lower default or maximum (the org session list: default 25, maximum 100). The names `per_page` and `total_pages` do not exist.
+Every list route takes the query `page` (from 1) and `limit` and answers with this one `pagination` object (`page`, `limit`, `total`, `pages`). `limit` defaults to 250 and is at most 250 unless the route states a lower default or maximum. The names `per_page` and `total_pages` do not exist.
 
 ```json
 {
@@ -20978,7 +20977,7 @@ Before proceeding, confirm you understand:
 | **Default algorithm** | When a key and secret are given and `DNSUPDATE_TSIG_ALGORITHM` is empty, the server sets `hmac-sha256.` itself: lego's own default is `hmac-sha1.`, which a SHA-256 key refuses. A `DNSUPDATE_TSIG_FILE` supplies its own algorithm; a file that names `hmac-md5.sig-alg.reg.int.` is rejected as unsupported, and the key is made again with `tsig-keygen -a hmac-sha256` |
 | **Key file formats** | The server reads `DNSUPDATE_TSIG_FILE` itself ("Key file import") and the provider never sees the file (the Go build's lego reader knows only the `tsig-keygen` format). The format follows the content. A line that starts `key ` marks a BIND key file (`key "name" { algorithm …; secret "…"; };`). A file with `dns_rfc2136_` keys is a certbot credentials file: `key = value` lines, `#` comments and blank lines; `dns_rfc2136_server` (a host name or an address), `dns_rfc2136_name` and `dns_rfc2136_secret` are required, `dns_rfc2136_port` is optional (default `53`), `dns_rfc2136_algorithm` is read without regard to case (`HMAC-SHA512` becomes `hmac-sha512.`), and `dns_rfc2136_sign_query` and any other key are ignored. The server and port fill `DNSUPDATE_NAMESERVER` only when that entry is empty, so an explicit value wins. A certbot file with no `dns_rfc2136_algorithm` means `HMAC-MD5` to certbot, and so does an explicit `HMAC-MD5`: both are refused, because no build supports MD5 (the operator adds `dns_rfc2136_algorithm = HMAC-SHA256` or the SHA-2 name the DNS server uses). Any other content is refused as an unknown format |
 | **Key file path** | The file must be a regular file (a symlink, a directory or a device is refused). It is read as given and is read-only to the server: never written, moved, copied or changed. One warning is logged when group or others can read it. A missing, unreadable or invalid file logs ONE error that names `DNSUPDATE_TSIG_FILE`, the path and a reason word, never a line of the file or the secret, and the start goes on with the settings as they were |
-| **Key file import** | The file is read at every start, once, by startup step 8d4 while the process is still root, so a root-owned `0600` file such as certbot's `/etc/certbot/dns.conf` is readable (a server started as a normal user reads it as that user). Only the path is read before the drop, from the merged `server.yml`/`server.d/` view (a path is not a secret, so this one `ssl.letsencrypt.dns.credentials` entry lives in `server.yml` or a drop-in and never in `secrets.yml`; in Cluster Mode it is set in the node's own `server.yml`). The parsed values stay in memory until the full configuration load (step 13), which then creates or updates `DNSUPDATE_TSIG_KEY`, `DNSUPDATE_TSIG_SECRET` and `DNSUPDATE_TSIG_ALGORITHM` in `ssl.letsencrypt.dns.credentials`, and `DNSUPDATE_NAMESERVER` only when that entry is empty, through the same settings write as the admin panel (the secret is encrypted at rest as ever; an unchanged value is not rewritten). One `config.updated` event names the changed keys, never a value, with the actor `system`. While `DNSUPDATE_TSIG_FILE` is set the file is the source of those entries: an edit of them elsewhere is overwritten at the next start, and a changed file takes effect at the next start because a reload runs as the service user. After the import, issuance and renewal need no access to the file |
+| **Key file import** | The file is read at every start, once, by startup step 8d4 while the process is still root, so a root-owned `0600` file such as certbot's `/etc/certbot/dns.conf` is readable (a server started as a normal user reads it as that user). Only the path is read before the drop, from the merged `server.yml`/`server.d/` view (a path is not a secret, so this one `ssl.letsencrypt.dns.credentials` entry lives in `server.yml` or a drop-in and never in `secrets.yml`). The parsed values stay in memory until the full configuration load (step 13), which then creates or updates `DNSUPDATE_TSIG_KEY`, `DNSUPDATE_TSIG_SECRET` and `DNSUPDATE_TSIG_ALGORITHM` in `ssl.letsencrypt.dns.credentials`, and `DNSUPDATE_NAMESERVER` only when that entry is empty, through the same settings write as the admin panel (the secret is encrypted at rest as ever; an unchanged value is not rewritten). One `config.updated` event names the changed keys, never a value, with the actor `system`. While `DNSUPDATE_TSIG_FILE` is set the file is the source of those entries: an edit of them elsewhere is overwritten at the next start, and a changed file takes effect at the next start because a reload runs as the service user. After the import, issuance and renewal need no access to the file |
 | **Unsigned updates** | With no TSIG key and secret the update is sent unsigned, which only a server that trusts the sender's address accepts; one warning says so (`rfc2136: unsigned update`) |
 | **Secrets** | `DNSUPDATE_TSIG_SECRET` and `DNSUPDATE_TSIG_GSS_PASSWORD` are encrypted at rest like every `ssl.letsencrypt.dns.credentials` value; a missing or invalid variable is reported by NAME only |
 | **Errors** | A refused update (`REFUSED`, `NOTAUTH`, `NOTZONE`), a bad signature (`BADSIG`, `BADKEY`, `BADTIME`) and a timeout are reported as these words, never with the secret or the packet |
@@ -21359,7 +21358,7 @@ func isDevTLD(host, projectName string) bool {
 |--------|---------------------------------------------------------------|--------------|
 | Server (`{project_name}`) | "Responsive Startup Banner" lines 1-10 (the first-run token is its line 9) | `{app_name} {first URL}` |
 
-**CLI, TUI and GUI print no startup banner**, in any mode: a one-shot command prints only its result, and a TUI or GUI opens straight into its interface, as command-line programs do. A TUI or GUI draws its own title bar (`{binary_name}`, `{project_version}` and the server it talks to) as part of the screen with the TUI toolkit, never through this package and never as ASCII art.
+**CLI, TUI and GUI print no startup banner**, in any mode: a one-shot command prints only its result, and a TUI or GUI opens straight into its interface, as command-line programs do. A TUI or GUI draws its own title bar (`{binary_name}`, `{project_version}`) as part of the screen with the TUI toolkit, never through this package and never as ASCII art.
 
 ```go
 // src/common/banner/banner.go
@@ -21486,7 +21485,7 @@ func Print(b Banner) {
 
 ### Responsive Startup Banner
 
-**ONE banner, defined here. Every layout prints the same lines in the same order and only drops decoration to fit (the small layout is the one exception: it prints the name, the first URL and, when this start generated the token, the token alone); a project never adds a logo, ASCII art, a separate "Debug" line or any line that is not in the table.** The banner decides on COLUMNS only (rows are ignored because a banner scrolls). The server builds these lines in `src/server/banner` from one `ServerBannerInfo` and draws them with the ONE shared renderer, `src/common/banner` ("Banner Package"), which the client and agent use too.
+**ONE banner, defined here. Every layout prints the same lines in the same order and only drops decoration to fit (the small layout is the one exception: it prints the name, the first URL and, when this start generated the token, the token alone); a project never adds a logo, ASCII art, a separate "Debug" line or any line that is not in the table.** The banner decides on COLUMNS only (rows are ignored because a banner scrolls). The server builds these lines in `src/server/banner` from one `ServerBannerInfo` and draws them with the ONE shared renderer, `src/common/banner` ("Banner Package"), which the agent uses too.
 
 **The lines, in this order, in every layout:**
 
@@ -22011,7 +22010,7 @@ Startup (for configured FQDN)
 
 ## Optional-Feature Gating
 
-**The server admin panel (PART 28) is the ONLY optional feature — a project implements it completely when IDEA.md declares it, otherwise it is absent.** Everything in this PART that references the admin panel (`/server/{admin_path}/*` routes, `admin.tmpl`, `partial/admin/*`, the admin token login) applies ONLY when PART 28 is enabled. When disabled (the default), those routes, templates, and UI elements do not exist and MUST NOT be built. **Exception (core, never gated):** the per-system-user `sys_` token login and the Instance Switcher are part of the core frontend and exist in every build (see PART 8 → "Per-System-User Tokens").
+**The server admin panel (PART 28) is the only optional server feature block — a project implements it completely when IDEA.md declares it, otherwise it is absent.** Everything in this PART that references the admin panel (`/server/{admin_path}/*` routes, `admin.tmpl`, `partial/admin/*`, the admin token login) applies ONLY when PART 28 is enabled. When disabled (the default), those routes, templates, and UI elements do not exist and MUST NOT be built. **Exception (core, never gated):** the per-system-user `sys_` token login and the Instance Switcher are part of the core frontend and exist in every build (see PART 8 → "Per-System-User Tokens").
 
 ## Requirements
 
@@ -22030,14 +22029,14 @@ Startup (for configured FQDN)
 
 ## Instance Switcher (Core)
 
-**The web UI is a door into the same product as the native surfaces (PART 2).** After a web session authenticates as a system user (PART 8 → "Per-System-User Tokens"), the header exposes an instance switcher next to the theme toggle inside the signed-in User Menu. It lists that user's running instances — discovered live via the user's broker socket (PART 4 → "Instance Registry & Sockets") — and switches between them like a desktop window switcher.
+**The web UI is a door into the same product as the native surfaces (PART 2).** After a web session authenticates as a system user (PART 8 → "Per-System-User Tokens"), the header exposes an instance switcher next to the theme toggle inside the signed-in User Menu. It lists that user's running instances — discovered live via `{internal_name}_server.sock` (PART 4 → "Instance Registry & Sockets") — and switches between them like a desktop window switcher.
 
 | Rule | Detail |
 |---|---|
 | Placement | Instance-switcher control inside the signed-in User Menu, next to the theme toggle. `Alt+Shift+ArrowUp` and `Alt+Shift+ArrowDown` cycle to the previous and next instance when focus is outside an editable control or terminal surface. The handler prevents the browser default only after matching the shortcut; it does not use Ctrl/Cmd, so browser tab and navigation shortcuts remain available |
 | Listing | One row per registered instance: title, surface badge (GUI/TUI/CLI/headless), started time (human-readable, e.g. "2 hours 15 minutes ago"), and a live/stale indicator |
 | Switching | Selecting an instance attaches the web session to it through the server and renders it in the browser; the previous attachment detaches cleanly. With `Component: agent`, each row also names its machine |
-| Terminal attachment | The browser decodes base64 `instance.output` data, processes notifications in `sequence` order and writes terminal bytes only to a terminal emulator that supports the ANSI/VT control sequences used by the attached PTY surface; any project-specific extension is documented in IDEA.md. Keyboard input works in the emulator, and a screen-reader-accessible text view exposes output in sequence order rather than relying on a canvas alone. User input is encoded as raw terminal bytes for `instance.input`; resize uses the negotiated rows and columns, each from 1 to 1000. Never insert PTY output as HTML, execute OSC 52 clipboard writes, or open terminal-provided links without a user action. Switching and connection loss detach the stream |
+| Terminal attachment | The browser receives PTY output as binary WebSocket frames (PART 4 → "One Instance, Many Views" → "Browser transport") and writes terminal bytes only to a terminal emulator that supports the ANSI/VT control sequences used by the attached PTY surface; any project-specific extension is documented in IDEA.md. Keyboard input works in the emulator, and a screen-reader-accessible text view exposes output in arrival order rather than relying on a canvas alone. User input is sent as raw terminal bytes in binary frames; resize is a `resize` JSON control message in a text frame, with rows and columns each from 1 to 1000. Never insert PTY output as HTML, execute OSC 52 clipboard writes, or open terminal-provided links without a user action. Switching and connection loss detach the stream |
 | New instance | The switcher offers "New instance", which the user's relay starts as that user; "Close" ends one (`instance.close` on its `{name}.sock`) |
 | Isolation | The switcher shows ONLY the authenticated system user's instances — never another user's (enforced server-side via peer-credential-scoped enumeration, PART 4) |
 | Empty state | With no running instances, the switcher shows a clear empty state with the "New instance" action — never an error |
@@ -22116,7 +22115,7 @@ var reservedNames = []string{
 }
 ```
 
-**Reserved-name matching (applies to EVERY name a user, org, project or admin can choose):** the check runs on usernames, org and team slugs, project resource slugs, vanity routes and short codes or aliases (a link shortener's `/{code}` included), not only on registration. A candidate is reserved when, after trimming, lowercasing, Unicode NFKC normalization and removing one leading `@`:
+**Reserved-name matching (applies to EVERY name a user, project or admin can choose):** the check runs on admin usernames (PART 28), project resource slugs, vanity routes and short codes or aliases (a link shortener's `/{code}` included), not only on registration. A candidate is reserved when, after trimming, lowercasing, Unicode NFKC normalization and removing one leading `@`:
 
 - it equals a name in the list above, or
 - it begins with `.` or `_`, or
@@ -22469,8 +22468,6 @@ fi
 
 **Long unbreakable strings WILL break mobile layouts if not handled properly.**
 
-One exception to the scroll box: in a footer address row the onion or I2P address wraps inside its own `<code>` element (PART 16 footer rules).
-
 | String Type | Example Length | Example |
 |-------------|----------------|---------|
 | IPv6 address | 39 chars | `2001:0db8:85a3:0000:0000:8a2e:0370:7334` |
@@ -22569,8 +22566,6 @@ body {
   line-height: var(--size-md);
 }
 
-/* An address row is ONE line: the icon link on the left, the address, then the copy button; a long address wraps inside itself, never the icon above it */
-
 @media (min-width: 768px) {
   .site-footer {
     padding: 1.5rem;
@@ -22601,7 +22596,7 @@ body {
 | **Opaque surfaces** | Modals, drawers, dropdowns and popovers have solid backgrounds; page content never shows through |
 | **No overlap, no touching** | No two text-bearing or interactive elements overlap; boxes may intersect only for an intended overlay (modal, drawer, toast, popover, a badge on a tile). Sibling cards and sections are separated by `--space-6`, form groups by `--space-4`, and a button row is followed by `--space-6`: two adjacent blocks with a gap of 0 are a defect |
 | **Controls render as designed** | A custom control (toggle, tile picker, segmented control, custom select) renders every part at its declared size and inside its container; no absolutely positioned part (a thumb, a check mark, a badge) overlaps the control's own label. Every `[role="switch"]`, `[role="radio"]` and `[role="tab"]` has a visible, non-collapsed visual and a hit area of at least 44 x 44 px |
-| **No raw keys or placeholders** | Visible text never matches a translation-key shape (`^([a-z_][a-z0-9_]*\.)+[a-z_][a-z0-9_]*$`; a a host name, a file name or a URL is data, not a key, and is exempt when it is rendered in a `<code>` element or carries the `literal` marker) and never contains `undefined`, `null`, `NaN`, `[object Object]`, `{{`, `}}` or `TODO` |
+| **No raw keys or placeholders** | Visible text never matches a translation-key shape (`^([a-z_][a-z0-9_]*\.)+[a-z_][a-z0-9_]*$`; a host name, a file name or a URL is data, not a key, and is exempt when it is rendered in a `<code>` element or carries the `literal` marker) and never contains `undefined`, `null`, `NaN`, `[object Object]`, `{{`, `}}` or `TODO` |
 | **Clickable looks clickable** | A link in running text is underlined or otherwise distinguishable beyond color; a link list entry (hub, nav, table action) shows an underline or a chevron; every interactive element has hover and `:focus-visible` states; a disabled control looks disabled and says why (help text or `title`) |
 | **One alignment per column** | Headings, labels, descriptions and controls of a column share one start edge and are start-aligned (`text-align: start`); centered text is for hero blocks, empty states and the footer only. A centered paragraph inside a left-aligned card is a defect |
 | **Icons are sized** | Every `<svg>` is sized by the base rule or a size class ("Icons and SVG"); none renders larger than `--icon-hero` unless it is an `.illustration`; the main content (the form or result the page exists for) starts within the first viewport |
@@ -22673,6 +22668,8 @@ code {
 
 ```html
 <div class="code-block">
+  <code class="code-content">https://app.example.com</code>
+  <button type="button" class="copy-btn" data-js-copy>
     <span class="copy-icon">📋</span>
     <span class="copy-text" aria-live="polite">Copy</span>
   </button>
@@ -22757,7 +22754,8 @@ document.addEventListener('click', function(e) {
   const btn = e.target.closest('[data-js-copy]');
   if (!btn) return;
 
-  const text = btn.dataset.copy || btn.previousElementSibling?.textContent;
+  const target = btn.dataset.copyTarget ? document.getElementById(btn.dataset.copyTarget) : btn.previousElementSibling;
+  const text = btn.dataset.copy || target?.textContent;
   if (!text) return;
 
   navigator.clipboard.writeText(text).then(() => {
@@ -23262,7 +23260,7 @@ document.addEventListener('click', function(e) {
 .btn:disabled, .btn[aria-disabled="true"] { opacity: var(--opacity-disabled); cursor: not-allowed; }
 ```
 
-The `.btn-sm`, `.btn-lg`, `.btn-xl` sizes, the busy state and the print and forced-colors rules are those of "Responsive Behavior by Element" and "Submit Button Behavior". A page never writes `.btn` rules, a second button class or a button color.
+The `.btn-sm`, `.btn-lg`, `.btn-xl` sizes, the busy state and the print and forced-colors rules are those of "Size Scale", "Themes, direction, motion and contrast" and "Submit Button Behavior". A page never writes `.btn` rules, a second button class or a button color.
 
 ### JavaScript budget and the closed list
 
@@ -23281,7 +23279,7 @@ The `.btn-sm`, `.btn-lg`, `.btn-xl` sizes, the busy state and the print and forc
 | Consent banner enhancement | Optional: submits the banner and preferences forms in the background (the same POST, CSRF field included) and opens the preferences `<dialog>`; every form works without it, and the server alone sets `cookie_consent` ("Cookie Consent") |
 | Theme switch without a reload | An optional enhancement of the theme form: it sends the SAME form POST in the background and sets the class from the server's answer ("Theme Toggle"); the no-JS path is the form itself |
 | Banner dismissal without a reload | An optional enhancement of the dismiss form: it sends the SAME form POST in the background (CSRF field included) and removes the banner when the server answers; the server alone sets and reads the `dismissed_announcements` cookie, JavaScript never reads or writes it, and the no-JS path is the form itself ("Site Banner") |
-| Core instance terminal attachment | Uses a documented vendored terminal emulator for bounded raw `instance.output` bytes and the ANSI/VT control sequences used by the PTY surface, with project-specific extensions documented in IDEA.md; the app.js adapter never inserts PTY output as HTML or triggers clipboard or link actions |
+| Core instance terminal attachment | Uses a documented vendored terminal emulator for bounded raw PTY output bytes from the instance WebSocket and the ANSI/VT control sequences used by the PTY surface, with project-specific extensions documented in IDEA.md; the app.js adapter never inserts PTY output as HTML or triggers clipboard or link actions; `Alt+Shift+ArrowUp` and `Alt+Shift+ArrowDown` switch instances ("Instance Switcher (Core)") |
 | Project features declared in IDEA.md | Each in its own scoped file with its own line budget ("Scoped JavaScript files"), or, when every page needs it, in its own section of `app.js` with its own line count |
 
 **Never in JavaScript** (each was found in shipped projects; the server or CSS owns it):
@@ -23289,10 +23287,9 @@ The `.btn-sm`, `.btn-lg`, `.btn-xl` sizes, the busy state and the print and forc
 - Theme cycling and language choice: a form POST sets the cookie and the server renders the class. JavaScript never writes the cookie or `localStorage` and never reads `matchMedia`; its only part is the optional in-place enhancement of that same POST, which also recomputes the next mode from the live class (the "Theme switch without a reload" row).
 - Loading translations: strings reach the page rendered, or as `data-*` attributes of the element that needs them.
 - Building markup with `innerHTML`, template literals or string concatenation: render on the server, or clone a `<template>` element and set `textContent`.
-- Client-side routing, polling a page that the server can render, and `localStorage` as the source of truth for anything the server already knows are prohibited. A declared feature that updates live (for example, chat or a job log) uses server pushes over EventSource or its documented WebSocket and falls back to the server-rendered page with a manual refresh action; it never uses `<meta http-equiv="refresh">`. Only two pages refresh on a timer: the Logs page while its auto-refresh link is on (PART 17; a meta refresh the same link stops) and `/server/healthz`, where its accessible, pausable 30-second refresh is defined by PART 12 → "Refresh contract", and without JavaScript it exposes the manual `Refresh` link. The service-worker update check is the other allowed timer; it revalidates `/sw.js` and does not fetch or render page data.
+- Client-side routing, polling a page that the server can render, and `localStorage` as the source of truth for anything the server already knows are prohibited. A declared feature that updates live (for example, chat or a job log) uses server pushes over EventSource or its documented WebSocket and falls back to the server-rendered page with a manual refresh action; it never uses `<meta http-equiv="refresh">`. Only two pages refresh on a timer: the Logs page while its auto-refresh link is on, when the admin panel exists (PART 28; a meta refresh the same link stops), and `/server/healthz`, where its accessible, pausable 30-second refresh is defined by PART 12 → "Refresh contract", and without JavaScript it exposes the manual `Refresh` link. The service-worker update check is the other allowed timer; it revalidates `/sw.js` and does not fetch or render page data.
 - Form validation that HTML does (`required`, `pattern`, `min`, `max`, `type`, `:user-invalid`), accordions (`<details name>`), tabs (`:target`), tooltips and menus (`popover`, `:focus-within`), sticky and scroll effects (`position: sticky`, `scroll-snap`), counters (`counter-reset`), smooth scrolling, dark mode (`prefers-color-scheme`, `light-dark()`), parent styling from a child state (`:has()`).
 
-**Health refresh exception:** the `/server/healthz` page has the accessible, pausable 30-second refresh defined by PART 12 → "Refresh contract". Without JavaScript it exposes the manual `Refresh` link and never uses `<meta http-equiv="refresh">`. No other page-refresh polling is allowed.
 
 **Budget.** The shared features above total at most 600 lines; the whole `app.js` is at most 1,500 non-blank, non-comment lines. The lint counts them and fails above that. Each scoped file has its own budget of at most 300 non-blank, non-comment lines ("Scoped JavaScript files"). Over a budget means a feature on the "Never" list is in the file: move it, do not raise the number. The "Never in JavaScript" list applies to every JavaScript file of the project, scoped files included.
 
@@ -23310,7 +23307,7 @@ The `.btn-sm`, `.btn-lg`, `.btn-xl` sizes, the busy state and the print and forc
 
 ### Lint additions
 
-**The "Lint gate" row of "CSS Architecture (Cascade Layers)" also fails on every row of the Hard rules above:** a stylesheet that is not one of the allowed files or has template actions; a framework or compiled-component class (the patterns of rule 2); a custom property definition or `var()` whose name is outside the reference, the component-property forms and the project tokens; a color pair below its ratio (computed from the hex values of both themes, resolving `var()` aliases); `linear-gradient`, `radial-gradient`, `conic-gradient`, `transition: all`, or a `transform` inside a `:hover` or `:focus` rule; a literal color, size or duration outside the `tokens` layer; a class of the "Class name map"; `style=`, `<style>`, `<script>` with code or `on*=` in a template; a JavaScript file other than `app.js`, `sw.js`, the files of "Interactive API documentation pages" and the scoped files of "Scoped JavaScript files" (one level under `static/js/pages/` or `static/js/components/`, each with a row in IDEA.md `### JavaScript features`, loaded by a template and named after an existing page or component); a JavaScript file above its budget; `innerHTML`, `insertAdjacentHTML`, `document.write`, `eval` or `new Function` in any project JavaScript file; a vendored file outside `static/vendor/` or without a `VENDOR.md` row. A class that colors a button outside the five variants (`btn-success`, `btn-warning`, `btn-info`, `btn-green`) or a feature class on a `.btn`; a visible text node or an `aria-label` or `title` of key shape; an icon-only control without an accessible name; a translation key used by a template or handler that is missing from the default locale file. The test runs in `make test` like the rest of the gate and its output names the file, line and rule.
+**The "Lint gate" row of "CSS Architecture (Cascade Layers)" also fails on every row of the Hard rules above:** a stylesheet that is not one of the allowed files or has template actions; a framework or compiled-component class (the patterns of rule 2); a custom property definition or `var()` whose name is outside the reference, the component-property forms and the project tokens; a color pair below its ratio (computed from the hex values of both themes, resolving `var()` aliases); `linear-gradient`, `radial-gradient`, `conic-gradient`, `transition: all`, or a `transform` inside a `:hover` or `:focus` rule; a literal color, size or duration outside the `tokens` layer; a class of the "Class name map"; `style=`, `<style>`, `<script>` with code or `on*=` in a template; a JavaScript file other than `app.js`, `sw.js` and the scoped files of "Scoped JavaScript files" (one level under `static/js/pages/` or `static/js/components/`, each with a row in IDEA.md `### JavaScript features`, loaded by a template and named after an existing page or component); a JavaScript file above its budget; `innerHTML`, `insertAdjacentHTML`, `document.write`, `eval` or `new Function` in any project JavaScript file; a vendored file outside `static/vendor/` or without a `VENDOR.md` row. A class that colors a button outside the five variants (`btn-success`, `btn-warning`, `btn-info`, `btn-green`) or a feature class on a `.btn`; a visible text node or an `aria-label` or `title` of key shape; an icon-only control without an accessible name; a translation key used by a template or handler that is missing from the default locale file. The test runs in `make test` like the rest of the gate and its output names the file, line and rule.
 
 ## Page Layouts by Size, Forms and Filters
 
@@ -23537,7 +23534,7 @@ The layout tests of "Page Layouts by Size, Forms and Filters" also assert, at ev
 | `public.css` | `pages` | Placement and spacing of public page content only; shared header and footer component styles live in `components.css` | Third, on public pages |
 | `admin.css` | `pages` | The same for the admin panel (only where the admin panel exists) | Third, on admin pages instead of `public.css` |
 
-No other stylesheet is written by hand: a project never adds a file per page. The server also GENERATES stylesheets from its configuration and the tokens, each served as `/static/css/{name}.css` with an `ETag` from its inputs and never stored in the repository: `runtime.css` (layer `tokens`, linked right after `common.css` on every page and ALWAYS generated: it carries the toast durations `--toast-duration` and `--toast-duration-warning` rendered from `notify.webui`, plus the accent variables when a valid `branding.accent` is set, "Accent"). The HTML links the files in this order and the service worker precaches the hand-written files (`PRECACHE_ASSETS`); the generated stylesheets are never precached because their content follows the configuration: they are fetched network-first and cached at runtime under their `?v=` stamp (for `runtime.css` the stamp includes the configuration hash); the layer order, not the file order, decides the cascade.
+No other stylesheet is written by hand: a project never adds a file per page. The server also GENERATES stylesheets from its configuration and the tokens, each served as `/static/css/{name}.css` with an `ETag` from its inputs and never stored in the repository: `runtime.css` (layer `tokens`, linked right after `common.css` on every page and ALWAYS generated: it carries the toast durations `--toast-duration` and `--toast-duration-warning` rendered from `notify.webui`, plus the accent variables when a valid `branding.accent` is set, "Accent"). The HTML links the files in this order and the service worker precaches the hand-written files (`PRECACHE_ASSETS`); the generated stylesheets are never precached because their content follows the configuration: they are served cache-first like every `/static/` file and cached at runtime under their `?v=` stamp (for `runtime.css` the stamp includes the configuration hash); the layer order, not the file order, decides the cascade.
 
 ### Additional tokens
 
@@ -23631,6 +23628,7 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 | Utility | Effect |
 |---------|--------|
 | `.visually-hidden` | Hidden visually, available to assistive technology (the `clip` pattern); an element that appears on focus is the `.skip-link` component, never a utility |
+| `[hidden]` | `display: none`, so the attribute wins over every component rule |
 | `.text-start`, `.text-center`, `.text-end` | `text-align: start`, `center`, `end` (logical, never `left` or `right`); `.text-center` also sets `--cluster-justify: center`, so a `.cluster` inside a centered block centers (two declarations) |
 | `.text-muted` | `color: var(--color-muted)` |
 | `.text-mono` | Monospace font family and `font-size: 0.875rem` (two declarations) |
@@ -24056,7 +24054,7 @@ html.theme-light {
 | Layer | Holds | Rules |
 |-------|-------|-------|
 | `reset` | Box sizing, margin and padding reset | Nothing visual |
-| `tokens` | The `:root` custom properties (colors, spacing, radius, type) | The only place a literal color or a literal `font-size`, `margin`, `padding`, `gap` or `border-radius` value is written (every other dimension too: a `width`, `max-width` or `border-width` with no fitting token gets a component token `--component-{component}-{role}` defined here, "Additional tokens"; `0`, `auto`, percentages and keywords are not sizes) |
+| `tokens` | The `:root` custom properties (colors, spacing, radius, type) | The only place a literal color or a literal `font-size`, `margin`, `padding`, `gap` or `border-radius` value is written (every other dimension too: a `width`, `max-width` or `border-width` with no fitting token gets a component token `--{component}-{property}` defined here, "Additional tokens"; `0`, `auto`, percentages and keywords are not sizes) |
 | `base` | Bare element selectors (`body`, `a`, `h1`..`h6`, `label`, `input`) | Typography, color and spacing of plain elements, plus the one page-shell rule (`body` as a column flex container with `min-height: 100dvh`; the `<main>` flex rule is the `.site-main` primitive, never a bare `main` selector); never the layout or internals of a component |
 | `components` | Every shared component (`.btn`, `.section-card`, `.form-group`, `.toggle`, `.hub-list`, `.badge`, `.table-wrapper`) | Class selectors only, specificity at most `(0,4,1)` (a state selector such as `.toggle input:checked + .toggle-track` is allowed), self-contained: a component sets its own `display`, size and alignment and never relies on its parent for them. A descendant selector is allowed only when its parent is the component's OWN block class and its subject is an element that component owns (`.info-list dt`, `.data-table th`, `.toggle input`); one whose parent is a generic or foreign component (`.form-group label`, `.section-card h2`) is forbidden: write `.form-group-label` or `label:not(.toggle)` |
 | `pages` | Page-specific placement | Grid placement and spacing of shared components through their documented custom properties (`--toggle-size`); a page never restyles a component's internals and never invents a styled class (see "Classes" in the page shell rules) |
@@ -24179,7 +24177,7 @@ This rule governs the entire spec — it is not restricted to buttons, not restr
 
 ```html
 <!-- Submit button: works as a plain form POST; app.js adds the busy state (no inline handlers - CSP blocks on* attributes) -->
-<form method="post" action="/users/settings">
+<form method="post" action="/server/preferences">
   <input type="hidden" name="csrf_token" value="{csrf_token}">
   <button type="submit" class="btn btn-primary" data-loading-text="Saving...">Save</button>
 </form>
@@ -24409,7 +24407,7 @@ window.addEventListener('pageshow', (event) => {
 </dialog>
 ```
 
-**Note:** Native `<dialog>` element handles focus trap, Escape key, and backdrop automatically. `<form method="dialog">` closes the dialog with zero JavaScript - never use inline `onclick` handlers (blocked by CSP). Use `showModal()` (external JS) to open with backdrop.
+**Note:** Native `<dialog>` element handles focus trap and Escape key automatically; dismissal by backdrop click needs the `app.js` handler. `<form method="dialog">` closes the dialog with zero JavaScript - never use inline `onclick` handlers (blocked by CSP). Use `showModal()` (external JS) to open with backdrop.
 
 ### Toast vs Modal: When to Use Which
 
@@ -24557,7 +24555,7 @@ function renameItem(itemId) {
 
 **Toast Container (for stacking):**
 ```html
-<div id="toast-container" class="toast-container" role="region" aria-label="Notifications" aria-live="polite" data-toast-duration="3" data-toast-warning-duration="5">
+<div id="toast-container" class="toast-container" role="region" aria-label="Notifications" aria-live="polite" data-toast-duration="3" data-toast-warning-duration="5" data-close-label="Dismiss">
   <!-- Toasts inserted here, newest first -->
 </div>
 ```
@@ -24610,6 +24608,8 @@ function renameItem(itemId) {
 }
 
 @keyframes slideIn { from { transform: translateX(100%); opacity: 0; } }
+@keyframes slideOut { to { transform: translateX(100%); opacity: 0; } }
+.toast-removing { animation: slideOut 0.3s ease-in forwards; }
 @keyframes countdown { from { width: 100%; } to { width: 0%; } }
 
 /* Pause on hover is pure CSS - JS only syncs the removal timer */
@@ -24642,21 +24642,30 @@ dismissAllToasts();
 ```javascript
 // Auto-dismiss defaults: success/info 3s, warning 5s, error never (duration 0 = manual dismiss)
 function showToast(message, type = 'info') {
-  // the duration comes from the type, never from an argument: TOAST_DURATIONS (complete implementation in PART 16) holds MILLISECONDS, the seconds of data-toast-duration and data-toast-warning-duration on #toast-container (set from notifications.webui) times 1000, the same values the stylesheet's countdown uses
-  const duration = TOAST_DURATIONS[type] ?? TOAST_DURATIONS.info;
   const container = document.getElementById('toast-container');
+  // The duration comes from the type, never from an argument: the container's data attributes hold SECONDS (set from notifications.webui), the same values the stylesheet's countdown uses
+  const seconds = Number(container.dataset.toastDuration);
+  const durations = { success: seconds, info: seconds, warning: Number(container.dataset.toastWarningDuration), error: 0 };
+  const duration = (durations[type] ?? seconds) * 1000;
   const toast = document.createElement('div');
   toast.className = `toast toast-${type}`;
-  toast.textContent = message;
   toast.setAttribute('role', 'alert');
+  const text = document.createElement('span');
+  text.className = 'toast-message';
+  text.textContent = message;
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'toast-close';
+  close.setAttribute('aria-label', container.dataset.closeLabel);
+  close.textContent = '\u00d7';
+  const dismiss = () => {
+    toast.classList.add('toast-removing');
+    setTimeout(() => toast.remove(), 300);
+  };
+  close.addEventListener('click', dismiss);
+  toast.append(text, close);
   container.appendChild(toast);
-  requestAnimationFrame(() => toast.classList.add('toast-visible'));
-  if (duration > 0) {
-    setTimeout(() => {
-      toast.classList.remove('toast-visible');
-      toast.addEventListener('transitionend', () => toast.remove(), { once: true });
-    }, duration);
-  }
+  if (duration > 0) setTimeout(dismiss, duration);
 }
 ```
 
@@ -24685,6 +24694,7 @@ function showToast(message, type = 'info') {
     <span class="site-banner-text">Scheduled maintenance: 2026-07-06 02:00–04:00 UTC</span>
     <!-- Dismissal works with zero JS - the server appends the id to the cookie and redirects back -->
     <form method="post" action="/server/announcements/dismiss" class="site-banner-dismiss">
+      <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
       <input type="hidden" name="id" value="maintenance-2025-01">
       <button type="submit" class="site-banner-close" aria-label="Dismiss announcement">&times;</button>
     </form>
@@ -24757,7 +24767,7 @@ document.querySelectorAll(".site-banner .site-banner-dismiss").forEach((form) =>
 |---------|-------------|
 | **Position** | Header, right side, last item |
 | **Options** | Dark / Light / Auto (follows OS preference) |
-| **Persistence** | `theme` cookie (`light` \| `dark` \| `auto`) — server-readable, so the theme class is rendered on `<html>` with no init JS and no FOUC |
+| **Persistence** | Guests: `theme` cookie (`light` \| `dark` \| `auto`); signed-in sessions: "Theme preference source" — server-readable, so the theme class is rendered on `<html>` with no init JS and no FOUC |
 | **Keyboard** | Enter/Space cycles modes |
 | **Cycle order** | dark → light → auto → dark (wraps) — see "Theme Cycle Logic" below |
 | **No-JS fallback** | Auto theming works from pure CSS (`prefers-color-scheme`); the button IS a form submit: without JS it sets the cookie and the page reloads, and with JS the same POST is sent in the background and the theme switches in place with no reload (the enhancement below) |
@@ -24843,7 +24853,7 @@ No JS required — the button is a real form submit whose target is the server-c
 
 | Feature | Description |
 |---------|-------------|
-| **Position** | Header, right side, before the theme toggle, which is the last item |
+| **Position** | Header, right side; the instance switcher and the theme-toggle form are inside the dropdown, the toggle last |
 | **Icon** | Default user icon (no uploaded avatars — identity is the system user) |
 | **Size** | 32x32px, circular |
 | **Click** | Opens dropdown menu below icon |
@@ -24858,6 +24868,9 @@ No JS required — the button is a real form submit whose target is the server-c
 | *(divider)* | - | - |
 | **Help** | `/server/help` | Help documentation |
 | **Sign out** | `/server/auth/logout` | End the token session |
+| *(divider)* | - | - |
+| **Instance switcher** | - | Lists the signed-in user's instances ("Instance Switcher (Core)") |
+| **Theme toggle** | `/server/preferences` | The theme-toggle form ("Theme Toggle"), always the last item; left out on `/server/preferences` |
 
 **HTML Structure:**
 ```html
@@ -24874,7 +24887,17 @@ No JS required — the button is a real form submit whose target is the server-c
     <div class="dropdown-divider" role="separator"></div>
     <a href="/server/help" class="dropdown-item" role="menuitem">Help</a>
     <form action="/server/auth/logout" method="POST">
+      <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
       <button type="submit" class="dropdown-item logout" role="menuitem">Sign out</button>
+    </form>
+    <div class="dropdown-divider" role="separator"></div>
+    <!-- instance switcher entries ("Instance Switcher (Core)") -->
+    <form action="/server/preferences" method="POST" class="theme-toggle-form">
+      <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+      <input type="hidden" name="theme" value="{{ nextTheme .Theme }}">
+      <button type="submit" class="theme-button" aria-label="Switch theme (currently {{ .Theme }})" title="Switch theme">
+        <svg class="icon-theme"><!-- reflects .Theme: moon/sun/circle-half --></svg>
+      </button>
     </form>
   </div>
 </div>
@@ -25048,7 +25071,7 @@ textarea:user-invalid,
 **Applies project-wide to every feature that lets a user export or import data** — audit log exports, GDPR/CCPA data exports, PGP key exports, settings/config export, domain lists, created/shortened links, and any future export/import feature. This is a generic rule, not a spec for one named feature.
 
 **Export — never a forced/silent direct download:**
-- Export is a plain `<a href="...">` link or a plain `<button>`/`<form method="get">` — **no JavaScript required**, consistent with the "Text Browsers" no-JS convention (see Terminology).
+- Export is a plain `<a href="...">` link or a plain `<button>`/`<form method="get">` — **no JavaScript required**, consistent with the "Text Browsers" no-JS convention (see PART 13).
 - The server responds with the correct `Content-Type` and `Content-Disposition: attachment; filename="..."`. This hands the download to the browser's own native save flow — a "Save As" dialog if the browser is configured to ask where to save, the default downloads folder otherwise. That choice belongs to the browser/user, not the app; the app's job is only to return a real HTTP file response the browser can act on.
 - **Never** implement export via JavaScript `Blob` + `URL.createObjectURL()` + a synthetic clicked `<a download>`, and never make the File System Access API (`showSaveFilePicker()`) the *only* path — both require JavaScript and are unavailable (or fail silently) in Text Browsers and with JS disabled. A plain link/GET response is the platform-agnostic mechanism: it behaves the same in Chrome, Firefox, Safari, lynx, w3m, and any other HTTP client.
 
@@ -25444,8 +25467,9 @@ async function offlineFallbackResponse(url) {
 // PAGE SIDE (app.js, on every load): store the strings for the worker. The values are
 // rendered by the server from the translation keys offline.title, offline.heading,
 // offline.message, offline.unavailable_title, offline.unavailable_heading, offline.unavailable_message and offline.reload (the label of the watchdog's reload link) in the visitor's resolved language (lang and dir are the page's own)
+// The server renders the strings into <script type="application/json" id="offline-strings">; app.js copies them:
 // caches.open('{app_name}-offline-strings').then(c => c.put('/offline-strings.json',
-//   new Response(JSON.stringify(window.OFFLINE_STRINGS), { headers: { 'Content-Type': 'application/json' } })))
+//   new Response(document.getElementById('offline-strings').textContent, { headers: { 'Content-Type': 'application/json' } })))
 ```
 
 ### Cache Versioning & Updates
@@ -25577,7 +25601,7 @@ self.addEventListener('message', event => {
 | **Why** | A short list of real reasons for THIS application (it opens in its own window without browser chrome, has a launcher or home-screen icon, starts faster, keeps working offline for cached pages), and what installing does NOT do: no store, no account, no extra permission, and removing it is the browser's or the system's normal uninstall. Never generic marketing copy |
 | **How (no JavaScript)** | Static, server-rendered steps per browser family: Chrome and Edge (the install icon in the address bar, or the menu → Install), Safari on iOS (Share → Add to Home Screen), Safari on macOS (File → Add to Dock), Firefox on Android (menu → Install) and Firefox on desktop (no install support). The text is always present; nothing detects the browser, and no modal or dialog is used |
 | **Action** | ONE `<button type="button" class="btn btn-primary" data-install-action hidden>`: it exists only in this section, carries the `hidden` attribute in the markup and is revealed only after the browser fired `beforeinstallprompt`; where the event never fires (iOS, Firefox desktop, an installed app) the static steps are the whole answer |
-| **`hidden` must win** | `common.css` ends with `[hidden] { display: none; }` after every component rule, so a `.btn` (or any `display` rule) never overrides the attribute. A control that stays visible with `hidden` set is a defect |
+| **`hidden` must win** | `[hidden] { display: none; }` is a rule of the `utilities` layer ("Utilities"), which beats the components layer, so a `.btn` (or any `display` rule) never overrides the attribute. A control that stays visible with `hidden` set is a defect |
 | **Installed app** | `@media (display-mode: standalone) { .install-card { display: none; } }` in `public.css` (a class, because the CSS lint forbids ID selectors; `id="install"` exists only as the link target `/server/help#install`): an installed app does not offer itself again, with no JavaScript |
 | **Script** | The one handler lives in `app.js` and runs only when `[data-install-action]` exists: it calls `event.preventDefault()` on `beforeinstallprompt`, keeps the event, removes `hidden` from the button, calls `prompt()` on click and sets `hidden` again on `appinstalled`. No `console.log`, no alert, no stored flag and no cookie |
 | **Registry** | The section is part of the `/server/help` page itself (an `#install` card between Features and More help), not a separate help page |
@@ -25621,9 +25645,9 @@ async function subscribeToPush() {
   });
 
   // Send subscription to server
-  // csrfToken is the value of the readable csrf_token cookie
-  const csrfToken = (document.cookie.match(/(?:^|; )csrf_token=([^;]*)/) || [])[1] || '';
-  await fetch('/users/push/subscriptions', {
+  // csrfToken is the value of the readable {project_name}_csrf cookie
+  const csrfToken = (document.cookie.match(/(?:^|; ){project_name}_csrf=([^;]*)/) || [])[1] || '';
+  await fetch('/server/preferences/push/subscriptions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
     body: JSON.stringify(subscription)
@@ -25880,7 +25904,7 @@ The session lives in an `HttpOnly` + `Secure` + `SameSite` cookie. The browser s
 |---------|----------|---------|
 | **Cookie (HttpOnly + Secure + SameSite)** | Session — sent automatically; unreadable by JS | Expiry/logout |
 | **IndexedDB** | Offline data, cached responses | Manual/logout |
-| **localStorage** | Pure client-only state only (e.g. collapsed-panel state) — never session or auth data | Manual |
+| **localStorage** | Pure client-only state only — never session or auth data | Manual |
 
 **Session persists when:**
 - App is closed and reopened
@@ -25940,7 +25964,7 @@ async function clearClientData() {
 
 **This page must be editable, not read-only:** every cookie above except `{project_name}_build` needs a control on `/server/preferences` that the visitor can act on directly — a theme selector, a language selector, cookie-consent category toggles (reachable here, not only from the first-visit banner), a CCPA opt-out toggle, and a control for every app-specific `{project_name}_pref_*` setting below. Rendering the current values as plain text with no way to change them turns a preferences page into a status page — the entire point of this page is letting the guest change these settings in place. The page layout, buttons and save behavior are fixed by rules 13–17 of the sync contract below. `{project_name}_build` is the one exemption from the control requirement: it is an automatic, device-local cache-purge stamp set by the server on the first HTML response — it has no control, is never exported or imported, and is removed only by Reset.
 
-**App-specific guest preferences:** the table above is the base set every project needs; a project adds its own guest-scoped preferences as further cookies of the same kind, recorded in IDEA.md `## Business logic` → `### Product scope & non-goals` and never as new rows in this `AI.md` table (a project whose table lacks its `{project_name}_pref_*` cookies is correct, not incomplete): settings a visitor can adjust without an account (default view mode, results-per-page, sort order, syntax-highlighting theme, unit system, etc.). Name them `{project_name}_pref_{key}`, document each one (exact name, allowed values, default, export/import behavior) in IDEA.md `## Business logic` → `### Product scope & non-goals` — `AI.md` is read-only, so the base table above is never edited, and hold them to the same rules as `theme`/`lang`: cookie-only, read per request, never persisted server-side. They belong in this guest-scoped cookie set precisely because no login is involved — once a setting must be tied to an identity (available cross-device without an export code, or gated per-user), it belongs in the authenticated per-account preferences table instead (the optional Multi-User `user_preferences` table, if implemented), never here.
+**App-specific guest preferences:** the table above is the base set every project needs; a project adds its own guest-scoped preferences as further cookies of the same kind, recorded in IDEA.md `## Business logic` → `### Product scope & non-goals` and never as new rows in this `AI.md` table (a project whose table lacks its `{project_name}_pref_*` cookies is correct, not incomplete): settings a visitor can adjust without an account (default view mode, results-per-page, sort order, syntax-highlighting theme, unit system, etc.). Name them `{project_name}_pref_{key}`, document each one (exact name, allowed values, default, export/import behavior) in IDEA.md `## Business logic` → `### Product scope & non-goals` — `AI.md` is read-only, so the base table above is never edited, and hold them to the same rules as `theme`/`lang`: cookie-only, read per request, never persisted server-side. They belong in this guest-scoped cookie set precisely because no login is involved — once a setting must be tied to an identity (available cross-device without an export code, or gated per-user), it belongs in the user's `cli.yml` instead, never here.
 
 **Owner-scoped resource defaults:** when IDEA.md defines a default for resources owned by an identity (for example, whether a paste is public by default), store it durably by `owner_id` and resource type, separate from guest cookies and account UI preferences. An existing owner's create request that omits the setting uses the stored owner default; an explicit valid value updates that default only if IDEA.md says it should. On anonymous first create, the submitted valid value or the IDEA.md default is saved when the request establishes the owner. The default affects future creates only and is never included in guest preference export/import or sync. Native API writes require Bearer authentication; browser owner controls require the owner cookie and CSRF protection; a compatibility route keeps its declared protocol but resolves the same `owner_id`, never guest cookies. Linked and primary tokens share the `owner_id`; rotating or revoking a linked token leaves defaults intact, while revoking or deleting the primary owner removes them. Resetting the setting deletes its row and restores the IDEA.md default. The durable owner-default row is included in full server backups and returns with that owner when its backed-up state is restored; owner deletion removes the setting atomically with the owned rows, while existing backups follow normal retention and are not rewritten.
 
@@ -25987,7 +26011,7 @@ Preferences aren't tied to identity — any two guests who set the same `theme`/
 | 15 | **Page layout and buttons** | `/server/preferences` is ONE `<form method="POST" action="/server/preferences">` carrying the CSRF token and every section: appearance (`theme`), language (`lang`), cookie-consent and CCPA controls, every `{project_name}_pref_{key}` control — all sections always visible, none collapsed or revealed by a button. A **More preferences** card, outside the form, links every registered preferences page (see "Preferences and Help Hubs"). The form has exactly three action buttons (the header theme toggle is a separate mini-form on other pages and is OMITTED from the header on this page, whose own form carries the theme control; the header markup is otherwise identical on every page): **Save** (submit; applies every changed field, then `303` per rules 9–10), **Cancel** (a link to the rule 10 redirect target; discards unsaved edits, sends no write) and **Reset** (a `type="button"` with `popovertarget` that opens a native HTML `popover` — no JS; the popover holds the warning, an **Erase everything** submit with `action=reset`, and a dismiss control using `popovertargetaction="hide"`; those two belong to Reset, not to the page's button set; forgets the visitor completely: every noncredential cookie this app set — `theme`, `lang`, `{project_name}_pref_*`, `cookie_consent`, `ccpa_opt_out`, `{project_name}_build`, plus any other noncredential cookie the project defines (announcement dismissals, flash messages, age-verification or content-acknowledgment cookies, forwarding preferences) — is deleted (`Max-Age=0`, same `Path`/attributes as rule 8), and the `303` carries `Clear-Site-Data: "storage"` to wipe localStorage/sessionStorage/IndexedDB without JS. Defaults apply and the consent banner returns on the next page. Never deletes session, CSRF or other credential cookies — signing out is a separate action. The popover warning states exactly what is erased. Only Reset confirms — Save and Cancel never ask for confirmation. The popover is styled with CSS, and a direct `POST action=reset` behaves identically on the server). No per-section save buttons and no "Sync", "Export", "Import" or "Show" buttons: sync has its own page. Every other preferences page (`/server/preferences/sync`, `/server/preferences/tokens` where the project has owner tokens, and project pages) is NOT part of this form: each lives on its own page, reached from the More preferences card, and those pages' own forms are exempt from this button limit. Reset never deletes credential cookies: session, CSRF and, when the project defines owner tokens, the owner-token cookie **Button styling and spacing:** Save is the page's only `.btn-primary`; Cancel is `.btn-secondary`; Reset is an outlined `.btn-danger` and sits apart from the other two (its own group at the end of the row with `margin-inline-start: auto`, at least `--space-4` from Cancel, never beside Save as an equal); the tab order is Save, Cancel, Reset. The action row is followed by `--space-6` of space, so it never touches the More preferences card, and no button uses a success color for Save. |
 | 16 | **Web save never fails validation** | `422 VALIDATION_FAILED` (rule 11) is API-only. A web `POST /server/preferences` or `POST /server/preferences/sync` always answers `303` (rule 9) — including empty submits, unchecked checkboxes (absent fields), invalid values (dropped) and a bad `code`. The only `4xx` is a missing/invalid CSRF token (`403`), so every preferences form MUST always render the token and post only to the canonical route, never to the `/api/{api_version}/…` mirror |
 | 17 | **Consent and CCPA controls** | The page form's cookie-consent toggles (`consent_preferences`, `consent_analytics`; `essential` is always on and not a field) and the CCPA opt-out toggle (`ccpa_opt_out`, rendered only when `privacy.data.sold` is `true`; otherwise absent and never written) are web-form-only controls handled by `POST /server/preferences`, with a hidden `consent_form=1` marker rendered inside the form. They are applied only when `consent_form=1` is present — an unchecked checkbox then means off, while a POST without the marker (the header theme toggle) never touches consent or CCPA. Applying writes `cookie_consent` (JSON per PART 15 consent state, with a fresh timestamp in Unix seconds) and `ccpa_opt_out` with the rule 8 attributes. Import and the API mirror never write them, Reset deletes them (rule 15), and they are never exported (rule 1). The privacy page's own CCPA form is the one other writer of `ccpa_opt_out` (`POST /server/ccpa`), as the cookie banner is the other writer of `cookie_consent` (`POST /server/consent`). Both writers read the same two granular field names, `consent_preferences` and `consent_analytics` (`on` when checked, absent means off): `POST /server/consent` takes `choice` (`accept`, `decline` or `save`) and, for `save`, those two fields; the no-JS fallback of the Manage Preferences dialog is the `/server/privacy` page, which renders the same form inline (`#cookie-preferences`) and posts it to `/server/consent` with `choice=save` |
-| 18 | **Consent gate** | An explicit preference action (Save, Import, an API write) is not itself consent to the Preferences cookie category, and a visitor who has taken no consent action has the category off. `theme`, `lang` and every `{project_name}_pref_{key}` cookie belong to the **Preferences** cookie category, not to the essential one, so import, save and sync set them only on a device whose `cookie_consent` has `preferences: true` (the same per-device consent that is never exported, rule 1). The gate sits in the one shared implementation, after validation and before any cookie is written, for the web routes and the API mirror alike. The gate governs preference WRITES only: a `?lang=` link without consent still sets the language for that one response and writes no cookie, because it is a request parameter, not a preference write. When the category is not accepted (no `cookie_consent` cookie, or `preferences: false`): nothing is written, `applied` is empty, every valid value is reported in `ignored`, and the API `data` carries `"consent_required": true`. The web route still answers `303` (rules 9 and 16), never a `4xx`, and the redirect carries `consent_required=1` as a query parameter that the landing page reads, never stores, and turns into a notice pointing at the cookie-consent toggle of rule 17. An import link opened on a new device therefore applies nothing until that device's visitor accepts Preferences and opens the link again; the server keeps no pending state. While the cookies are absent the page renders with the defaults (the language detected from `Accept-Language`). **The header toggles are gated too.** The no-JavaScript header theme POST and the language switcher are preference writes like any other: with no consent they write nothing, answer `303` with `consent_required=1` (the notice of rule 17 appears) and the theme or language does not change. Only the theme block of `static/js/app.js` may change the `<html>` class for the CURRENT page view, after the server accepted the POST, and it stores nothing. **Cookie visibility is one rule for every preference cookie** (`theme`, `lang`, `{project_name}_pref_{key}`): HttpOnly, because no script reads them, and set only after consent, like `owner_token` |
+| 18 | **Consent gate** | An explicit preference action (Save, Import, an API write) is not itself consent to the Preferences cookie category, and a visitor who has taken no consent action has the category off. `theme`, `lang` and every `{project_name}_pref_{key}` cookie belong to the **Preferences** cookie category, not to the essential one, so import, save and sync set them only on a device whose `cookie_consent` has `preferences: true` (the same per-device consent that is never exported, rule 1). The gate sits in the one shared implementation, after validation and before any cookie is written, for the web routes and the API mirror alike. The gate governs preference WRITES only: a `?lang=` link without consent still sets the language for that one response and writes no cookie, because it is a request parameter, not a preference write. When the category is not accepted (no `cookie_consent` cookie, or `preferences: false`): nothing is written, `applied` is empty, every valid value is reported in `ignored`, and the API `data` carries `"consent_required": true`. The web route still answers `303` (rules 9 and 16), never a `4xx`, and the redirect carries `consent_required=1` as a query parameter that the landing page reads, never stores, and turns into a notice pointing at the cookie-consent toggle of rule 17. An import link opened on a new device therefore applies nothing until that device's visitor accepts Preferences and opens the link again; the server keeps no pending state. While the cookies are absent the page renders with the defaults (the language detected from `Accept-Language`). **The header toggles are gated too.** The no-JavaScript header theme POST and the language switcher are preference writes like any other: with no consent they write nothing, answer `303` with `consent_required=1` (the consent notice appears) and the theme or language does not change. Only the theme block of `static/js/app.js` may change the `<html>` class for the CURRENT page view, after the server accepted the POST, and it stores nothing. **Cookie visibility is one rule for every preference cookie** (`theme`, `lang`, `{project_name}_pref_{key}`): HttpOnly, because no script reads them, and set only after consent, like `owner_token` |
 
 **Page layout (`/server/preferences`) — one form, one Save, always visible, then the More preferences card:**
 ```
@@ -26360,13 +26384,7 @@ async function requestPersistentStorage() {
   <link rel="stylesheet" href="{{ asset "css/public.css" }}">
 </head>
 <body>
-  <!-- Offline indicator -->
-  <div id="offline-indicator" aria-live="polite"></div>
-
-  <!-- App content -->
-  <div id="app"></div>
-
-  <script src="{{ asset "js/app.js" }}"></script>
+  <!-- Body content: "Body and Page-Chrome Conformance" -->
 </body>
 </html>
 ```
@@ -26385,32 +26403,31 @@ async function requestPersistentStorage() {
 /
 ├── manifest.json                 # App manifest
 ├── sw.js                         # Service worker
-├── static/
-│   ├── css/
-│   │   ├── common.css
-│   │   ├── components.css
-│   │   └── public.css
-│   ├── js/
-│   │   └── app.js                # Includes SW registration
-│   ├── icons/
-│   │   ├── favicon-16.png
-│   │   ├── favicon-32.png
-│   │   ├── icon-72.png
-│   │   ├── icon-96.png
-│   │   ├── icon-128.png
-│   │   ├── icon-144.png
-│   │   ├── icon-152.png
-│   │   ├── icon-180.png          # Apple touch icon
-│   │   ├── icon-192.png
-│   │   ├── icon-384.png
-│   │   ├── icon-512.png
-│   │   ├── icon-maskable-192.png # Maskable (Android adaptive)
-│   │   ├── icon-maskable-512.png
-│   │   └── badge-72.png          # Notification badge
-│   └── splash/                   # iOS splash screens
-│   │   ├── iphone-1179x2556.png
-│   │   └── iphone-1284x2778.png
-└── index.html                    # With all meta tags
+└── static/
+    ├── css/
+    │   ├── common.css
+    │   ├── components.css
+    │   └── public.css
+    ├── js/
+    │   └── app.js                # Includes SW registration
+    ├── icons/
+    │   ├── favicon-16.png
+    │   ├── favicon-32.png
+    │   ├── icon-72.png
+    │   ├── icon-96.png
+    │   ├── icon-128.png
+    │   ├── icon-144.png
+    │   ├── icon-152.png
+    │   ├── icon-180.png          # Apple touch icon
+    │   ├── icon-192.png
+    │   ├── icon-384.png
+    │   ├── icon-512.png
+    │   ├── icon-maskable-192.png # Maskable (Android adaptive)
+    │   ├── icon-maskable-512.png
+    │   └── badge-72.png          # Notification badge
+    └── splash/                   # iOS splash screens
+        ├── iphone-1179x2556.png
+        └── iphone-1284x2778.png
 ```
 
 Screenshots are optional. Include screenshot files only when `manifest.json` references them.
@@ -26459,7 +26476,6 @@ Screenshots are optional. Include screenshot files only when `manifest.json` ref
 | 406 | Not Acceptable | A page with no JSON pair asked for `Accept: application/json` (`NOT_ACCEPTABLE`) |
 | 409 | Conflict | Duplicate resource, version conflict |
 | 410 | Gone | Resource permanently deleted |
-| 422 | Unprocessable Entity | Semantic validation errors |
 | 429 | Too Many Requests | Rate limit exceeded |
 | 500 | Internal Server Error | Server-side errors |
 | 502 | Bad Gateway | Upstream service failure |
@@ -26684,7 +26700,7 @@ A route opts into bare-value output only by declaring a primary value; there is 
 type Route struct {
     // GET, POST, PUT, PATCH, DELETE (HEAD is implied by every GET, OPTIONS is answered by the CORS middleware: neither is registered)
     Method string
-    // api, page or internal: the class the route is compared under (api: router and inventory; page: router, inventory and, for a rendered page, the PageRegistry; internal: router and inventory only). The registry checks it against the Path (a path under /api/ or the /mcp alias is api, except that every metrics route, including /api/metrics[/{service}] and /api/{api_version}/server/metrics[/{service}], is internal: the metrics routes are in no MCP tool list or llms.txt document, yet they are never content-negotiated; the debug and local-CLI control routes are internal; every other route is page, with ONE exception: the OIDC back-channel logout receiver `POST /server/auth/oidc/{provider}/backchannel-logout` is a server-to-server protocol route outside `/api/` and is api, with Auth `signed`, in no MCP tool list and no PageRegistry) and rejects a contradiction. Internal is true exactly when Kind is internal
+    // api, page or internal: the class the route is compared under (api: router and inventory; page: router, inventory and, for a rendered page, the PageRegistry; internal: router and inventory only). The registry checks it against the Path (a path under /api/ or the /mcp alias is api, except that every metrics route, including /api/metrics[/{service}] and /api/{api_version}/server/metrics[/{service}], is internal: the metrics routes are in no MCP tool list or llms.txt document, yet they are never content-negotiated; the debug and local-CLI control routes are internal; every other route is page) and rejects a contradiction. Internal is true exactly when Kind is internal
     Kind string
     // The versioned path, for example /api/{api_version}/jokes/{id}
     Path string
@@ -26692,7 +26708,7 @@ type Route struct {
     OperationID string
     // One line; feeds llms.txt and the MCP tool description
     Summary string
-    // none, owner, operator, token (any valid Bearer token, owner or linked: the MCP endpoint), service (a per-service metrics token) setup (the one-time setup Bearer token, valid only while setup is pending: the setup API routes), session (a signed-in session: the web session cookie, plus a Bearer token of the same account on a route whose row of the auth-exceptions table says Bearer, such as logout), partial (the mid-login `partial_token`: the 2FA and recovery-key routes) or signed (no cookie and no Bearer: the signed token or message in the request is the credential, such as the OIDC back-channel logout receiver and the SAML ACS and SLO callback)
+    // none, owner, operator, token (any valid Bearer token, `sys_`, owner or linked: the MCP endpoint), service (a per-service metrics token) setup (the one-time setup Bearer token, valid only while setup is pending: the setup API routes), session (a signed-in session: the web session cookie, plus a Bearer token of the same account on a route whose row of the auth-exceptions table says Bearer, such as logout), partial (the mid-login `partial_token`: the 2FA and recovery-key routes) or signed (no cookie and no Bearer: the signed token or message in the request is the credential)
     Auth string
     // Listed in llms.txt (public and authenticated routes; never operator-only or service ones). Listed does NOT limit MCP:
     // the MCP tool list is generated from the registry for every route the caller's token may call, and the operator token also sees
@@ -26961,7 +26977,6 @@ src/server/template/
 ├── layout/
 │   ├── base.tmpl            # Root shell of EVERY page: <html>, head, skip links, banner dock, then the layout body, toast container, confirm dialog, scripts
 │   ├── public.tmpl          # Public and server pages: /, /server/*, /server/auth/*, project routes
-│   ├── account.tmpl         # Signed-in user and organization pages: /users/*, /orgs/* (only when the project has Regular User accounts)
 │   └── admin.tmpl           # Admin panel: /server/{admin_path}/* (only when the project has an admin panel)
 ├── partial/
 │   ├── head.tmpl            # <head>: meta, title, CSS links
@@ -26970,22 +26985,18 @@ src/server/template/
 │   ├── toast.tmpl           # Toast container (with its i18n and consent data)
 │   ├── confirm_dialog.tmpl  # The shared <dialog> confirm modal
 │   ├── scripts.tmpl         # JavaScript includes before </body>
-│   ├── public/             # Chrome of the public AND account layouts
+│   ├── public/             # Chrome of the public layout
 │   │   ├── header.tmpl      # Brand, nav row, header actions
 │   │   ├── nav.tmpl         # Nav links in the header row
 │   │   ├── nav_drawer.tmpl  # The mobile nav drawer (the same links), rendered after the footer
 │   │   ├── actions_guest.tmpl  # Header actions while signed out: preferences link, theme toggle
 │   │   ├── actions_user.tmpl   # Header actions while signed in: notification bell, profile menu, theme toggle (only with sign-in for non-admins)
-│   ├── account/            # Only when the project has Regular User accounts
-│   │   └── subnav.tmpl      # Account section navigation (Profile, Settings, Tokens, Organizations)
 │   └── admin/              # Only when the project has an admin panel
 │       ├── header.tmpl      # Admin header: brand, notification bell, admin menu
 │       ├── sidebar.tmpl     # Admin sidebar navigation
 │       └── footer.tmpl      # Admin footer: version, docs, status
 ├── page/                  # Public and server pages: index, healthz, error, about, privacy, terms, help, preferences, ...
-├── auth/                   # Sign-in pages the project has (login; register and forgot only with Regular User accounts)
-├── user/                  # Account pages (only with Regular User accounts)
-├── org/                  # Organization pages (only with organizations)
+├── auth/                   # Sign-in pages the project has (login)
 ├── admin/                  # Admin pages (only with an admin panel)
 └── component/                  # Reusable page components: pagination, search, {project}/...
 ```
@@ -27080,7 +27091,6 @@ func renderFallbackError(w http.ResponseWriter, r *http.Request, status int) {
 | Layout | Routes | Design Philosophy |
 |--------|--------|-------------------|
 | `public.tmpl` | `/`, `/server/*`, `/server/auth/*`, project routes | Clean, marketing-friendly, top navigation |
-| `account.tmpl` | `/users/*`, `/orgs/*` (only with Regular User accounts) | The public chrome plus the account section navigation |
 | `admin.tmpl` | `/server/{admin_path}/*` (only with an admin panel) | Dashboard-style, sidebar navigation, data-dense |
 
 ### Public Layout (`public.tmpl`)
@@ -27120,7 +27130,7 @@ func renderFallbackError(w http.ResponseWriter, r *http.Request, status int) {
 
 **Public nav contains (project-specific):**
 - Home (`/`), omitted when it would be the only link and the page is `/`
-- App-specific feature pages (e.g., API docs, features, pricing)
+- App-specific feature pages (e.g., features, pricing)
 - Login — the per-system-user `sys_` token login (core); the same page accepts the admin token when the project implements the admin panel (PART 28)
 - Session menu (if signed in): Theme, Help, Logout
 
@@ -27192,7 +27202,8 @@ html.theme-light {
 **Theme preference source:**
 | Context | Preference Source | Fallback |
 |---------|-------------------|----------|
-| Public | `theme` cookie (server-readable) | `dark` |
+| Public (guest) | `theme` cookie (server-readable) | `dark` |
+| Signed-in `sys_` session | `cli.yml` `tui.theme` | `dark` |
 | Admin | `admin_preferences.theme` | `dark` |
 
 The server resolves whichever of these applies into a single `.Theme` template
@@ -27268,19 +27279,18 @@ document.querySelectorAll('.theme-toggle-form').forEach((form) => {
 
 ### Layout Partials
 
-| Partial | Public | Account | Admin | Purpose |
-|---------|:------:|:-------:|:-----:|---------|
-| `partial/head.tmpl`, `partial/skip_links.tmpl`, `partial/banner_dock.tmpl`, `partial/toast.tmpl`, `partial/confirm_dialog.tmpl`, `partial/scripts.tmpl` | ✓ | ✓ | ✓ | The shell, rendered by `base.tmpl` on every page |
-| `partial/public/header.tmpl` | ✓ | ✓ | | Brand, top nav and `.site-header-actions`, then `branding.content.header` ("Page Content") |
-| `partial/public/nav.tmpl` | ✓ | ✓ | | Navigation links in the header row |
-| `partial/public/nav_drawer.tmpl` | ✓ | ✓ | | The mobile nav drawer with the same links, after the footer |
-| `partial/public/actions_guest.tmpl` | ✓ | | | Header actions while signed out (the Guest Header) |
-| `partial/public/actions_user.tmpl` | ✓ | ✓ | | Header actions while signed in: notification bell, profile menu (only with sign-in for non-admins) |
-| `partial/public/footer.tmpl` | ✓ | ✓ | | Footer links |
-| `partial/account/subnav.tmpl` | | ✓ | | Account section navigation |
-| `partial/admin/header.tmpl` | | | ✓ | Brand + bell + admin menu |
-| `partial/admin/sidebar.tmpl` | | | ✓ | Collapsible sidebar navigation |
-| `partial/admin/footer.tmpl` | | | ✓ | Version, docs, status |
+| Partial | Public | Admin | Purpose |
+|---------|:------:|:-----:|---------|
+| `partial/head.tmpl`, `partial/skip_links.tmpl`, `partial/banner_dock.tmpl`, `partial/toast.tmpl`, `partial/confirm_dialog.tmpl`, `partial/scripts.tmpl` | ✓ | ✓ | The shell, rendered by `base.tmpl` on every page |
+| `partial/public/header.tmpl` | ✓ | | Brand, top nav and `.site-header-actions`, then `branding.content.header` ("Page Content") |
+| `partial/public/nav.tmpl` | ✓ | | Navigation links in the header row |
+| `partial/public/nav_drawer.tmpl` | ✓ | | The mobile nav drawer with the same links, after the footer |
+| `partial/public/actions_guest.tmpl` | ✓ | | Header actions while signed out (the Guest Header) |
+| `partial/public/actions_user.tmpl` | ✓ | | Header actions while signed in: notification bell, profile menu (only with sign-in for non-admins) |
+| `partial/public/footer.tmpl` | ✓ | | Footer links |
+| `partial/admin/header.tmpl` | | ✓ | Brand + bell + admin menu |
+| `partial/admin/sidebar.tmpl` | | ✓ | Collapsible sidebar navigation |
+| `partial/admin/footer.tmpl` | | ✓ | Version, docs, status |
 
 ### Static Assets Organization
 
@@ -27337,7 +27347,7 @@ A Copy control may, only after a direct user gesture, read the value already ren
 
 | Rule | Description |
 |------|-------------|
-| **Global file plus scoped files** | `static/js/app.js` is the global file: the closed list and budget of "Frontend Conformance Contract", loaded on every page. Behavior that only one page or one component needs lives in a scoped file ("Scoped JavaScript files"): `static/js/pages/{page}.js` or `static/js/components/{component}.js`, one file each, never a shared grab-bag. The other exceptions are the vendor documentation tools of "Interactive API documentation pages" and the service worker `static/js/sw.js`, served at `/sw.js` because its scope is the site root |
+| **Global file plus scoped files** | `static/js/app.js` is the global file: the closed list and budget of "Frontend Conformance Contract", loaded on every page. Behavior that only one page or one component needs lives in a scoped file ("Scoped JavaScript files"): `static/js/pages/{page}.js` or `static/js/components/{component}.js`, one file each, never a shared grab-bag. The other exception is the service worker `static/js/sw.js`, served at `/sw.js` because its scope is the site root |
 | **Minimal JS** | CSS-first, JS only when absolutely necessary |
 | **No frameworks** | No React, Vue, Alpine, jQuery, etc. in the project's own JS |
 | **No bundlers** | No webpack, vite, rollup - plain JS only |
@@ -27426,7 +27436,6 @@ layout/base.tmpl
   └── partial/head, skip_links, banner_dock
   └── body block, filled by the layout:
         public.tmpl   → public/header (with public/nav and actions_guest or actions_user), content, public/footer, public/nav_drawer
-        account.tmpl  → public/header (actions_user), account/subnav, content, public/footer, public/nav_drawer
         admin.tmpl    → admin/header, admin/sidebar, content, admin/footer
   └── partial/toast, confirm_dialog, scripts
 ```
@@ -27436,17 +27445,16 @@ layout/base.tmpl
 | Rule | Description |
 |------|-------------|
 | **Shell partials** | `partial/head`, `skip_links`, `banner_dock`, `toast`, `confirm_dialog`, `scripts`: rendered by `base.tmpl` on every page, never by a page |
-| **Context partials** | `partial/public/*` (public and account layouts), `partial/account/*`, `partial/admin/*` |
+| **Context partials** | `partial/public/*` (public layout), `partial/admin/*` |
 | **Component partials** | Reusable page components in `component/` (pagination, search, project components) |
 | **No page-specific partials** | If used once, it's not a partial |
 | **Self-contained** | A partial's own styles are in `components.css` and its own script is the scoped file `static/js/components/{component}.js` ("Scoped JavaScript files"); a partial never carries an inline `<style>` or `<script>` |
 
-**Mandatory Partials** (every project; the account and admin ones exactly when the project has that feature):
+**Mandatory Partials** (every project; the admin ones exactly when the project has that feature):
 ```
 partial/
 ├── head.tmpl  skip_links.tmpl  banner_dock.tmpl  toast.tmpl  confirm_dialog.tmpl  scripts.tmpl
 ├── public/   header.tmpl  nav.tmpl  nav_drawer.tmpl  actions_guest.tmpl  footer.tmpl  (actions_user.tmpl with sign-in for non-admins)
-├── account/  subnav.tmpl  (only with Regular User accounts)
 └── admin/    header.tmpl  sidebar.tmpl  footer.tmpl  (only with an admin panel)
 ```
 
@@ -27550,7 +27558,7 @@ Mobile:
   <a href="/" class="site-brand">{project_name}</a>
 
   <!-- Desktop: inline links, centered | Mobile: hamburger only -->
-  <nav class="nav-links">
+  <nav class="nav-links" id="navigation">
     <a href="/">Home</a>
     <!-- App-specific sections (project-defined) -->
     <!-- Login: a nav link, only while nobody is signed in -->
@@ -27592,7 +27600,7 @@ Mobile:
          (nextTheme(), see "Theme preference source" → "Theme Cycle Logic"),
          never a hardcoded value - that's what makes repeated clicks keep
          cycling instead of sticking after the first one. .Theme is the
-         single resolved value (cookie for public, DB preference for admin -
+         single resolved value (cookie for guests, `cli.yml` `tui.theme` for a signed-in session, DB preference for the admin session -
          see "Theme preference source" above). -->
     <form action="/server/preferences" method="POST" class="theme-toggle-form">
       <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
@@ -27866,7 +27874,7 @@ Projects can create additional partials for functionality unique to that applica
 
 **App-Specific Partials (add to existing structure):**
 
-See **Template Structure** above for the mandatory partials (the shell, `partial/public/*`, and `partial/account/*` and `partial/admin/*` where the project has those features). App-specific components go in `component/`:
+See **Template Structure** above for the mandatory partials (the shell, `partial/public/*`, and `partial/admin/*` where the project has that feature). App-specific components go in `component/`:
 ```
 src/server/template/component/
 ├── search-box.tmpl          # APP-SPECIFIC - search component
@@ -28072,7 +28080,7 @@ Full CSS rules (custom properties, theming, layout): see "CSS Rules" earlier in 
 - **Theme switching MUST work seamlessly**: without JavaScript the toggle's form POST sets the cookie and reloads the page; with JavaScript, `app.js` submits it in the background and switches the theme class in place with no reload
 - **All interactive elements MUST be clearly visible** in both themes
 - **Syntax highlighting MUST adapt** to theme (use appropriate colors for each theme)
-- **User preference persisted** in the `theme` cookie - server-readable, so pages render themed without JS
+- **User preference persisted** in the `theme` cookie for guests (`cli.yml` `tui.theme` for a signed-in session, the DB preference for the admin session) - server-readable, so pages render themed without JS
 - **Default to dark** if no preference set
 
 **Theme Implementation Location:**
@@ -28177,8 +28185,7 @@ var TerminalPaletteLight = TerminalPalette{
 }
 ```
 
-- TUI: `lipgloss` (via `termenv`) auto-detects `NO_COLOR` and downgrades to
-  plain output on its own — no additional check needed in
+- TUI: styles also gate on `ColorEnabled(nil)` (PART 8), in
   `StylesFromTerminalPalette`
 - CLI: gate explicitly on `ColorEnabled(nil)` (PART 8) as shown in
   "CLI Colored Output" below — raw `fmt.Printf` ANSI escapes are not
@@ -28209,7 +28216,7 @@ For terminal theme selection, an explicit `tui.theme: dark` or `light` wins. `tu
 
 **Theme Detection Flow:**
 ```
-1. Server reads user preference: theme cookie (guests) or DB preference (logged-in)
+1. Server reads user preference: theme cookie (guests), `cli.yml` `tui.theme` (signed-in `sys_` session) or DB preference (admin session)
 2. If there is no preference: render the class of `branding.theme` (shipped default `dark`).
    If the preference is "auto": render theme-auto; the CSS prefers-color-scheme media query
    applies light or dark - no JS detection
@@ -28219,7 +28226,7 @@ For terminal theme selection, an explicit `tui.theme: dark` or `light` wins. `tu
 ```
 
 **Theme Switching:**
-- Provide the theme control in the UI (one cycle button in the header whose icon shows the current mode, ☀️ Light / 🌙 Dark / 🔄 Auto, and the three named choices on the Preferences page) as a POST form that sets the `theme` cookie (public) or saves the DB preference (admin) - works without JS
+- Provide the theme control in the UI (one cycle button in the header whose icon shows the current mode, ☀️ Light / 🌙 Dark / 🔄 Auto, and the three named choices on the Preferences page) as a POST form that sets the `theme` cookie (guests), writes `cli.yml` `tui.theme` (signed-in `sys_` session) or saves the DB preference (admin session) - works without JS
 - Apply theme class to `<html>` element: `theme-light`, `theme-dark`, `theme-auto`
 - The toggle's target is always the NEXT mode computed server-side from the
   current preference (`nextTheme()`, dark → light → auto → dark) - never a
@@ -28356,7 +28363,6 @@ branding:
 | **Active content** | Scripts, styles, forms and frames are stripped by the sanitizer |
 | **Limits** | At most 256 KiB per body. A larger body, an unknown `format` or any other unusable value is ignored, one warning names the key, and the built-in content is used (the "Invalid → default" rule, PART 5) |
 | **Rendering** | One helper returns the final, sanitized, language-resolved HTML for a request: `operatorHTML(r *http.Request, name string) template.HTML`, where `name` is `header`, `about`, `privacy`, `terms` or `footer`. It returns an empty string when there is no usable entry, and then the built-in content applies. Every template calls it. The only other readers are the JSON responses that carry the content itself (`/api/{api_version}/server/about` and `/api/{api_version}/server/terms`): each calls the source helper `operatorSource(r *http.Request, name string) (body, format string, ok bool)`, which returns the language-resolved body after placeholder substitution as written (not sanitized or rendered: the client renders it), with its configured `format` (`md`, `html` or `txt`; the JSON field names them `markdown`, `html` and `text`), and `ok` false when there is no usable entry, then the built-in text applies. The JSON `privacy` response (`/api/{api_version}/server/privacy`) carries only the sanitized extension, as its `extension` field from `operatorHTML(r, "privacy")` (empty when there is none), and never the source. No other handler reads the configuration itself |
-| **Overlay hosts** | Bodies are served as written, except that an external clearnet link in a body renders as plain text. |
 
 **Admin panel (SERVER and HYBRID, when the project implements it):** the Pages editors (About, Privacy, Terms) and the footer editor write these keys to the file that supplies them (PART 5 → "Configuration Files"); there is no separate content file, "Reset to default" removes the entry (the footer editor has its own `footer` page and API, never the pages routes: no `pages/{page}` route accepts `footer`), and a new entry is written as `md` (`html` for header and footer).
 
@@ -28441,7 +28447,7 @@ branding:
 | Route type | Value |
 |------------|-------|
 | Public pages (homepage, docs, about) | `index,follow` |
-| `/admin`, `/api/*`, auth pages (login, register, reset) | `noindex,nofollow` |
+| `/server/{admin_path}/*`, `/api/*`, auth pages (login) | `noindex,nofollow` |
 | Internal/health/debug endpoints | `noindex,nofollow` |
 
 Default to `index,follow` only for routes explicitly marked public; every other route defaults to `noindex,nofollow` (fail closed).
@@ -28586,6 +28592,10 @@ seo:
 **Sitemap Configuration:**
 
 ```yaml
+seo:
+  sitemap:
+    # add image entries to the sitemap
+    include_images: false
 ```
 
 **Sitemap images (`include_images: true`).** The sitemap document then declares `xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"` and each `<url>` gets one `<image:image><image:loc>…</image:loc></image:image>` per qualifying image, at most 1,000 per URL. A qualifying image is one the page itself renders as its primary image: the `og:image` of that page ("SEO Meta Tags (Generated)") and the images of the resource the page shows that IDEA.md marks public. Its URL is made absolute with `BuildURL(r, path)` like every sitemap URL; an image on another host is listed unchanged only when it is an absolute `https://` URL, never a relative one. With `false` (the default) the namespace and the image entries are omitted.
@@ -28696,7 +28706,7 @@ When the project implements the admin panel (PART 28) these are also editable at
 
 | Source | Format | Example |
 |--------|--------|---------|
-| Local file | File path | Set `branding.logo` in config to an absolute file path (or upload via the admin panel — PART 28) |
+| Local file | File path | Set `branding.logo` in config to a file name in `{data_dir}/assets/` (or upload via the admin panel — PART 28) |
 | Remote URL | URL input | `https://example.com/logo.png` |
 | Embedded default | - | Built-in fallback |
 
@@ -29076,7 +29086,7 @@ When the project implements the admin panel (PART 28) these are also editable at
 
 | Step | Check | Result |
 |------|-------|--------|
-| 1 | The route is `/api/**` or a compatibility layer, the request has an `Authorization` header, it is a WebSocket upgrade, it is the setup-token entry form (`POST /server/{admin_path}/setup`), the path is the SAML ACS or SLO endpoint of a configured provider (the signed message is the credential), or IDEA.md declares the path as a cross-site callback | Not checked |
+| 1 | The route is `/api/**` or a compatibility layer, the request has an `Authorization` header, it is a WebSocket upgrade, it is the setup-token entry form (`POST /server/{admin_path}/setup`), or IDEA.md declares the path as a cross-site callback | Not checked |
 | 2 | `Sec-Fetch-Site` is `cross-site`; or, when that header is absent, `Origin` (else `Referer`) names a host that is not one of the app's own (PART 8 → "Own-origin trust"). `Sec-Fetch-Site: same-origin` settles this step whatever a proxy did to the host; a missing or `null` `Origin` proves nothing and goes to step 3 | `403` |
 | 3 | The CSRF cookie is present with a valid signature, and the `csrf_token` form field or `X-CSRF-Token` header equals it | Else `403` |
 
@@ -29090,7 +29100,7 @@ A `GET`, `HEAD` or `OPTIONS` request is never checked and never changes product 
 | Attributes | `Path=/`, `SameSite=Lax`, no `Domain`, `Max-Age` 30 days (renewed when a page is served), not `HttpOnly` (scripts that send the header read it) | This cookie only; session and credential cookies are `SameSite=Strict`. `Strict` here would not be sent when a visitor arrives from another site, which mints a new token and breaks forms already open |
 | `Secure` | Exactly when the request is HTTPS, as the trusted proxy headers report it; never a setting | A `Secure` cookie over HTTP is silently dropped |
 | Value | `{nonce}.{mac}`: 32 random bytes in unpadded base64url, then hex `HMAC-SHA256(csrf_token_secret, "csrf-v1|" + nonce)` | Stateless, checked in constant time |
-| Secret | The stored `csrf_token_secret`, shared by restarts and cluster nodes; the previous value is accepted during its grace period. Never generated per process | A per-process secret breaks every open form at restart |
+| Secret | The stored `csrf_token_secret`, shared across restarts; the previous value is accepted during its grace period. Never generated per process | A per-process secret breaks every open form at restart |
 | Bound to | Nothing else: not the session, user, token or IP address | Binding makes a valid form fail after sign-in or a network change |
 | Issued | On a frontend `GET` only when the cookie is absent or its signature is invalid (and on the first setup `POST`, "Setup web actions"). A valid cookie is never replaced | Other tabs and the back button keep working |
 | Rotated | On logout only | |
@@ -29116,14 +29126,14 @@ A `GET`, `HEAD` or `OPTIONS` request is never checked and never changes product 
 | Attacker steals a CSRF token via XSS and submits a forged request | ✗ No (XSS bypasses CSRF — the attacker is now running in our origin). XSS defense is CSP + escaping. |
 | Attacker steals the session cookie via XSS | ✗ No (CSRF can't help — session theft is its own problem). Defense is `HttpOnly` cookie + CSP. |
 | Attacker submits a request with a stolen Bearer token | ✗ No (Bearer auth bypasses CSRF by design). Defense is token rotation, scoping, and rate limiting. |
-| Public BACKEND endpoint (`/api/**`, no auth) POST'd to from anywhere | n/a (backend is outside CSRF scope, nothing to abuse). A public FRONTEND form (contact, guest preferences) is NOT exempt: it carries the token and a missing or invalid one is `403` |
+| Public BACKEND endpoint (`/api/**`, no auth) POST'd to from anywhere | n/a (backend is outside CSRF scope, nothing to abuse). A public FRONTEND form (guest preferences, consent) is NOT exempt: it carries the token and a missing or invalid one is `403` |
 | Browser-issued report to `/api/{api_version}/server/reports/{name}` | n/a (PART 13 reports are deliberately public; rate-limited per-IP) |
 
 ## Footer Customization
 
 ### Configuration
 
-**Note:** Analytics tracking → `tracking` (PART 12). Privacy/consent → `privacy` (PART 12).
+**Note:** Analytics tracking → `analytics` (PART 12). Privacy/consent → `privacy` (PART 12).
 
 **The custom branding block at the top of the footer (inside `<footer class="site-footer">`, above the built-in Application Footer rows) is `branding.content.footer`** ("Page Content"):
 
@@ -29309,7 +29319,7 @@ When `branding.content.footer` is set, the server logs at startup and on every r
 </footer>
 ```
 
-**No `<br />` spacers between rows** — rows are consecutive `<p>` elements; vertical rhythm comes from CSS (`footer p { margin: 0.25rem 0; }`), kept tight. Row order is fixed: page links → branding → last update. A disabled feature drops its row entirely without leaving a gap. **An address row is one line in the reading direction:** the icon link (🧅 or 🔗) is the FIRST item, to the left of the address in a left-to-right language (to the right in a right-to-left one), the address follows and the copy button is last; the icon is never stacked above the address at any width, and a long address wraps inside its own `<code>` element (the CSS above).
+**No `<br />` spacers between rows** — rows are consecutive `<p>` elements; vertical rhythm comes from CSS (`footer p { margin: 0.25rem 0; }`), kept tight. Row order is fixed: page links → branding → last update. A disabled feature drops its row entirely without leaving a gap.
 
 ### Default Admin Footer (Admin Panel)
 
@@ -29423,7 +29433,7 @@ Admin-panel-only (PART 28) — not rendered unless the project implements the ad
 When the project implements the admin panel (PART 28) the footer HTML is also editable at `/server/{admin_path}/footer` with sanitized and rendered previews.
 
 **Related configuration:**
-- Analytics tracking: `tracking` (PART 12: Analytics Tracking)
+- Analytics tracking: `analytics` (PART 12: Analytics Tracking)
 - Privacy & consent: `privacy` (PART 12: Privacy & Consent)
 
 ## Cookie Consent Banner
@@ -29520,7 +29530,7 @@ message := cfg.Privacy.GetConsentMessage()
   <div class="cookie-banner-content">
     <span class="cookie-message">
       {message} <a href="{policy_url}" class="policy-link">{policy_text}</a>
-      {{ if .ShowPreferences }}· <a href="/server/privacy#cookie-preferences" class="policy-link" data-js-cookie-preferences>{preferences_text}</a>{{ end }}
+      · <a href="/server/privacy#cookie-preferences" class="policy-link" data-js-cookie-preferences>{preferences_text}</a>
     </span>
     <div class="cookie-buttons">
       <!-- Plain POST forms - the server sets the cookie_consent cookie and redirects back -->
@@ -29678,7 +29688,7 @@ The opt-out is a POST form on the privacy page; the server sets the `ccpa_opt_ou
 | Condition | Show Banner | Essential | Preferences | Analytics |
 |-----------|-------------|-----------|-------------|-----------|
 | No `cookie_consent` cookie (first visit) | **Yes** | Yes (always) | Wait | Wait |
-| Accept All clicked | No | Yes | **Yes** | **Yes** (if `tracking` configured) |
+| Accept All clicked | No | Yes | **Yes** | **Yes** (if `analytics` configured) |
 | Decline clicked | No | Yes | No | No |
 | Custom preferences saved | No | Yes | User choice | User choice |
 
@@ -29690,7 +29700,7 @@ The opt-out is a POST form on the privacy page; the server sets the `ccpa_opt_ou
 |----------|-------------|----------|
 | **Essential** | No | Session, CSRF token, auth |
 | **Preferences** | Yes | Theme, language, UI settings |
-| **Analytics** | Yes | Tracking (only if `tracking` configured) |
+| **Analytics** | Yes | Tracking (only if `analytics` configured) |
 
 ### Decline Behavior
 
@@ -29728,7 +29738,7 @@ The opt-out is a POST form on the privacy page; the server sets the `ccpa_opt_ou
 ```go
 // CheckTrackingAllowed returns true only if:
 // 1. User has accepted cookies (analytics: true)
-// 2. the root `tracking` section is configured (`analytics.provider` is set)
+// 2. the root `analytics` section is configured (`analytics.provider` is set)
 func CheckTrackingAllowed(r *http.Request) bool {
     consent := getConsentFromRequest(r)
     if consent == nil || !consent.Analytics {
@@ -29910,11 +29920,11 @@ func trackingScript(r *http.Request) template.HTML {
 
 **Showing a newly created token.** The page that the creating action ends on (the created resource's own page) renders one `.section-card` "Your token" above the content: the full value in `.copy-value` with a Copy control (progressive enhancement), the note "Saved in this browser. Shown once, on this page load" and a link to `/server/preferences/tokens`, with `Cache-Control: no-store`. It uses the one-use view cookie of "Token delivery" with `Path` set to that page's path instead of the tokens page, `Max-Age=60`, naming `primary`: the next `GET` of that page reads and clears it, decrypts ONE value from `token_enc`, and renders the card; a reload shows nothing, and the masked line of the first state takes over. A JSON API response carries `owner_token` instead, once.
 
-**Not covered here:** the operator token (`server.operator_token`) and account passwords are never saved in a browser and have their own login fields (`type="password"`, no placeholder, never prefilled).
+**Not covered here:** the operator token (`server.operator_token`) is never saved in a browser and has its own login field (`type="password"`, no placeholder, never prefilled).
 
 **Polish standard (what "uniform and professional" means, all measurable):** spacing only from the `--space-*` tokens and corners from the `--radius-*` tokens; one type scale; prose lines at most `70ch`; the same card padding, border and radius everywhere; destructive actions visually separate from safe ones and always behind a confirmation popover; sentence-case labels without trailing punctuation; the same word for the same thing on every page ("token", "revoke", "sync"); no layout shift on load; visible focus rings; contrast from the token pairs only; phone, tablet and desktop layouts defined per page type (one column on phones, content never wider than its container modifier).
 
-**Page conformance test (required, runs in CI).** For every registered page (see below) and every error page the test renders the HTML and asserts: exactly one `<main>` and one `<h1>`; the skip links come first; no inline `style` attribute, no `<style>` element, no executable `<script>` body (the one exception is the `<script type="application/ld+json">` structured-data block, which is data and is never executed), and no `on*` attribute; every `<img>` has `alt`; every form control has a label; every `POST` form carries `csrf_token`, except the setup-token entry form `POST /server/{admin_path}/setup`, which carries the token the operator typed instead; every `<table>` has a `<thead>` and sits in `.table-wrapper`; every internal link resolves; the header contains only the elements allowed by "Header and Navigation Conformance"; no install wording or install control appears on any page except the `#install` card of `/server/help`; a sub-page of a hub has exactly one breadcrumb link to its hub, a hub has none, and an admin page has the trail of the "Back link" rule. The same test asserts the `<body>` child order of "Body and Page-Chrome Conformance", that every header and drawer name of header rule 9 exists in the markup and has a CSS rule, that every drawer selector matches a rendered element, that no stylesheet selects a bare `header`, `footer`, `nav` or `main` element, and that no page is wider than a 320 px viewport. For a data page it also asserts the three side-column, label and command-block rules of the layout contract at 1024, 1200 and 1440 px. **The test works from the rendered page, never from a description or a screenshot:** it requests every registered page over HTTP (and in a headless browser for layout) and compares what comes back with the HTML example of the template section that defines the page, so a person never has to supply a screenshot for a defect to be found. For `/server/healthz` it asserts the "Health page rendering contract" (no `health.check.unknown` text, every finite key with its `health.check.{key}` and every dynamic kind with its `health.check_kind.{kind}`, no label without its emoji, every status cell with its icon and `status-*` class, the `dl.info-list` statistics, the `Refresh` link and, in the JavaScript run, the `auto-refresh` line with its `Pause` button, and no `<meta http-equiv="refresh">`); for every public page it asserts the footer rows of "Default Application Footer" (an admin page asserts the "Default Admin Footer" instead) with their exact link labels (`About`, `Privacy`, `Terms`, `Help`, `Docs` (when a docs URL answers), `Preferences`, the language name), and that an address row's icon link lies on the same line as its address, to its left in a left-to-right language, at 320, 768 and 1280 px.
+**Page conformance test (required, runs in CI).** For every registered page (see below) and every error page the test renders the HTML and asserts: exactly one `<main>` and one `<h1>`; the skip links come first; no inline `style` attribute, no `<style>` element, no executable `<script>` body (the one exception is the `<script type="application/ld+json">` structured-data block, which is data and is never executed), and no `on*` attribute; every `<img>` has `alt`; every form control has a label; every `POST` form carries `csrf_token`, except the setup-token entry form `POST /server/{admin_path}/setup`, which carries the token the operator typed instead; every `<table>` has a `<thead>` and sits in `.table-wrapper`; every internal link resolves; the header contains only the elements allowed by "Header and Navigation Conformance"; no install wording or install control appears on any page except the `#install` card of `/server/help`; a sub-page of a hub has exactly one breadcrumb link to its hub, a hub has none, and an admin page has the trail of the "Back link" rule. The same test asserts the `<body>` child order of "Body and Page-Chrome Conformance", that every header and drawer name of header rule 9 exists in the markup and has a CSS rule, that every drawer selector matches a rendered element, that no stylesheet selects a bare `header`, `footer`, `nav` or `main` element, and that no page is wider than a 320 px viewport. For a data page it also asserts the three side-column, label and command-block rules of the layout contract at 1024, 1200 and 1440 px. **The test works from the rendered page, never from a description or a screenshot:** it requests every registered page over HTTP (and in a headless browser for layout) and compares what comes back with the HTML example of the template section that defines the page, so a person never has to supply a screenshot for a defect to be found. For `/server/healthz` it asserts the "Health page rendering contract" (no `health.check.unknown` text, every finite key with its `health.check.{key}` and every dynamic kind with its `health.check_kind.{kind}`, no label without its emoji, every status cell with its icon and `status-*` class, the `dl.info-list` statistics, the `Refresh` link and, in the JavaScript run, the `auto-refresh` line with its `Pause` button, and no `<meta http-equiv="refresh">`); for every public page it asserts the footer rows of "Default Application Footer" (an admin page asserts the "Default Admin Footer" instead) with their exact link labels (`About`, `Privacy`, `Terms`, `Help`, `Docs` (when a docs URL answers), `Preferences`, the language name).
 
 ### Preferences and Help Hubs (page registry)
 
@@ -30158,7 +30168,7 @@ Language is detected automatically and changed in Preferences. It is never a hea
       <div class="alert alert-info key-point">
         <span class="icon">🎛️</span>
         <strong>You control your data</strong>
-        <p>Export or delete your data anytime from account settings.</p>
+        <p>Ask the operator to export or delete your data at any time.</p>
       </div>
     </div>
   </section>
@@ -30279,12 +30289,12 @@ Language is detected automatically and changed in Preferences. It is never a hea
     <h2>Your Rights</h2>
     <p>You have the following rights regarding your data:</p>
     <ul>
-      <li><strong>Access:</strong> View all data we have about you in your account settings.</li>
+      <li><strong>Access:</strong> Ask for a copy of the data held about your system user or owner token.</li>
       {{ if .Privacy.Retention.ExportAvailable }}
       <li><strong>Export:</strong> Download a copy of all your data in a portable format.</li>
       {{ end }}
       {{ if .Privacy.Retention.DeletionAvailable }}
-      <li><strong>Deletion:</strong> Delete your account and all associated data permanently.</li>
+      <li><strong>Deletion:</strong> Have your system user record or owner token and all associated data removed permanently.</li>
       {{ end }}
       <li><strong>Correction:</strong> Update or correct your personal information anytime.</li>
       <li><strong>Cookie Control:</strong> <a href="/server/privacy#cookie-preferences">Manage your cookie preferences</a></li>
@@ -30341,7 +30351,11 @@ Language is detected automatically and changed in Preferences. It is never a hea
   <!-- Contact -->
   <section id="contact">
     <h2>Contact Us</h2>
+    {{ if .DPOEmail }}
+    <p>For privacy-related inquiries, email <a href="mailto:{{ .DPOEmail }}">{{ .DPOEmail }}</a>.</p>
+    {{ else }}
     <p>For privacy-related inquiries, see <a href="/server/security">how to reach us</a>.</p>
+    {{ end }}
   </section>
 </article>
 ```
@@ -30398,7 +30412,7 @@ Language is detected automatically and changed in Preferences. It is never a hea
       "type_name": ""
     },
     "retention": {
-      "period": "Account data is retained while your account is active. Upon account deletion, all personal data is permanently deleted within 30 days.",
+      "period": "Your data is retained while you use the service. When it is deleted, all personal data is permanently removed within 30 days.",
       "export_available": true,
       "deletion_available": true
     },
@@ -30422,7 +30436,7 @@ Language is detected automatically and changed in Preferences. It is never a hea
 - `ccpa` object: included in the response ONLY when `privacy.data.sold = true`, and then `ccpa.applicable` is always `true` and `ccpa.user_opted_out` reflects the server-side check of the `ccpa_opt_out` cookie; when nothing is sold the object is omitted (the sample above, with `summary.data_sold` false, has none) and the page shows the "we do not sell" notice and no control. Example when sold: `"ccpa": { "applicable": true, "opt_out_url": "/server/privacy#ccpa-opt-out", "user_opted_out": false }`
 - `extension`: The sanitized `branding.content.privacy` extension for the request's language, from `operatorHTML(r, "privacy")`; `""` when there is none
 
-**Note:** The `tracking` and `third_party.services` fields are populated based on `tracking` config. If no tracking is configured, they remain empty.
+**Note:** The `tracking` and `third_party.services` fields are populated based on `analytics` config. If no tracking is configured, they remain empty.
 
 **Privacy Configuration (config file):**
 
@@ -30437,7 +30451,7 @@ When a configured string is empty, use localized built-in keys `privacy.consent.
 | **Data Retention** | `privacy.retention.period` (operator text, localized by the per-language map; empty = the translated built-in key) |
 | **Third Parties** | `privacy.third_party.services[]` (name, purpose, data_sent, policy_url) |
 
-When the project implements the admin panel (PART 28) these are editable at `/server/{admin_path}/privacy` with a live preview that toggles sold/not-sold views; toggling `privacy.data.sold` ON MUST show a warning explaining CCPA implications, and the `*_if_sold` fields are only editable when `privacy.data.sold = true`.
+When the project implements the admin panel (PART 28) these are editable at `/server/{admin_path}/privacy` with a live preview that toggles sold/not-sold views; toggling `privacy.data.sold` ON MUST show a warning explaining CCPA implications.
 
 **Built-in content provided; the operator extends it with `branding.content.privacy` ("Page Content").**
 
@@ -30566,7 +30580,7 @@ curl -H "Accept: application/xml" https://jokes.example.com/api/{api_version}/jo
   "aliases": ["https://host/api/mcp", "https://host/mcp"],
   "auth": { "scheme": "Bearer" },
   "tools": [ { "name": "operationId", "description": "..." } ],
-  "project": "Markdown from pages.help.mcp (never empty: a project that exposes MCP tools must populate it)"
+  "project": "Markdown from IDEA.md, project section (never empty: a project that exposes MCP tools must populate it)"
 }
 ```
 
@@ -30593,7 +30607,7 @@ curl -H "Accept: application/xml" https://jokes.example.com/api/{api_version}/jo
 | Liability | The service is provided as is, without warranty of any kind; to the extent the law allows, the operator is not liable for loss arising from its use |
 | Changes | The terms may change; the current text on this page applies from the moment it is published |
 | Governing law | The laws of the United States, without regard to conflict-of-law rules, unless the operator's own terms text names another |
-| Account terms | You are responsible for the activity under your account and for keeping its credentials secret; tell the operator about misuse of it |
+| Account terms | You are responsible for the activity under your system user or owner token and for keeping the token secret; tell the operator about misuse of it |
 | Content | You keep the rights to what you submit and you give the operator the permission needed to store and show it as the service works; do not submit what you have no right to share |
 | Termination | The operator may suspend or end access that breaks these terms; you may stop using the service at any time |
 
@@ -30602,8 +30616,7 @@ curl -H "Accept: application/xml" https://jokes.example.com/api/{api_version}/jo
 ```yaml
 contact:
   general:
-    # Public general address
-    # If empty, falls back to contact.admin.email
+    # Public general address; empty shows none, and mail for this role goes to contact.admin.email
     email: ""
 
 page:
@@ -30630,7 +30643,7 @@ When the project implements the admin panel (PART 28) all pages are editable at 
 |-------|--------|-------------|
 | `/api/{api_version}/server/about` | GET | About page (JSON, no auth): `title`, `content` (the source of `branding.content.about` for the request's language after placeholder substitution, never rendered HTML; the built-in About text derived from IDEA.md (name, description, features, and the `branding.tagline` when set, links) as Markdown when there is no entry) and `format` (`markdown`, `html` or `text`, from its `format`; `markdown` when there is no entry) |
 | `/api/{api_version}/server/privacy` | GET | Privacy policy (JSON) |
-| `/api/{api_version}/server/auth/check` | GET | Token check (machine-only, no page; `Authorization: Bearer` required): `200` with `{kind}` when the token is valid (`kind` is `operator`, `owner` or, where the project has accounts, `user`), `401` otherwise. Side-effect free, rate-limited like other auth endpoints, never echoes the token |
+| `/api/{api_version}/server/auth/check` | GET | Token check (machine-only, no page; `Authorization: Bearer` required): `200` with `{kind}` when the token is valid (`kind` is `operator` or `owner`), `401` otherwise. Side-effect free, rate-limited like other auth endpoints, never echoes the token |
 | `/api/{api_version}/server/reports/{name}` | POST | Browser report intake (machine-only, no page, no auth): `{name}` is `csp`, `nel`, `default`, `deprecation`, `intervention`, `crash`, or `error`; uses route-specific media types (`csp`: `application/csp-report` or `application/reports+json`; `error`: `application/json`; other names: `application/reports+json`), answers `204 No Content` for supported media types, rate-limited per IP (PART 11, "Reporting API") |
 | `/api/{api_version}/server/help` | GET | Help page (JSON, no auth): `title`, `content` (Markdown source of `page.help.content` in the resolved request language, falling back as above), `format` (always `markdown`) and `pages` (the registered help pages, each `{title, path}`, in hub order) |
 | `/api/{api_version}/server/help/mcp` | GET | MCP help (JSON, no auth; the same content as the help page): `enabled`, `url`, `aliases`, `auth`, `tools` and `project` — field names are fixed, see "/server/help/mcp" |
@@ -31417,7 +31430,7 @@ notify:
 ## Configuration
 
 ```yaml
-# Site-wide announcement banners are configured under web.announcements (see "Announcements")
+# Site-wide announcement banners are configured under announcements.messages (see "Announcements")
 # and rendered server-side after <body>, before <main> — see PART 15 → "Site Banner"
 
 notify:
@@ -31545,7 +31558,7 @@ Every project MUST include these scheduled tasks:
 | `cve_update` | Daily, random 03:00-05:59 | Download/update CVE (NVD) and Trivy vulnerability databases — trivy has no separate scheduled task despite its own directory/config; this task owns it too | Yes |
 | `cookie_key_rotation` | Daily at 03:20 | Rotate `cookie_signing_key` once it is 90 days old ("Scheduled rotation of `cookie_signing_key`") | No |
 | `update_check` | Daily, random 03:00-05:59 | Check release channel for a newer version — notify-only unless `update.auto_install: true` (default false); honors `update.defer` | Yes |
-| `token_cleanup` | Every 15 minutes | Remove expired API tokens and sessions | No |
+| `token_cleanup` | Every 15 minutes | Remove expired API tokens, sessions and `webhook_deliveries` rows older than 24 hours | No |
 | `public_ip_refresh` | On startup and every 12 hours (`@every 12h`) | Refresh the server's public addresses used for URL display when no higher-priority host source resolves: one address per family by external lookup over that family (containers and NAT hide the real address): `ifcfg.us` is the default, then `ifconfig.co`, `ifconfig.me`, `api.ipify.org`, `icanhazip.com` and `checkip.amazonaws.com`, the first that answers with a 200 and a bare address wins (a service that refuses automated clients, as `ifconfig.co` does from some hosts with a 403, is skipped); the interfaces' global unicast IPv6 address is used only when no lookup answers over IPv6 | Yes |
 | `ip_block_cleanup` | Every minute | Lift IP blocks whose duration has expired ("IP Block Management") | No |
 | `database_check` | Every minute (`@every 1m`) | Database connection probe, the same as `checks.database` in `/server/healthz`; drives the `database_error` notification ("Database Connection Problem") and, with a remote database, the switch to the local mirror (PART 8 → "Local SQLite Mirror") | No |
@@ -45470,7 +45483,7 @@ On first run, a one-time setup token is generated and displayed once only to an 
 
 | Route | `data` |
 |-------|--------|
-| `GET /api/{api_version}/users/security` and `GET /api/{api_version}/server/{admin_path}/{admin_username}/profile/security` | `{ "two_factor": { "enabled": bool, "totp": bool, "passkeys": int, "pending": "totp" \| "passkey" \| null }, "recovery_keys": { "remaining": int, "size": 10, "low": bool, "pending_ack": bool, "generated_at": RFC 3339 UTC \| null }, "passkeys": [ { "passkey_id", "name", "created_at", "last_used_at" } ] }`. `enabled` is true when any activated second factor exists; `low` is true at 3 or fewer remaining keys; `pending_ack` is true while an enrolment waits for its acknowledgement; `generated_at` is `null` when the account has no set. The array never holds a credential ID, a public key or a secret; `passkey_id` is the opaque UUID the routes take |
+| `GET /api/{api_version}/server/{admin_path}/{admin_username}/profile/security` | `{ "two_factor": { "enabled": bool, "totp": bool, "passkeys": int, "pending": "totp" \| "passkey" \| null }, "recovery_keys": { "remaining": int, "size": 10, "low": bool, "pending_ack": bool, "generated_at": RFC 3339 UTC \| null }, "passkeys": [ { "passkey_id", "name", "created_at", "last_used_at" } ] }`. `enabled` is true when any activated second factor exists; `low` is true at 3 or fewer remaining keys; `pending_ack` is true while an enrolment waits for its acknowledgement; `generated_at` is `null` when the account has no set. The array never holds a credential ID, a public key or a secret; `passkey_id` is the opaque UUID the routes take |
 | `POST …/2fa/start` (user) and `POST …/profile/security/totp/setup` (admin) | `{ "secret": "…", "qr_code": "…", "status": "pending_setup" }` (`qr_code` is the base64 PNG, `secret` the manual key) |
 | `POST …/2fa/verify` and `POST …/totp/verify` | `{ "recovery_keys": [ 10 strings ], "acknowledgement_id": "…", "status": "pending_ack" }`, once |
 | `POST …/recovery-keys/ack` | `{ "status": "active" }` |
@@ -46863,7 +46876,7 @@ SSL `GET` and `PATCH` use the schema above (writable `enabled`, `letsencrypt.*` 
 
 ## Settled Rules Checklist
 
-- [ ] JavaScript is `static/js/app.js` plus declared scoped files only; live-updating features use EventSource or their documented WebSocket instead of polling. The only timed page refreshes are the Logs page's own auto-refresh (PART 17) and `/server/healthz` under PART 12 → "Refresh contract"; without JavaScript it has a manual `Refresh` link. The service-worker update check only revalidates `/sw.js`.
+- [ ] JavaScript is `static/js/app.js` plus declared scoped files only; live-updating features use EventSource or their documented WebSocket instead of polling. The only timed page refreshes are the Logs page's own auto-refresh (PART 28, when the admin panel exists) and `/server/healthz` under PART 12 → "Refresh contract"; without JavaScript it has a manual `Refresh` link. The service-worker update check only revalidates `/sw.js`.
 - [ ] Log files carry no decoration; a configured format keeps its own punctuation; `Server-Timing` is sent in debug mode only (never when the project turns it off, "Project-Defined Values")
 - [ ] `Auto-Submitted` is `auto-generated` on notifications and system email (a Sieve notification excepted), `auto-replied` on a direct answer to a received email, `auto-notified` (never `auto-generated`) on a Sieve notification of a project that implements Sieve, never `auto-generated` on a DSN or MDN
 - [ ] A staged update carries the version selector `{project_name}.new.version`, deleted at the swap, on failure and before a new staging
