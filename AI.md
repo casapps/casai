@@ -1,4 +1,4 @@
-# {PROJECT_NAME} GO HYBRID Specification - 0.0.202701021132
+# {PROJECT_NAME} GO HYBRID Specification - 0.0.202701021229
 
 **Name**: {project_name}
 
@@ -51,7 +51,7 @@ project_name=$(sed -n 's/^project_name:[[:space:]]*//p' IDEA.md 2>/dev/null | he
 
 # Project org: IDEA.md project variables first, then the git remote, then the parent directory name (assumes ~/org/project structure)
 project_org=$(sed -n 's/^project_org:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
-[ -n "$project_org" ] || project_org=$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+(\.git)?$|\1|')
+[ -n "$project_org" ] || project_org=$(git remote get-url origin 2>/dev/null | sed -E 's|.*[/:]([^/:]+)/[^/]+$|\1|')
 [ -n "$project_org" ] || project_org=$(basename "$(dirname "$PWD")")
 
 # Internal name: same as project_name on first run, stable after
@@ -376,10 +376,10 @@ Project root is `{project_dir}`: the Git top-level from `git rev-parse --show-to
 
 This specification defines **one Go application** with a single set of shared core business logic and multiple presentation/operation layers:
 
-- Native **CLI/TUI** surfaces in the default static binary and a separate optional **GUI** artifact when IDEA.md declares GUI (per PART 2's Application Model and PART 4's Runtime Mode Selection), and
+- Native **CLI/TUI** surfaces in the default static binary and the **GUI**, built into the same binary, when IDEA.md declares it (per PART 2's Application Model and PART 4's Runtime Mode Selection), and
 - A **full server** — frontend (web UI) and backend (JSON API) together, never referred to as an "API server" or "API-only service" — that the same binary runs.
 
-One product uses one shared core and runs as one process; the only second program is the optional agent, `{project_name}-agent`, built when IDEA.md declares `Component: agent` (PART 4 → "Agent"). The default static binary contains the CLI/TUI surfaces declared in IDEA.md and the full server. When IDEA.md declares a GUI, it is built into the same binary ("Built-in GUI"), together with the full server; it is not a split client/server product.
+One product uses one shared core and is one binary; the only second program is the optional agent, `{project_name}-agent`, built when IDEA.md declares `Component: agent` (PART 4 → "Agent"). The default static binary contains the CLI/TUI surfaces declared in IDEA.md and the full server. When IDEA.md declares a GUI, it is built into the same binary ("Built-in GUI"), together with the full server; it is not a split client/server product.
 
 ### CRITICAL: No Host Toolchain or Binary Execution
 
@@ -439,7 +439,7 @@ A HYBRID project's server persona is a FULL web application — frontend AND bac
 
 | Client type | Access path |
 |---|---|
-| Browser | Server-rendered / SPA web frontend |
+| Browser | Server-rendered web frontend |
 | PWA | Same frontend, installable |
 | API clients (scripts, integrations) | JSON routes under `/api/{api_version}/...` |
 | CLI clients | Native CLI surface (PART 2), optionally talking to a running server over the same JSON routes |
@@ -448,7 +448,7 @@ Rule: for every web page, there is a corresponding API endpoint; for every API e
 
 | Web route | API route |
 |---|---|
-| `/` | `/server/healthz` |
+| `/server/healthz` | `/api/{api_version}/server/healthz` |
 | `/quotes` | `/api/{api_version}/quotes` |
 
 ## Working Roles
@@ -598,7 +598,7 @@ Resize with the first available tool in this order: `imagemagick` (`convert`/`ma
 | "Health check lives at `/health` and returns plain text" | HOW, and it contradicts AI.md (health routes and formats) | Remove; AI.md defines it |
 | "Skip the security headers, this is an internal tool" | A waiver of a mandatory requirement | Remove; mandatory parts are built exactly as AI.md defines them |
 | "Publishes a raw TCP paste port 9999" | WHAT (AI.md says such a port is documented in IDEA.md) | Keep |
-| The `### API routes` inventory of the project's own routes (`/api/{api_version}/pastes`) | WHAT, by explicit exception: PART 14 requires this inventory in IDEA.md as the build-time route contract, so it stays even though routes are otherwise HOW | Keep; it lists only routes the project defines, never the template's own (health, auth, docs, well-known) |
+| The `### API routes` inventory of the project's own routes (`/api/{api_version}/pastes`) | WHAT, by explicit exception: PART 13 requires this inventory in IDEA.md as the build-time route contract, so it stays even though routes are otherwise HOW | Keep; it lists only routes the project defines, never the template's own (health, auth, docs, well-known) |
 
 **IDEA.md may declare only what AI.md explicitly lets it declare:** the product's features, data models, business rules and audience; the template's explicitly OPTIONAL capabilities the project uses; and the specific items AI.md names as "declared in IDEA.md" (for example a custom build image, owner tokens, a custom raw port, a data class or compliance profile). Everything else IDEA.md says about HOW is either a copy of AI.md (remove it: duplicated rules drift when AI.md changes) or a contradiction (fix it). IDEA.md refers to AI.md by PART number instead of restating a rule.
 
@@ -867,7 +867,7 @@ curl -q -LSsf -X POST -d '{"key":"value"}' {url}
 | **No AI/ML** | Smart logic only, no machine learning |
 | **Concise Responses** | Short, descriptive, and helpful |
 | **Everything Configurable** | ALL settings MUST be configurable in the configuration files (`server.yml`, the `server.d/` drop-ins and `secrets.yml`; PART 5 → "Configuration Files") ("What Becomes a Setting" decides what is one) |
-| **Live Reload** | Configuration changes apply without restart (file-watch hot-reload), except the restart-required settings of "Smart Config Reload" (listen port and address, `ssl.*` (the TLS listener keys, not `ssl.letsencrypt.*`), `db.*`, the four directory keys (`data.dir`, `cache.dir`, `logging.dir`, `backup.dir`), `server.mode` (fixed at start), `server.daemonize`, `server.pid_file`, `logging.audit_log.group`, `logging.audit_log.file`), which are logged as a warning and apply at the next start |
+| **Live Reload** | Configuration changes apply without restart (file-watch hot-reload), except the restart-required settings of "Smart Config Reload" (listen port and address, `web.enabled`, `ssl.*` (the TLS listener keys, not `ssl.letsencrypt.*`), `db.*`, the four directory keys (`data.dir`, `cache.dir`, `logging.dir`, `backup.dir`), `server.mode` (fixed at start), `server.daemonize`, `server.pid_file`, `logging.audit_log.group`, `logging.audit_log.file`), which are logged as a warning and apply at the next start |
 | **Closed catalogue** | Every configuration key and every event named anywhere in this document has ONE definition: its schema (type and allowed values), default, validation and reload rule, consumer, and delivery policy (log level, and the email opt-in key with its default). An example, a matrix, a template list or a locale file never introduces a key or an event and never contradicts that definition; a project that finds one that does, logs it against the template and does not implement it until the template is reconciled. A key an existing project ALREADY implements and the template does not define is the project's own: the project keeps it and declares it in IDEA.md `## Business logic` with this full definition ("Align the Form, Keep the Function"); only a key that is defined nowhere is not implemented |
 | **Built-in Scheduler** | NEVER use cron, Task Scheduler, or external schedulers (PART 17) |
 | **File-Only Configuration** | the merged `server.yml` + `server.d/*` + `secrets.yml` configuration is the sole source of truth and the database never holds configuration; every change (the admin panel and its API when the project implements them, the CLI, the setup flow) is written to these files ("Config Writes") |
@@ -1297,7 +1297,7 @@ jobs:
           licenses="$licenses"$'\n'"$(awk 'NF && $1 !~ /^#/ { print $1 "," $2 }' .github/license-overrides.txt 2>/dev/null || true)"
           approved=$(awk 'NF && $1 !~ /^#/ { print $1 }' .github/license-exceptions.txt 2>/dev/null || true)
           denied=$(printf '%s\n' "$licenses" | APPROVED="$approved" awk -F, 'BEGIN { n = split(ENVIRON["APPROVED"], a, "\n"); for (i = 1; i <= n; i++) ok[a[i]] = 1 }
-  $NF ~ /^(AGPL|GPL-2\.0|SSPL|BUSL|OpenSSL|BSD-4-Clause|Commons|Unknown)/ && !(($1 in ok) && $NF ~ /^(AGPL|GPL-2\.0)/)')
+  $NF ~ /^(AGPL|GPL-2\.0|SSPL|BUSL|OpenSSL|BSD-4-Clause|Commons|Elastic|Confluent|Unknown)/ && !(($1 in ok) && $NF ~ /^(AGPL|GPL-2\.0)/)')
           if [ -n "$denied" ]; then
               printf '%s\n' "$denied" >&2
             echo "ERROR: dependency license not allowed by the licensing policy!" >&2
@@ -1338,7 +1338,7 @@ licenses=$(go-licenses csv ./src/... $IGNORE)
 licenses="$licenses"$'\n'"$(awk 'NF && $1 !~ /^#/ { print $1 "," $2 }' .github/license-overrides.txt 2>/dev/null || true)"
 approved=$(awk 'NF && $1 !~ /^#/ { print $1 }' .github/license-exceptions.txt 2>/dev/null || true)
 denied=$(printf '%s\n' "$licenses" | APPROVED="$approved" awk -F, 'BEGIN { n = split(ENVIRON["APPROVED"], a, "\n"); for (i = 1; i <= n; i++) ok[a[i]] = 1 }
-  $NF ~ /^(AGPL|GPL-2\.0|SSPL|BUSL|OpenSSL|BSD-4-Clause|Commons|Unknown)/ && !(($1 in ok) && $NF ~ /^(AGPL|GPL-2\.0)/)')
+  $NF ~ /^(AGPL|GPL-2\.0|SSPL|BUSL|OpenSSL|BSD-4-Clause|Commons|Elastic|Confluent|Unknown)/ && !(($1 in ok) && $NF ~ /^(AGPL|GPL-2\.0)/)')
 if [ -n "$denied" ]; then
     printf '%s\n' "$denied" >&2
     echo "ERROR: dependency license not allowed by the licensing policy!" >&2
@@ -1459,9 +1459,9 @@ Debug endpoints are ONLY available when the debug flag is set; otherwise they re
 | `/debug/components` | GET | Component gallery rendered server-side from the Component State Matrix: every catalog component, size and state, each in both themes and both directions (a wrapper sets `data-theme` and `dir`), for review and browser tests; the operator token applies like every `/debug` route |
 | `/debug/memory` | GET | Memory usage statistics |
 | `/debug/tasks` | GET | Async task statistics |
+| `/debug/pprof/*` | GET | Go `net/http/pprof` profiling endpoints |
 
 **Credentials and debug output.** The debug endpoints return counts, sizes and routes, never memory contents, so none can expose a credential value, and the "always redacted in dumps" rule holds without a sanitizing layer. The one risky output is the process arguments: `/debug/vars` prints only the binary name, never the arguments. No endpoint produces a heap dump or a core file, the one artifact that would hold credential bytes. Every `/debug/*` request still needs the operator token.
-| `/debug/pprof/*` | GET | Go `net/http/pprof` profiling endpoints |
 
 ## Architectural Rule
 
@@ -1478,7 +1478,7 @@ internal/
     tui/          # native TUI surface
     cli/          # native CLI surface
   server/         # embedded full server: frontend + backend together
-    web/          # server-rendered/SPA frontend
+    web/          # server-rendered frontend
     api/          # JSON API routes
 ```
 
@@ -1583,7 +1583,7 @@ There is deliberately no application-level multi-user account system, no organiz
 # Method 1: Infer from git remote (first fallback - works regardless of directory location)
 # github.com/cloudops/echoip.git → PROJECT_ORG=cloudops, PROJECT_NAME=echoip
 PROJECT_NAME=$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)$|\1|; s|\.git$||')
-PROJECT_ORG=$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+(\.git)?$|\1|')
+PROJECT_ORG=$(git remote get-url origin 2>/dev/null | sed -E 's|.*[/:]([^/:]+)/[^/]+$|\1|')
 
 # Method 2: Infer from current directory path (fallback if no git remote)
 # Works with any path structure: ~/Documents/myproject, ~/myproject, etc.
@@ -1593,8 +1593,10 @@ PROJECT_NAME=$(basename "$PWD")
 PROJECT_ORG=$(basename "$(dirname "$PWD")")
 
 # Method 3: Combined approach (git first, fallback to path)
-PROJECT_NAME=$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)$|\1|; s|\.git$||' || basename "$PWD")
-PROJECT_ORG=$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+(\.git)?$|\1|' || basename "$(dirname "$PWD")")
+PROJECT_NAME=$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)$|\1|; s|\.git$||')
+[ -n "$PROJECT_NAME" ] || PROJECT_NAME=$(basename "$PWD")
+PROJECT_ORG=$(git remote get-url origin 2>/dev/null | sed -E 's|.*[/:]([^/:]+)/[^/]+$|\1|')
+[ -n "$PROJECT_ORG" ] || PROJECT_ORG=$(basename "$(dirname "$PWD")")
 ```
 
 **Note:** When using path-based inference, `PROJECT_ORG` will be the parent directory name, which may not match the git organization unless you follow the recommended `~/Projects/{gitprovider}/{project_org}/{internal_name}` structure. Git remote inference is always more reliable.
@@ -1717,7 +1719,7 @@ PROJECT_ORG=$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+
 │       ├── features-rules.md   # PART 16-21: Email & Notifications, Scheduler, GeoIP, Metrics, Backup & Restore, Update Command
 │       ├── testing-rules.md    # PART 23, 25, 26: Testing/Quality/Debugging, Documentation/License/ReadTheDocs, I18N & A11Y
 │       ├── cicd-rules.md       # PART 24: CI/CD, Releases & Automation
-│       └── misc-rules.md       # PART 30, 31: Checklists, IDEA.md Reference
+│       └── misc-rules.md       # PART 27, 30, 31: Overlay Networks (none in HYBRID), Checklists, IDEA.md Reference
 ├── .cursor/                # Cursor AI configuration (optional)
 │   ├── rules/              # Same groupings as .claude/rules/ but .mdc extension
 │   │   ├── ai-rules.mdc
@@ -2030,7 +2032,7 @@ Makefile
 | **Git** | `.git/`, `.gitignore`, `.gitattributes` | Not needed, adds size |
 | **CI/CD** | `.github/`, `.gitea/`, `.forgejo/`, `.gitlab-ci.yml`, `Jenkinsfile` | CI files not needed in container |
 | **Runtime** | `volumes/` | Runtime volumes, not build-time |
-| **Build output** | `$PROJECT_TMP_DIR/go/bin/`, `$PROJECT_TMP_DIR/go/release/` | Container builds from source; no output in checkout |
+| **Build output** | `binaries/`, `releases/`, `.ci-tmp/` | Container builds from source; no output in checkout |
 | **Tests** | `tests/` | Test scripts not needed in production |
 | **Docs** | `docs/`, `*.md`, then re-include `!README.md` | Documentation is not needed in the container, but the root README stays: builds and embedded tests may read it |
 | **Build files** | `Makefile` | Build happens inside Docker, not needed |
@@ -2087,16 +2089,6 @@ Makefile
 ```bash
 # Determine project root (in scripts)
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-
-# Or for Go binaries, use os.Executable()
-```
-
-```go
-// Determine project root in Go
-func getProjectRoot() string {
-    exe, _ := os.Executable()
-    return filepath.Dir(exe)
-}
 ```
 
 **Example - WRONG vs RIGHT:**
@@ -2294,7 +2286,7 @@ require modernc.org/sqlite {version}
 | **Turso Cloud** | Managed service at turso.tech |
 | **Self-hosted sqld** | Run your own libSQL server |
 
-**libSQL requires a server URL - it does NOT support embedded/local mode with CGO_ENABLED=0.** The driver has no embedded replica and no local file mode, so the local mirror (PART 8 → "Local SQLite Mirror") is not a libSQL feature: it is a second, separate handle opened with the SQLite driver on the mirror file `{data_dir}/db/cache.db`, and the remote database is the source of truth: in normal operation and for every conflict (remote wins). The one exception is an outage, when the writes the mirror has acknowledged are authoritative locally until the replay delivers them (PART 8 → "Local SQLite Mirror"). Restore seeding uses two handles the same way, for every remote driver (PART 21): the restored `server.db` is read with the SQLite driver and its rows are written to the empty remote database through the configured remote driver (libSQL, PostgreSQL, MySQL/MariaDB or MSSQL).
+**libSQL requires a server URL - it does NOT support embedded/local mode with CGO_ENABLED=0.** The driver has no embedded replica and no local file mode, so the local mirror (PART 8 → "Local SQLite Mirror") is not a libSQL feature: it is a second, separate handle opened with the SQLite driver on the mirror file `{data_dir}/db/cache.db`, and the remote database is the source of truth: in normal operation and for every conflict (remote wins). The one exception is an outage, when the writes the mirror has acknowledged are authoritative locally until the replay delivers them (PART 8 → "Local SQLite Mirror"). Restore seeding uses two handles the same way, for every remote driver (PART 20): the restored `server.db` is read with the SQLite driver and its rows are written to the empty remote database through the libSQL driver.
 
 **Upstream status:** `libsql-client-go` is marked deprecated upstream. Its suggested replacement `go-libsql` needs `CGO_ENABLED=1` and ships native libraries for linux and darwin on amd64 and arm64 only, and `turso-go` is archived and targets the new Turso Database engine, not libSQL servers. This specification requires `CGO_ENABLED=0` and every supported platform, so `libsql-client-go` stays the required remote driver and `go-libsql` is forbidden. A project may replace `libsql-client-go` only with a pure-Go driver that works on every platform and passes the `govulncheck` gate.
 
@@ -2376,7 +2368,6 @@ require github.com/tursodatabase/libsql-client-go {version}
 | `github.com/mattn/go-sqlite3` | Requires CGO | `modernc.org/sqlite` |
 | `github.com/tursodatabase/go-libsql` | Requires CGO (`CGO_ENABLED=1`) and ships native libraries for four platforms only | `github.com/tursodatabase/libsql-client-go` (remote, pure Go) |
 | `github.com/lib/pq` | PostgreSQL driver, not needed | use `libsql` for remote |
-| `github.com/ooni/go-libtor` | Requires CGO | `github.com/cretz/bine` |
 | `github.com/dgrijalva/jwt-go` | Unmaintained, security issues | `github.com/golang-jwt/jwt/v5` |
 | `github.com/gorilla/mux` | Archived, no longer maintained | `github.com/go-chi/chi/v5` |
 | `github.com/go-redis/redis` | Old import path | `github.com/redis/go-redis/v9` |
@@ -2418,7 +2409,6 @@ require (
 	// Network/HTTP
 	// Router
 	github.com/go-chi/chi/v5 {version}
-	github.com/cretz/bine {version}
 	// WebSocket
 	github.com/gorilla/websocket {version}
 	// CORS middleware
@@ -2659,7 +2649,6 @@ In every path of this specification, `{config_dir}`, `{data_dir}`, `{cache_dir}`
 - **Global CLI configuration (optional, read only):** `/etc/{internal_org}/cli/{internal_name}.yml` (macOS `/Library/Application Support/{internal_org}/cli/{internal_name}.yml`, BSD `/usr/local/etc/{internal_org}/cli/{internal_name}.yml`, Windows `%ProgramData%\{internal_org}\cli\{internal_name}.yml`), mode `0644`, written by an administrator. It takes the keys of "cli.yml Key Reference". The CLI never creates or writes it; a missing or unreadable file is skipped silently. It is outside the server's `{config_dir}`, which is private
 - CLI precedence, lowest first: built-in default, global file, the user's `cli.yml`, environment variable, flag
 - The server reaches a user's CLI files only through that user's relay, or as that user in user scope
-- **Existing installs:** at the first start of a user-scope server, before anything is read, server-side files still in the user's top-level directories are moved into `server/` (never over an existing file, never a CLI file)
 
 ---
 
@@ -2877,7 +2866,7 @@ Application user creation **REQUIRES** privilege escalation. If the user cannot 
 **IMPORTANT: See PART 5 "Privileged Port Binding (<1024)" → "Binary Implementation" (item 3, "Smart escalation flow") for the complete escalation flow:**
 - Binary first checks if already root/admin → skips escalation prompt entirely
 - Only prompts if user CAN actually escalate: `sudo -n` works or the user is in the sudo/wheel/admin group, `doas` permits the user, or `pkexec` can show its prompt ("Detection (normative)" below); `su` is never a prompt criterion
-- Never prompts if user cannot escalate → `--service --install` installs a user service; an action that has no user-service path (managing an installed system service, binding a privileged port) shows an informative error instead
+- Never prompts if user cannot escalate → a system-service action (`--server system --service ...`) and binding a privileged port show an informative error instead. Without `--server system`, `--service` acts on the user service and never escalates
 
 ## Escalation Detection by OS
 
@@ -2929,21 +2918,21 @@ ON --service --install:
    ├─ BSD: rc.d
    └─ Windows: Windows Service
 
-2. Check if can install system service
-   ├─ YES (root/admin): Install system service
+2. Which service was asked for?
+   ├─ `--server system` (needs root/admin, escalated as PART 5 describes; else exit 77): Install system service
    │   ├─ Create the service user/group and directories (the startup routine, idempotent)
    │   ├─ Write service file (systemd unit, launchd plist, etc.)
    │   ├─ Enable service (auto-start on boot)
    │   └─ Start service
    │
-   └─ NO (user): Fall back to user service
+   └─ Otherwise (root included): Install user service
        ├─ Install user service (systemd --user, launchctl user agent)
        ├─ Enable service
        └─ Start service
 
 **Note:** The server binary handles user/group creation, privilege escalation,
 directory setup, and permissions during NORMAL STARTUP (see Server Startup
-Sequence). `--service --install` runs the same user/group and directory routine first (idempotent: an existing account or directory is left alone), because init scripts that create directories for the service user (OpenRC `checkpath -o`, SysV `chown`) need the account to exist before the first start. The startup routine then finds nothing left to do. A user service (non-root install) creates no account.
+Sequence). `--service --install` runs the same user/group and directory routine first (idempotent: an existing account or directory is left alone), because init scripts that create directories for the service user (OpenRC `checkpath -o`, SysV `chown`) need the account to exist before the first start. The startup routine then finds nothing left to do. A user service (install without `--server system`) creates no account.
 ```
 
 **Init system detection (install time).** `--service --install` and the other `--service` commands look at the HOST, not at how this process was started, and pick the FIRST match:
@@ -2973,7 +2962,8 @@ ON --service --uninstall:
    ├─ Remove cache directory ({cache_dir})
    ├─ Remove log directory ({log_dir})
    ├─ Remove backup directory ({backup_dir})
-   └─ Remove PID file
+   ├─ Remove PID file
+   └─ Remove the broker state and socket directories (system service)
 5. Delete system user and group (if created by server)
 6. Binary remains - print message:
    "Service uninstalled. Delete binary manually: rm {binary_path}"
@@ -2999,7 +2989,7 @@ ON --service --disable:
 
 ## Service Help Output
 
-The output blocks in this section are the English default-locale renderings. At runtime, every human-readable heading, description, status label and explanatory phrase in service, maintenance, shell and update help is resolved through the `cli.*` translation keys in PART 31. Command syntax, flags, subcommands, paths, configuration keys and exit codes stay literal.
+The output blocks in this section are the English default-locale renderings. At runtime, every human-readable heading, description, status label and explanatory phrase in service, maintenance, shell and update help is resolved through the `cli.*` translation keys in PART 26. Command syntax, flags, subcommands, paths, configuration keys and exit codes stay literal.
 
 ```bash
 $ {project_name} --service --help
@@ -3050,9 +3040,10 @@ mode <mode>                           - Set application mode
   debug                               - Development behavior plus maximum diagnostics (explicit opt-in; defaults the debug flag on, so the debug endpoints too, unless DEBUG=false)
 
 setup                                 - Initialize first-run setup or perform privileged admin recovery; never reset existing configuration
+                                        Shown only when IDEA.md declares server admin
 
 setup-token                           - Rotate the pending first-run token
-                                        Root + interactive terminal; refused after setup completes; prints the new token once
+                                        Shown only when IDEA.md declares server admin; root + interactive terminal; refused after setup completes; prints the new token once
 
 pgp export private | import | delete  - Security keypair operations
                                         server.operator_token OR root, typed action phrase and reason; every use is audited
@@ -3071,15 +3062,14 @@ scheduler list | show {task} | history {task} | run {task} | enable {task} | dis
 config show                           - Print the merged configuration with the layer (file, drop-in, environment, flag, default) that supplied each key
                                         read-only; secret values are shown as ********
 
-data export|delete --owner {prefix}   - Export or delete ONE owner's record, tokens and resources
-                                        server.operator_token OR root; delete asks for the owner id
+data export|delete (--user <name> | --owner {prefix})
+                                      - Export or delete ONE user's or owner's record, tokens and resources
+                                        server.operator_token OR root; delete asks for the username or owner id
 
 compliance report                     - Print the enabled standards, retention periods, counts and recent compliance events
 
 email test [--to ADDRESS] [--dry-run] - Send a test message (--dry-run sends nothing)
                                         server.operator_token OR root
-
-                                        server.operator_token OR root; regenerate, vanity apply and import-keys need a typed confirmation
 
 Examples:
   {project_name} --maintenance backup
@@ -3149,7 +3139,7 @@ branch <name>                         - Switch server update branch (server mode
 Examples:
   {project_name} --update check
   {project_name} --update yes
-  {project_name} --update branch beta  # server mode only; clients follow their connected server
+  {project_name} --update branch beta  # server mode only
 
 Current:
   Version:  {project_version}
@@ -3240,7 +3230,7 @@ var reservedIDs = map[int]bool{
     101: true, 102: true, 103: true, 104: true, 105: true,
     106: true, 107: true, 108: true, 109: true, 110: true,
     170: true, 171: true, 172: true, 173: true, 174: true,
-    175: true, 176: true, 177: true, 178: true, 179: true
+    175: true, 176: true, 177: true, 178: true, 179: true,
 }
 
 func findAvailableSystemID() (int, error) {
@@ -3301,15 +3291,14 @@ adduser -S -D -H -u {id} -G {internal_name} -h /var/lib/{internal_org}/{internal
 
 ### macOS Service Account
 
-**Default:** macOS services start as root only for privileged startup, then drop to dedicated user after port binding.
+**Default:** macOS services start as root for privileged startup; after port binding the web server child drops to the dedicated user, while the broker stays root (PART 4 → "Privilege Separation").
 
 | Phase | Running As | Actions |
 |-------|-----------|---------|
 | Start | root | launchd starts binary as root |
 | Bind | root | Bind privileged ports (<1024) |
-| Spawn children | — | None while root |
-| Drop | root→`{internal_name}` | Binary drops privileges |
-| Run | `{internal_name}` | Serve requests as unprivileged user |
+| Drop | root→`{internal_name}` | Broker starts the web server child, which drops privileges |
+| Run | root (broker), `{internal_name}` (web server) | The web server serves requests as the unprivileged user |
 
 **The `{internal_name}` user is created automatically by the binary: by its startup routine, which `--service --install` also runs before the first start.**
 
@@ -3343,7 +3332,7 @@ dscl . -create /Users/{internal_name} UniqueID {id}
 dscl . -create /Users/{internal_name} PrimaryGroupID {id}
 dscl . -create /Users/{internal_name} UserShell /usr/bin/false
 dscl . -create /Users/{internal_name} RealName "{internal_name} service account"
-dscl . -create /Users/{internal_name} NFSHomeDirectory /Library/Application Support/{internal_org}/{internal_name}/data
+dscl . -create /Users/{internal_name} NFSHomeDirectory "/Library/Application Support/{internal_org}/{internal_name}/data"
 dscl . -create /Users/{internal_name} Password "*"
 
 # Hide user from login window
@@ -3366,7 +3355,7 @@ dscl . -create /Users/{internal_name} IsHidden 1
         <string>system</string>
     </array>
 
-    <!-- No UserName/GroupName - starts as root, binary drops to {internal_name} user -->
+    <!-- No UserName/GroupName - starts as root; the broker stays root and the web server child drops to {internal_name} -->
 
     <key>RunAtLoad</key>
     <true/>
@@ -3435,7 +3424,7 @@ func createMacOSServiceUser(name string, id int, homeDir string) error {
         {"dscl", ".", "-create", "/Users/" + name, "RealName", name + " service account"},
         {"dscl", ".", "-create", "/Users/" + name, "NFSHomeDirectory", homeDir},
         {"dscl", ".", "-create", "/Users/" + name, "Password", "*"},
-        {"dscl", ".", "-create", "/Users/" + name, "IsHidden", "1"}
+        {"dscl", ".", "-create", "/Users/" + name, "IsHidden", "1"},
     }
 
     for _, cmd := range commands {
@@ -3529,16 +3518,13 @@ func installWindowsService() error {
 | Directory | Path | Purpose |
 |-----------|------|---------|
 | Binary | `C:\Program Files\{internal_org}\{internal_name}\` | Executable |
-| Config | `C:\ProgramData\{internal_org}\{internal_name}\config\` | Configuration files |
+| Config | `C:\ProgramData\{internal_org}\{internal_name}\` | Configuration files |
 | Data | `C:\ProgramData\{internal_org}\{internal_name}\data\` | Application data |
 | Logs | `C:\ProgramData\{internal_org}\{internal_name}\logs\` | Log files |
 
 ### Home Directory Selection
 
-| Directory | Use When |
-|-----------|----------|
-| Config dir (`/etc/{internal_org}/{internal_name}`) | Default - user needs access to config files |
-| Data dir (`/var/lib/{internal_org}/{internal_name}`) | When data dir contains user-writable content |
+The service account's home is the data directory (`{data_dir}`).
 
 **Note:** In system mode, create the service account with `--no-create-home` before creating its home directory. Then create `{data_dir}` and the other required paths and set ownership; do not let account tools create the home directory.
 
@@ -3570,7 +3556,7 @@ An instance is one running application with its own `{name}.sock`. IDEA.md `## B
 
 | Scope | When | `{internal_name}_server.sock` | Holder | Covers |
 |---|---|---|---|---|
-| **System** | The system service is running | Linux, macOS, BSD: `/var/run/{internal_org}/{internal_name}/{internal_name}_server.sock`; Windows: `\\.\pipe\{internal_name}-server` | The system service (root or Administrator) | Every user's instances |
+| **System** | The system service is running | Linux, macOS, BSD: `/var/run/{internal_org}/{internal_name}-registry/{internal_name}_server.sock`; Windows: `\\.\pipe\{internal_name}-server` | The system service (root or Administrator) | Every user's instances |
 | **User** | No system service answers | `{socket_dir}/{internal_name}_server.sock` of that user (directory 0700, socket 0600); Windows: `\\.\pipe\{internal_name}-{username}-server`, DACL for that user and SYSTEM | The user's first long-running instance (or user-level service) | That user's instances |
 
 | Rule | Detail |
@@ -3580,7 +3566,7 @@ An instance is one running application with its own `{name}.sock`. IDEA.md `## B
 | First to bind | With neither answering, a long-running instance binds the user `{internal_name}_server.sock` (first-to-bind wins). A one-shot command never binds it and never registers |
 | Holder exit | A surviving long-running instance re-binds the user `{internal_name}_server.sock` and takes over the web UI |
 | System service starts later | A user holder notices the system `{internal_name}_server.sock` at its next heartbeat, closes its web listener, removes its own `{internal_name}_server.sock` and registers with the system one. When the system service stops, instances fall back to the user scope the same way |
-| Trusting it | System socket directory 0755 and owned by root, socket 0666 (the pipe allows authenticated users), so every local user can read and write it. Before sending anything, an instance or command checks that its peer is root or the service user (SYSTEM or Administrator on Windows) and refuses any other |
+| Trusting it | System socket directory `/var/run/{internal_org}/{internal_name}-registry/` 0755, owned by root and separate from the service user's PID directory; socket 0666 (the pipe allows authenticated users), so every local user can read and write it. Before sending anything, an instance or command checks that its peer is root (SYSTEM or Administrator on Windows) and refuses any other, the service user included |
 
 ### `{internal_name}_server.sock` Security
 
@@ -3629,14 +3615,15 @@ The only broker-to-client notification is `{"jsonrpc":"2.0","method":"socket.cha
 
 | Rule | Detail |
 |---|---|
-| Stored | The registry is a file: `--server system`: `/var/lib/{internal_org}/{internal_name}/sockets.json` (root, 0600; macOS, BSD and Windows: the system data directory); user scope: `{socket_dir}/registry.json` (0600) |
+| Stored | The registry is a file: `--server system`: `sockets.json` (root, 0600) in the broker state directory; user scope: `{socket_dir}/registry.json` (0600) |
+| Broker state directory | `--server system` only: Linux `/var/lib/{internal_org}/{internal_name}-broker/`, macOS `/Library/Application Support/{internal_org}/{internal_name}-broker/`, BSD `/var/db/{internal_org}/{internal_name}-broker/`, Windows `%ProgramData%\{internal_org}\{internal_name}-broker\`, Docker `/data/{internal_name}-broker/`. Root only (0700; Windows: SYSTEM and Administrators), outside every tree the service user owns and never chowned to it. It holds the registry and the broker's token file |
 | Record | User (from the peer credential), `name`, `surface`, `title`, `pid`, `version`, `protocol`, the boot ID, started time and state |
 | Writing | On every register, deregister and title change, before the reply: temporary file, `fsync`, rename, `fsync` of the directory |
 | Start | The holder removes a stale `{internal_name}_server.sock` only after nothing answers it, loads the registry and marks every record `unconfirmed`. It opens no path named in a record |
 | Reconnect | Every instance notices the lost connection and retries forever (1 s, doubling to 30 s), then registers again: its record is `live` again |
 | Gone | A record from an earlier boot, or whose process no longer exists, is `gone`. It is kept and listed, so the user sees what existed and can restore or remove it |
 | Removal | Only `socket.deregister` removes a record: from the instance on a clean exit, or by its user from any UI. At the per-user limit the oldest `gone` record is dropped first and logged |
-| Damaged file | It is renamed to `sockets.json.corrupt`, logged as an error and never overwritten; the registry rebuilds as instances register again |
+| Damaged file | It is renamed with a `.corrupt` suffix, logged as an error and never overwritten; the registry rebuilds as instances register again |
 | Stale socket files | An instance that starts with the name of a `gone` record removes the dead `{name}.sock` after a connect to it fails |
 
 ### `{name}.sock`
@@ -3663,7 +3650,7 @@ The local socket and the Agent Channel use the same versioned method schemas. A 
 | `instance.create` | Relay/Agent Channel only: `{ "name": string|null }`; `null` asks the relay to allocate a unique name | `{ "socket": <socket-record> }` | Starts this product's own default interactive instance under the authenticated user's identity, using only fixed project arguments and the default surface declared in IDEA.md. A supplied name must match `[A-Za-z0-9._-]{1,64}` and be unique case-insensitively for that user; it is a display/registry name only and never becomes a command, path or environment value. The relay registers the new instance before replying; if start or registration fails, it terminates the child and returns an error. It is not accepted by `{internal_name}_server.sock` or an instance `{name}.sock`. |
 | `instance.output` | Notification params: `{ "name": string, "stream_id": string, "sequence": integer, "data": string, "eof": boolean }` | Notification, no JSON-RPC response | `data` is standard base64 raw PTY output of at most 48 KiB decoded per notification, `sequence` starts at 1 and increases by one per stream, and the final notification has `eof: true` and empty `data`; it includes `exit_code` when the process exited |
 
-An unknown instance returns JSON-RPC error `-32001`; an unknown or detached stream returns `-32002`; invalid params use `-32602`. Standard JSON-RPC errors retain their standard codes. The 48 KiB decoded input limit keeps the base64 JSON message below the 1 MiB frame limit.
+An unknown instance returns JSON-RPC error `-32001`; an unknown or detached stream returns `-32002`; invalid params use `-32602`. A code is read according to the method called: these two meanings belong to `instance.*` methods, the broker meanings to `socket.*` and `token.*` methods. Standard JSON-RPC errors retain their standard codes. The 48 KiB decoded input limit keeps the base64 JSON message below the 1 MiB frame limit.
 
 **TUI/CLI example:** attach to `Build` at 80 columns by 24 rows, send the terminal bytes `hello\r\n`, receive output, then detach without stopping the process:
 
@@ -3743,7 +3730,7 @@ The channel carries the JSON-RPC messages of the local sockets, one per WebSocke
 
 | Step | Message |
 |---|---|
-| Open | `GET /api/{api_version}/agents/channel` with the agent token; the central server asks its broker to resolve it |
+| Open | `GET /api/{api_version}/agents/channel` with the agent token; the central server asks its broker to resolve it and accepts only a result with scope `agent` |
 | Hello | The agent sends JSON-RPC `agent.hello` with `{ "protocol": 1, "name": string, "version": string, "os": string }`; the server answers `{ "accepted": true, "protocol": 1 }`. An unsupported protocol closes the channel and names the received version |
 | Inventory | `socket.list` returns `{ "sockets": [{ "name", "surface", "pid", "title", "version", "protocol", "boot_id", "started_at", "state" }] }`; fields and state values match the socket registry record, scoped to the token's user. Each change sends `socket.changed` with the same complete snapshot in its `params.sockets` field |
 | Work | The central server sends the version 1 `instance.*` and IDEA-defined project methods with `name` in `params`; attach, input, resize, detach, close and output use the schemas in "Instance Socket Protocol, Version 1" |
@@ -3803,13 +3790,13 @@ PART 22's rule, bind and then drop to the `{internal_name}` service user, applie
 
 | Process | Runs as | Does |
 |---|---|---|
-| Broker | root | Holds `{internal_name}_server.sock` and the token hashes (root-owned, 0600), binds the ports and hands them down, starts relays as users. It parses no HTTP, no TLS and no browser input, and it loads no project feature code |
+| Broker | root | Holds `{internal_name}_server.sock` and the token hashes (root-owned, 0600, in the broker state directory), binds the ports and hands them down, starts relays as users. It parses no HTTP, no TLS and no browser input, and it loads no project feature code |
 | Web server | `{internal_name}` | TLS, HTTP and the web UI. It cannot open a user's socket, read the token store or add a record |
 | Relay | the signed-in user | Connects that session to that user's `{name}.sock` |
 
 The web server asks the broker only to resolve a token, start or close its user-bound relay, forward the closed set of relay methods below, and synchronize token metadata. The broker checks the token itself and takes the user from its own store, so a compromised web server cannot pick a user. The broker starts its relay with the fixed arguments of the binary: `setgroups` → `setgid` → `setuid` (verified, not reversible), a fresh environment from the user's account, the user's home as working directory. If any step fails nothing is started and the attempt is audited.
 
-**Private broker/web-child IPC (not `{internal_name}_server.sock`):** before dropping privileges, the broker creates a private inherited local channel (a socket pair or anonymous pipe on Unix; a restricted inherited handle on Windows) whose other end exists only in the web child. This channel is not a filesystem socket, is never passed to a user process, and is the sole web-child path for system-token resolution, relay requests and token-mirror synchronization. Its closed JSON-RPC method set contains `broker.auth.resolve`, `broker.relay.request`, `broker.relay.close`, `broker.token.mirror.next` and `broker.token.mirror.ack`. The child sends `broker.auth.resolve` with only a lowercase SHA-256 token hash; it never sends the raw token or an OS username. An invalid, revoked, or disabled hash returns only `{"authenticated":false}`. A valid hash returns `{"authenticated":true,"username":"<broker-owned username>","uid":"<broker-owned UID-or-SID>","token_generation":<integer>,"relay_id":"<opaque UUID>"}`. The broker derives identity from its authoritative root-owned store, starts a relay restricted to it, and binds `relay_id` to that user and token generation; the child cannot substitute another username or open another user's socket. `broker.relay.request` accepts only `socket.list`, `instance.create`, version 1 `instance.attach`, `instance.input`, `instance.resize`, `instance.detach`, `instance.close`, `token.set`, `token.revoke`, `token.list`, `token.rotate`, or an IDEA-defined project method. Each token method is forwarded through the same user-bound relay, so it can affect only that peer user's records; token hashes may cross this private channel, raw tokens may not, with one exception: `token.rotate` is answered by the relay itself, which generates the new `sys_` token as that user, rewrites `{cli_config_dir}/user.token` atomically, stores the hash with `token.set`, and returns the raw token once in that result so the web page can show it. It is never logged, stored or replayed, and the public socket has no such method. `instance.create` starts only the product's default instance with fixed arguments. The broker verifies every handle's user and current token generation, returns relay results on the same handle, and rejects unknown handles, stale generations, and methods outside this closed set before contacting a user socket. `broker.relay.close` closes only that handle's streams and relay session. A token mutation invalidates old-generation relay handles and closes their streams. The broker returns no other user's identity, token hash or token record. JSON-RPC framing and error codes match the local protocol. Auth, close, mirror and other control messages are at most 4 KiB; `broker.relay.request` messages, their results, and notifications carrying terminal bytes or the bounded socket/token inventories are at most 66 KiB. Every method has closed fields and malformed input receives generic `-32602`. The public `{internal_name}_server.sock` method list stays closed and is not extended for this purpose.
+**Private broker/web-child IPC (not `{internal_name}_server.sock`):** before dropping privileges, the broker creates a private inherited local channel (a socket pair or anonymous pipe on Unix; a restricted inherited handle on Windows) whose other end exists only in the web child. This channel is not a filesystem socket, is never passed to a user process, and is the sole web-child path for system-token resolution, relay requests and token-mirror synchronization. Its closed JSON-RPC method set contains `broker.auth.resolve`, `broker.relay.request`, `broker.relay.close`, `broker.token.mirror.next` and `broker.token.mirror.ack`. The child sends `broker.auth.resolve` with only a lowercase SHA-256 token hash; it never sends the raw token or an OS username. An invalid, revoked, or disabled hash returns only `{"authenticated":false}`. A valid hash returns `{"authenticated":true,"username":"<broker-owned username>","uid":"<broker-owned UID-or-SID>","scope":"web"|"agent","name":<agent name or null>,"token_generation":<integer>,"relay_id":"<opaque UUID>"}`. Each entry point accepts only its own scope: web and API login accept `web`, `/api/{api_version}/agents/channel` accepts `agent`; the web child refuses any other result and closes its relay. The broker derives identity from its authoritative root-owned store, starts a relay restricted to it, and binds `relay_id` to that user and token generation; the child cannot substitute another username or open another user's socket. `broker.relay.request` accepts only `socket.list`, `socket.deregister`, `instance.create`, version 1 `instance.attach`, `instance.input`, `instance.resize`, `instance.detach`, `instance.close`, `token.set`, `token.revoke`, `token.list`, `token.rotate`, or an IDEA-defined project method. Each token method is forwarded through the same user-bound relay, so it can affect only that peer user's records; token hashes may cross this private channel, raw tokens may not, with one exception: `token.rotate` is answered by the relay itself, which generates the new `sys_` token as that user, rewrites `{cli_config_dir}/user.token` atomically, stores the hash with `token.set`, and returns the raw token once in that result so the web page can show it. It is never logged, stored or replayed, and the public socket has no such method. `instance.create` starts only the product's default instance with fixed arguments. The broker verifies every handle's user and current token generation, returns relay results on the same handle, and rejects unknown handles, stale generations, and methods outside this closed set before contacting a user socket. `broker.relay.close` closes only that handle's streams and relay session. A token mutation invalidates old-generation relay handles and closes their streams. The broker returns no other user's identity, token hash or token record. JSON-RPC framing and error codes match the local protocol. Auth, close, mirror and other control messages are at most 4 KiB; `broker.relay.request` messages, their results, and notifications carrying terminal bytes or the bounded socket/token inventories are at most 66 KiB. Every method has closed fields and malformed input receives generic `-32602`. The public `{internal_name}_server.sock` method list stays closed and is not extended for this purpose.
 
 The broker owns token hashes, so the web child never reads the token store. After each successful token mutation (`token.set` or `token.revoke`, including CLI-originated mutations), the broker durably increments a global sequence and records a mirror event containing only `sequence`, broker-derived `username` and `uid`, `scope`, optional agent `name`, `generation`, enabled state and timestamps—never a token hash or raw token. `broker.token.mirror.next` takes `{ "after_sequence": integer }` and returns `{ "event": null }` or `{ "event": { "sequence", "username", "uid", "scope", "name", "generation", "enabled", "created_at", "last_seen_at" } }`; the child cannot supply an identity. The web child continuously polls while its database is connected, including when no browser request or database reconnect occurs, applying events in global sequence order. It applies each event idempotently and stores the highest contiguous applied sequence in the same database transaction. It then calls `broker.token.mirror.ack` with that sequence. Acknowledgment is cumulative and idempotent: the broker removes retained events through the acknowledged sequence, including after a child restart. The broker durably records the highest sequence it has offered and rejects an acknowledgment beyond it, so the child cannot skip an event that was never offered. At startup and after reconnect, the child acknowledges its stored applied sequence before requesting the next event, so a crash after database commit but before acknowledgment cannot strand an already-applied event. The broker retains unacknowledged events across restart. If the database is unavailable, the child keeps its cursor unchanged and retries with bounded backoff; no broker mutation waits on the database. Each mirror request, response and event stays under 4 KiB.
 
@@ -3824,7 +3811,7 @@ Restarting or upgrading the service never ends instances: an instance started th
 | Rule | Detail |
 |---|---|
 | **Account checks** | In System Service Mode the broker checks at every login and before every relay start that the account still exists, that the username still maps to the stored UID or SID, that the account is not expired (Windows: not disabled) and that its login shell is not `nologin` or `false`. A failed check starts nothing, closes that user's relays and is audited; a changed UID or SID also revokes the token. A locked password alone does not fail the check, just as it does not stop an SSH key login |
-| **No escalation by the application** | The application never raises a user's privileges and never asks for, stores or logs an operating-system password. Higher privileges come only from the operating system's own tools run inside an instance (`sudo`, `su`, `doas`), whose prompts are ordinary terminal input and output |
+| **Escalation** | A local administration command that a person runs in a terminal (for example `--service --install`) may escalate with `sudo`, `doas` and the like, as PART 5 → "Privileged Port Binding (<1024)" describes. The application never escalates from the web UI, an API request, a relay or for an instance, and never stores or logs an operating-system password. Inside an instance, higher privileges come only from the operating system's own tools (`sudo`, `su`, `doas`), whose prompts are ordinary terminal input and output |
 | **Instances are never confined** | Nothing an instance inherits carries a restriction a login shell would not have: no `NoNewPrivileges`, `RestrictSUIDSGID`, `ProtectSystem`, `ProtectHome`, capability bounding set, seccomp filter or namespace on the service unit of the broker, on the relay or on an instance, so those tools keep working. Confinement applies to the web server child only, which starts no instance |
 | **Login environment** | A relay and every instance it creates start with the environment a login would give that user: `HOME`, `USER`, `LOGNAME` and `SHELL` from the account, the platform's login `PATH`, the system locale, `XDG_RUNTIME_DIR` when it exists, and the home directory as working directory. On Unix the instance is started through the account's login shell, so its profile files apply; the arguments are the binary's own fixed ones, never text from the browser |
 
@@ -3873,7 +3860,7 @@ port: 8080
 
 ## Path Normalization & Validation
 
-**All paths MUST be normalized and validated. This is a GLOBAL security rule for all binaries (server, cli) and applies to:**
+**All paths MUST be normalized and validated. This is a GLOBAL security rule for all binaries (the product and the agent) and applies to:**
 - Configuration values (static_path, etc.)
 - HTTP request paths
 - File paths
@@ -4085,7 +4072,7 @@ func handleFileRequest(w http.ResponseWriter, r *http.Request) {
 
 ### HTTP Request Path Middleware
 
-**This middleware MUST run early in the chain — immediately after URL normalization and request-ID attachment (execution position #3, see Middleware Order below), and always before auth and routing.**
+**This middleware MUST run early in the chain — immediately after URL normalization and request-ID attachment (execution position #4, see Middleware Order below), and always before auth and routing.**
 
 ```go
 // PathSecurityMiddleware normalizes paths and blocks traversal attempts
@@ -4134,7 +4121,7 @@ func PathSecurityMiddleware(next http.Handler) http.Handler {
 
 | Request | Result | Status |
 |---------|--------|--------|
-| `GET /server/section//settings` | `/server/section/config/settings` | 200 |
+| `GET /server/section//settings` | `/server/section/settings` | 200 |
 | `GET //api///{api_version}//items` | `/api/{api_version}/items` | 200 |
 | `GET ///` | `/` | 200 |
 | `GET /static/../server/section` | Blocked | 400 |
@@ -4734,7 +4721,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 
 ## Environment Variables
 
-**Which variables are read when.** An environment variable is read at EVERY start only when it locates the app's files, binds its listener (the `{PROTO}_PORT` overrides of "Raw Protocol Ports" included), names the host, selects the run mode, shapes terminal output, or is an exact project-specific runtime credential declared in IDEA.md with its owner key, surface and precedence. Such a credential overrides that key only in the declared surface, is never written to a file, and is always masked. These are values a service definition or a container sets per deployment, which must win over the files and must never be stored. Every other variable is INIT-ONLY: it is read once, on the first run, to seed `server.yml` (a credential goes to `secrets.yml`), and is ignored afterwards; a later change of an init-only variable has no effect, and the setting is changed in the files or the admin panel instead ("Configuration Files"). An every-start variable is never written to any file, overrides every file, and appears read-only in the admin panel (when the project implements it) and in `--maintenance config show` with the variable named as its source (a variable that has no configuration key, such as `DATABASE_DIR`, is listed there in its own `environment` group with its name, effective value and source `environment`), except `PID_FILE` and `DEBUG`: the PID file path is an operational path with no configuration key (`server.pid_file` only turns the PID file on or off) and the debug flag is a per-run opt-in that deliberately has no `server.yml` key ("Debug Flag"), so neither is stored and neither `--maintenance config show` nor the admin panel lists them. No other variable is read beyond these tables and exact IDEA.md-declared project-specific runtime credentials (there is no generic `{PROJECT_NAME}_*` override, and the client binaries follow the same rule with their own closed lists), with one explicit exception: a variable that the operator names in a `${NAME}` reference inside a configuration value ("Connection Strings" → "References") is read at every configuration load. That is the operator's own indirection, so the name needs no declaration and is never written to a file. The closed lists govern configuration overrides only: operational detection inputs are read where their own sections define them and never feed a key or appear in `--maintenance config show` as a source. They are `DISPLAY` and `WAYLAND_DISPLAY` (display and privilege detection), `container`, `KUBERNETES_SERVICE_HOST`, `INVOCATION_ID`, `RC_SVCNAME`, `SVDIR` and `S6_LOGGING` (container and service-manager detection), `SSH_CLIENT`, `SSH_TTY`, `SSH_CONNECTION`, `MOSH`, `MOSH_IP`, `MOSH_KEY`, `TMUX`, `STY`, `__CFBundleIdentifier` (macOS) and `SESSIONNAME` (Windows) (remote, multiplexer and GUI-session detection), `SHELL` (completion shell detection), the platform base directories `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `ProgramData` and `TMPDIR` (default paths) and, for CLI output only, `LANG` and `LC_ALL` (the system-locale step of language selection; a configured language key or flag outranks them).
+**Which variables are read when.** An environment variable is read at EVERY start only when it locates the app's files, binds its listener (the `{PROTO}_PORT` overrides of raw-protocol listeners included), names the host, selects the run mode, shapes terminal output, or is an exact project-specific runtime credential declared in IDEA.md with its owner key, surface and precedence. Such a credential overrides that key only in the declared surface, is never written to a file, and is always masked. These are values a service definition or a container sets per deployment, which must win over the files and must never be stored. Every other variable is INIT-ONLY: it is read once, on the first run, to seed `server.yml` (a credential goes to `secrets.yml`), and is ignored afterwards; a later change of an init-only variable has no effect, and the setting is changed in the files or the admin panel instead ("Configuration Files"). An every-start variable is never written to any file, overrides every file, and appears read-only in the admin panel (when the project implements it) and in `--maintenance config show` with the variable named as its source (a variable that has no configuration key, such as `DATABASE_DIR`, is listed there in its own `environment` group with its name, effective value and source `environment`), except `PID_FILE` and `DEBUG`: the PID file path is an operational path with no configuration key (`server.pid_file` only turns the PID file on or off) and the debug flag is a per-run opt-in that deliberately has no `server.yml` key (PART 2 → "Debug Endpoints"), so neither is stored and neither `--maintenance config show` nor the admin panel lists them. No other variable is read beyond these tables and exact IDEA.md-declared project-specific runtime credentials (there is no generic `{PROJECT_NAME}_*` override, and the agent follows the same rule with its own closed list), with one explicit exception: a variable that the operator names in a `${NAME}` reference inside a configuration value ("Connection Strings" → "References") is read at every configuration load. That is the operator's own indirection, so the name needs no declaration and is never written to a file. The closed lists govern configuration overrides only: operational detection inputs are read where their own sections define them and never feed a key or appear in `--maintenance config show` as a source. They are `DISPLAY` and `WAYLAND_DISPLAY` (display and privilege detection), `container`, `KUBERNETES_SERVICE_HOST`, `INVOCATION_ID`, `RC_SVCNAME`, `SVDIR` and `S6_LOGGING` (container and service-manager detection), `SSH_CLIENT`, `SSH_TTY`, `SSH_CONNECTION`, `MOSH`, `MOSH_IP`, `MOSH_KEY`, `TMUX`, `STY`, `__CFBundleIdentifier` (macOS) and `SESSIONNAME` (Windows) (remote, multiplexer and GUI-session detection), `SHELL` (completion shell detection), the platform base directories `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `ProgramData` and `TMPDIR` (default paths) and, for CLI output only, `LANG` and `LC_ALL` (the system-locale step of language selection; a configured language key or flag outranks them).
 
 ### Every-Start Variables
 
@@ -4744,12 +4731,12 @@ The table lists template-defined names. Exact project-specific runtime credentia
 |----------|-------------|
 | `NO_COLOR` | Disable ANSI color output when set and non-empty (see PART 8) |
 | `TERM` | Terminal type; `TERM=dumb` forces CLI mode and blocks configured ANSI color and all emojis. On a TTY, only explicit CLI `--color=on` restores ANSI color (never under a non-empty `NO_COLOR`); it never enables emojis or other terminal features |
-| `DOMAIN` | FQDN override (highest priority for hostname resolution) |
+| `DOMAIN` | FQDN override for hostname resolution (order: "URL & FQDN Detection") |
 | `HOSTNAME` | Set by the operating system or the container runtime, never by the operator for this app: read only as the hostname fallback after `os.Hostname()` ("URL Variable Resolution"), never stored |
 | `PORT` | Listen port, read at EVERY startup (same format as `--port`): precedence is the `--port` flag, then `PORT`, then the early config peek of `server.port`, then the context default. In a container this is the one listener override: one value that is a single port or the dual `{http},{https}` form (`:` also separates; a falsey `{http}` means HTTPS only) |
 | `LISTEN` | Listen scope, read at EVERY startup: precedence is the `--address` flag, then `LISTEN`, then the early config peek of `server.address`, then `private` |
 | `MODE` | `production` (default; shortcut `prod`) · `development` (shortcuts `dev`, `devel`) · `debug` (explicit opt-in only — see MODE vs DEBUG in PART 6) |
-| `DEBUG` | Truthy value turns the debug flag on (`--debug` wins; precedence and the `/debug/*` endpoints are defined in PART 6 → Debug Flag). Independent of `MODE`: `MODE=debug` only defaults the flag on |
+| `DEBUG` | Truthy value turns the debug flag on (`--debug` wins; precedence and the `/debug/*` endpoints are defined in PART 2 → "Debug Endpoints"). Independent of `MODE`: `MODE=debug` only defaults the flag on |
 | `PID_FILE` | PID file path (`--pid`; precedence: the flag, then `PID_FILE`, then the platform default; PART 8); an operational path with no configuration key, see "Which variables are read when" |
 | `TZ` | The server timezone (default `America/New_York`; PART 26 → "Time zone for formatting"); a process setting, never stored |
 | `{PROJECT_NAME}_OUTPUT_COLOR` | Every surface reads it at every start for its own terminal output: loaded as `terminal.color` (PART 8 output policy) |
@@ -4820,10 +4807,10 @@ The table lists template-defined names. Exact project-specific runtime credentia
 
 ### Location
 
-| User Type | Path |
-|-----------|------|
-| Root | `/etc/{internal_org}/{internal_name}/server.yml` |
-| Regular | `~/.config/{internal_org}/{internal_name}/server/server.yml` |
+| Server | Path |
+|--------|------|
+| `--server system` | `/etc/{internal_org}/{internal_name}/server.yml` |
+| `--server user` (default, root included) | `~/.config/{internal_org}/{internal_name}/server/server.yml` |
 
 ### Configuration Files (`server.yml`, `server.d/`, `secrets.yml`)
 
@@ -4850,7 +4837,7 @@ Wherever this specification says a setting is set "in `server.yml`", it means th
 
 ### Key Layout and Examples
 
-**One rule for every key: `{section}.{key}`, `{section}.{group}.{key}` or, when a group has members worth naming of its own, `{section}.{group}.{subgroup}.{key}`: at most FOUR levels, and every level names what it holds.** A section is a top-level YAML key with a short, singular name (`server`, `web`, `config`, `data`, `cache`, `log`, `db`, `ssl`, `metrics`, `limit`, `user`, `org`, `notify`, `proxy`, ...). `server` holds only the process identity and address (`server.port`, `server.address`, `server.mode`, `server.base_path`, `server.api_version`, `server.daemonize` (and `server.admin_path` only when PART 28 is enabled), `server.pid_file`, `server.operator_token`); every other setting is its own section (`web.enabled`, never `server.web.enabled`).
+**One rule for every key: `{section}.{key}`, `{section}.{group}.{key}` or, when a group has members worth naming of its own, `{section}.{group}.{subgroup}.{key}`: at most FOUR levels, and every level names what it holds.** A section is a top-level YAML key with a short, singular name (`server`, `web`, `config`, `data`, `cache`, `logging`, `db`, `ssl`, `metric`, `limit`, `user`, `notify`, `proxy`, ...). `server` holds only the process identity and address (`server.port`, `server.address`, `server.mode`, `server.base_path`, `server.api_version`, `server.daemonize` (and `server.admin_path` only when PART 28 is enabled), `server.pid_file`, `server.operator_token`); every other setting is its own section (`web.enabled`, never `server.web.enabled`).
 
 | Name | Meaning |
 |------|---------|
@@ -4938,7 +4925,7 @@ A compliance limit is a bound, never a value: an operator or a stricter fixed va
 - A key is `{section}.{subject}.{property}`, at most four levels. The only exceptions are `logging.protocol.{service_id}.{log_id}.*`, `notify.email.smtp.tls.mode`, and the names inside a map value (the provider credential names under `ssl.letsencrypt.dns.credentials`), which are map entries, not keys. One word per idea: `enabled`, `expiry` (how long something issued stays valid), `retention` (how long or how many are kept), `timeout`, `schedule`, `file`, `dir`, `url`, `host`, `port`, `user`, `password`, `token`, `default_x`, `max_x`, `min_x`, `allow_x`, `require_x`. Lists are plural. No unit in a name.
 - Secrets (`*.password`, `*.token`, `*_token`, `*.api_key`, `*secret_key`, `security.encryption_key`, `ssl.letsencrypt.dns.credentials`) belong in `secrets.yml`, which uses the same key paths. The one entry of `ssl.letsencrypt.dns.credentials` that is not a secret is the key file path `DNSUPDATE_TSIG_FILE`: a path is no credential, so it stays in `server.yml` or a drop-in ("Secrets File").
 - Client keys (`cli.yml`) are defined in "cli.yml Key Reference" (PART 8), never in these tables.
-- Reload: every key is live-reloadable except the restart-required settings of "Smart Config Reload" (`server.port`, `server.address`, `server.mode`, `server.daemonize`, `server.pid_file`, the TLS listener keys `ssl.enabled`, `ssl.cert`, `ssl.key` and `ssl.min_version`, a directory key, the database connection, `logging.audit_log.group` and `logging.audit_log.file`), which apply at the next start. `ssl.letsencrypt.*` reloads live.
+- Reload: every key is live-reloadable except the restart-required settings of "Smart Config Reload" (`server.port`, `server.address`, `web.enabled`, `server.mode`, `server.daemonize`, `server.pid_file`, the TLS listener keys `ssl.enabled`, `ssl.cert`, `ssl.key` and `ssl.min_version`, a directory key, the database connection, `logging.audit_log.group` and `logging.audit_log.file`), which apply at the next start. `ssl.letsencrypt.*` reloads live.
 
 #### `server.*`: Server identity
 
@@ -4982,7 +4969,7 @@ The configuration directory has no key: `--config`, then `CONFIG_DIR`, then the 
 
 | Key | Default | Bare number | Description |
 |-----|---------|-------------|-------------|
-| `db.cache.type` | `memory` | | `memory`, `valkey`, `redis` or `none`; cluster and mixed mode need `valkey` or `redis` |
+| `db.cache.type` | `memory` | | `memory`, `valkey`, `redis` or `none`; mixed mode needs `valkey` or `redis` |
 | `db.cache.url` | `""` | | Full connection string; when set it wins over the separate fields |
 | `db.cache.host` | `localhost` | | Cache server host |
 | `db.cache.port` | `6379` | | Cache server port |
@@ -5107,7 +5094,7 @@ A request "client" is the token when the request carries a valid one, otherwise 
 | `web.robots.allow` | `["/", "/api"]` | | Paths search engines may crawl |
 | `web.robots.deny` | `[]` | | Paths they may not; these also leave the sitemap |
 | `web.security_txt.report_url` | `"https://github.com/{project_org}/{project_name}/security/advisories/new"` | | First place to report a vulnerability |
-| `web.security_txt.policy` | `""` | | Your disclosure policy page (Markdown, at most 65,536 bytes); empty uses the built-in safe-harbor text ("Disclosure policy storage") |
+| `web.security_txt.policy` | `""` | | Your disclosure policy page (Markdown, at most 65,536 bytes); empty uses the built-in safe-harbor text ("Coordinated Disclosure") |
 | `web.security_txt.keyservers` | `["keys.openpgp.org"]` | | Where the security PGP key is published; `[]` publishes nowhere |
 
 The `Expires` line of `security.txt` is calculated at generation, one year ahead; it has no key.
@@ -5129,7 +5116,7 @@ The `Expires` line of `security.txt` is calculated at generation, one year ahead
 
 #### `session.*`: Sessions
 
-These keys, `mfa.*` and `server.admin_path` exist only when the project has the feature they belong to (PART 28).
+The `session.admin.*` and `mfa.*` keys and `server.admin_path` exist only when the project has the feature they belong to (PART 28).
 
 | Key | Default | Bare number | Description |
 |-----|---------|-------------|-------------|
@@ -5220,7 +5207,7 @@ Only tasks an operator may turn off have `enabled`; every other task always runs
 | `builds.egress_proxy` | `""` | | Upstream proxy URL, the build's only route out; empty gives the build no network |
 | `builds.egress_proxy_token` | `""` | | Bearer token that proxy requires (secret) |
 
-#### `backup.*`, `update.*`, `cli.*`: Backups, updates, CLI
+#### `backup.*`, `update.*`: Backups, updates
 
 | Key | Default | Bare number | Description |
 |-----|---------|-------------|-------------|
@@ -5234,7 +5221,6 @@ Only tasks an operator may turn off have `enabled`; every other task always runs
 | `update.branch` | `stable` | | Release channel: `stable`, `beta` or `devel` |
 | `update.auto_install` | `false` | | Install updates instead of only announcing them; needs the update check |
 | `update.defer` | `0` | duration; a bare number is days | Wait this long after a release before installing it |
-| `cli.binary_download.require_auth` | `false` | | A token is needed to download the CLI |
 
 #### `geoip.*`: Countries
 
@@ -5408,10 +5394,10 @@ These values are constants in code, never settings. A key of this name in a conf
 | Scheduler | catch-up window 1 h; `geoip_update` and `blocklist_update` retry after 1 h; `cve_update` retries at 5, 10 and 20 minutes; every other task runs on the schedule of "Built-in Tasks" |
 | Disk | cleanup starts, and new backups are skipped, above 90 percent used |
 | Sitemap | at most 50,000 URLs per file |
-| Audit log | every event category is recorded (authentication, configuration, security, tokens, users, backup, server, cluster); the per-token usage events are off |
+| Audit log | every event category is recorded (authentication, configuration, security, tokens, users, backup, server); the per-token usage events are off |
 | Loki | batch 1000 lines, flush every 1 s, queue 10,000, the `service` label is `{project_name}` |
 | CSP | no operator additions: the policy comes from the declared third-party services, the tracking provider and the resolved hosts |
-| Breach and abuse detection | the thresholds of "Detection Configuration" tables, always on |
+| Breach and abuse detection | the thresholds of the "Abuse Detection" tables, always on |
 | Cookie consent | the banner shows until acknowledged; "Manage Preferences" is always offered; button and link texts come from the translation catalog, and essential cookies are always on |
 | Database pool | `db.pool.*` only; there is no second set of pool keys |
 
@@ -5458,17 +5444,17 @@ These values are constants in code, never settings. A key of this name in a conf
   5. **Reset the database**, when it is stale: remove the application's cache keys (an unreachable cache is one WARN), then drop every table of the application, on the primary, dependent tables first and `server_state` last, so an interrupted drop runs again. On a remote database the database itself, and tables that are not the application's, stay. A SQLite database is reset by this same drop, wherever its file is; step 6 then also deletes the files that lie inside application-owned directories.
   6. **Wipe the directories**, when the node's store is stale, and only after step 5 has succeeded where it applies (on any failure in step 5 nothing is deleted). The connection settings are kept, so the next run uses the same database. In exactly this order:
      1. Rewrite `secrets.yml`, then `server.yml`, each atomically, holding only the connection keys (`db.*` and `db.cache.*`) that step 2 read from any of the files, as they are written there (`${NAME}` references stay references), and in `server.yml` `server.spec_version: 0`, the marker that a wipe is under way: 0 is older than every cutoff, so an interrupted wipe is stale and runs again.
-     2. Delete everything else in the config, data, database, cache, log and backup directories, `server.d/`, backups and mirror or sync state included. **Kept, when they exist:** those two files, `{config_dir}/instance.lock`, the SQLite database files with their journals when step 5 did not reset them (the database record is current), `{config_dir}/ssl/`, the `tor/` and `i2p/` directories of the config and data directories, and the audit log (`audit.log`, its `.anchor` and `{log_dir}/audit/`). A symbolic link found inside a tree is removed and never followed. An app path that is itself a link ("Symlinked App Paths") keeps its link: in a linked directory only the files and directories this specification gives that directory are deleted, anything else stays and is named in one WARN; a linked database file that step 5 reset has its target and journal files deleted; a linked `server.yml` or `secrets.yml` is rewritten in the target's directory. Only directories the application owns are wiped ("Path Checks"): a configured data, cache, log, database or backup path outside the app-owned tree (a configured value, unlike a symlink at an app path) is left untouched by this step (an external database's application tables were already dropped in step 5) and named in one WARN. Normal startup's "Path Checks" then apply to it as on any start.
+     2. Delete everything else in the config, data, database, cache, log and backup directories, `server.d/`, backups and mirror or sync state included. **Kept, when they exist:** those two files, `{config_dir}/instance.lock`, the SQLite database files with their journals when step 5 did not reset them (the database record is current), `{config_dir}/ssl/`, and the audit log (`audit.log`, its `.anchor` and `{log_dir}/audit/`). A symbolic link found inside a tree is removed and never followed. An app path that is itself a link ("Symlinked App Paths") keeps its link: in a linked directory only the files and directories this specification gives that directory are deleted, anything else stays and is named in one WARN; a linked database file that step 5 reset has its target and journal files deleted; a linked `server.yml` or `secrets.yml` is rewritten in the target's directory. Only directories the application owns are wiped ("Path Checks"): a configured data, cache, log, database or backup path outside the app-owned tree (a configured value, unlike a symlink at an app path) is left untouched by this step (an external database's application tables were already dropped in step 5) and named in one WARN. Normal startup's "Path Checks" then apply to it as on any start.
      3. Replace the marker in `server.yml` with the `server.spec_version` a first run records, atomically. This is the last write: until it the marker stands, so an interrupted wipe runs again with the settings intact. Normal startup writes the same value into `server_state` once the schema step has created it.
   7. **Continue as normal.** Close every connection, discard the loaded configuration, log one WARN naming the recorded and required versions, and go on with the next startup step. Nothing after step 0 knows that a reset happened: it is an ordinary first run whose database connection is already configured, and the operator sets the rest up again.
 - **A database connected later is checked the same way.** With `app_reset` or a `reset_floor` set, whenever the server connects to a database that holds the application's tables and whose record is missing or older than the cutoff (setup, a changed `db.url`), step 5 runs on it before the schema step.
 - An install at or after the cutoff is never reset.
-- **The agent resets too.** The agent runs the same step 0 on its own data, with the constants of its own build, whenever it starts to do work (never for `--help`, `--version` or shell completions) and before anything else reads or writes that data. It locks the same way on `agent.lock` in its config directory. The record is `app.spec_version` in the component's configuration file (`agent.yml`), under the first-run and record rules above. A stale component deletes everything this specification gives it: configuration files and profiles, tokens, data, cache, logs and its entries in the OS credential store, the file holding the record last; only that lock, `ssl/`, `tor/`, `i2p/` and an audit log are kept, and nothing of another component sharing a directory is touched. No connection setting is kept: the agent is enrolled again.
+- **The agent resets too.** The agent runs the same step 0 on its own data, with the constants of its own build, whenever it starts to do work (never for `--help`, `--version` or shell completions) and before anything else reads or writes that data. It locks the same way on `agent.lock` in its config directory. The record is `app.spec_version` in the component's configuration file (`agent.yml`), under the first-run and record rules above. A stale component deletes everything this specification gives it: configuration files and profiles, tokens, data, cache, logs and its entries in the OS credential store, the file holding the record last; only that lock, `ssl/` and an audit log are kept, and nothing of another component sharing a directory is touched. No connection setting is kept: the agent is enrolled again.
 - **The reset is destructive and asks for no confirmation.** When `SPEC.md` turns it on, it overrides the confirmation rules for destructive actions. The project's README and documentation say so plainly: what is deleted, what is kept, and that there is no backup to restore afterwards.
 - **A newer reset cutoff also regenerates the project's Markdown.** The AI reads and does everything in PARTS 0–4 again: every Markdown file this specification has the project generate (loaders, `.claude/rules/`, README, license notices) is regenerated from the current `AI.md`, and generated rules and files it no longer defines are removed; a hand-written document is brought up to date, not deleted. `AI.md` is never changed by this. `IDEA.md` is not regenerated but is updated wherever it relies on a rule, key, name or feature of an older `AI.md`, without changing the product it describes. `SPEC.md` is checked against the current `AI.md`: an entry that is now covered or contradicted is removed or corrected. `TODO.AI.md` keeps only items that still apply. The regenerated `CLAUDE.md` records the cutoff, so this happens once per cutoff.
 - Changing the database type and moving an existing code base onto this specification are features, not migrations, and keep their own procedures. The database-type switch (SQLite to remote, remote to SQLite, the export when a node leaves) copies rows between databases that both have the current schema; it never converts an older schema, and a reset below the cutoff happens before it.
 
-**Scheduler tasks.** A built-in task an operator may turn off has the keys `scheduler.{id}.enabled` and, where listed, `scheduler.{id}.schedule`; every other built-in task has no key. A project task `scheduler.{id}` declared in IDEA.md has `enabled` and `schedule`. A task's deadline is the smaller of 1 hour and half the gap between runs ("Task deadline"); the lock lease is twice that with a 10-minute minimum ("Task Locking"). Backup retention lives only in `backup.retention`. A task's description is built-in metadata, never a key.
+**Scheduler tasks.** A built-in task an operator may turn off has the keys `scheduler.{id}.enabled` and, where listed, `scheduler.{id}.schedule`; every other built-in task has no key. A project task `scheduler.{id}` declared in IDEA.md has `enabled` and `schedule`. A task's deadline is the smaller of 1 hour and half the gap between runs ("Task deadline"); the lock lease is twice that with a 10-minute minimum ("Scheduler State (Persistent)"). Backup retention lives only in `backup.retention`. A task's description is built-in metadata, never a key.
 
 **Layout.** A file the server creates lists sections and keys in the order this specification lists them; a file it edits keeps its own order, so a change never reshuffles a file and diffs stay small.
 
@@ -5478,10 +5464,10 @@ These values are constants in code, never settings. A key of this name in a conf
 
 | Rule | Behavior |
 |------|----------|
-| **Keys** | Only these, for every one the project has: `server.operator_token`; `security.encryption_key` and `security.encryption_key_version`; `notify.email.smtp.password`; `db.cache.password`; `builds.egress_proxy_token`; `db.password` and `db.token`; `db.url` and `db.cache.url` (each only while the URL carries a credential); `ssl.letsencrypt.dns.credentials` (every entry except `DNSUPDATE_TSIG_FILE`, a file path that is no credential and stays in `server.yml` or a drop-in; found in `secrets.yml` it is a non-credential key, ignored with the one warning at the end of this row); `backup.encryption.password`; `metric.{prometheus,grafana}.token` and `metric.loki.status_token`; `metric.loki.push_token`, `metric.loki.user` and `metric.loki.password`; every webhook URL `contact.{role}.webhooks.{transport}` and its `contact.{role}.webhooks.{transport}_secret`; `webhooks.{provider}.secret` for each provider of a one-per-provider inbound receiver that IDEA.md names ("Inbound webhooks"); and every PROJECT-SPECIFIC server-level credential (a billing provider key, a notification channel token, an OAuth client secret, a third-party API key) under its own dotted key, which the project lists as a secret key in IDEA.md `## Business logic`, so it gets every rule of this table. `secrets.yml` holds SERVER settings only: credentials that belong to a user or an organization (their tokens, their own webhooks and channel settings) are never in it; they live in the database, encrypted at rest (PART 11). `token.*` is token policy, not a secret. Every other key may live in `server.yml` or any drop-in ("Configuration Files"); a non-credential key found in `secrets.yml` is ignored with ONE warning naming it (it never overrides a drop-in or `server.yml`) and is left in the file for the operator to move |
+| **Keys** | Only these, for every one the project has: `server.operator_token`; `security.encryption_key` and `security.encryption_key_version`; `notify.email.smtp.password`; `db.cache.password`; `builds.egress_proxy_token`; `db.token`; `db.url` and `db.cache.url` (each only while the URL carries a credential); `ssl.letsencrypt.dns.credentials` (every entry except `DNSUPDATE_TSIG_FILE`, a file path that is no credential and stays in `server.yml` or a drop-in; found in `secrets.yml` it is a non-credential key, ignored with the one warning at the end of this row); `backup.encryption.password`; `metric.{prometheus,grafana}.token` and `metric.loki.status_token`; `metric.loki.push_token`, `metric.loki.user` and `metric.loki.password`; every webhook URL `contact.{role}.webhooks.{transport}` and its `contact.{role}.webhooks.{transport}_secret`; `webhooks.{provider}.secret` for each provider of a one-per-provider inbound receiver that IDEA.md names ("Inbound webhooks"); and every PROJECT-SPECIFIC server-level credential (a billing provider key, a notification channel token, an OAuth client secret, a third-party API key) under its own dotted key, which the project lists as a secret key in IDEA.md `## Business logic`, so it gets every rule of this table. `secrets.yml` holds SERVER settings only: credentials that belong to a user (their tokens, their own webhooks and channel settings) are never in it; they live in the database, encrypted at rest (PART 11). `token.*` is token policy, not a secret. Every other key may live in `server.yml` or any drop-in ("Configuration Files"); a non-credential key found in `secrets.yml` is ignored with ONE warning naming it (it never overrides a drop-in or `server.yml`) and is left in the file for the operator to move |
 | **Generated** | When one of these keys is empty or missing at start, the server generates it BEFORE it serves anything, writes it to `secrets.yml` (atomic, `0600`) and records `config.secret_generated` (the key name only) in `audit.log`: `server.operator_token`; `security.encryption_key` (with `encryption_key_version: 1`); `metric.prometheus.token`, `metric.grafana.token` and `metric.loki.status_token`; a `contact.{role}.webhooks.{transport}_secret` whenever its webhook URL `contact.{role}.webhooks.{transport}` is set; and a `webhooks.{provider}.secret` (32 random bytes written as 64 lowercase hex characters, plain text in the `0600` file) for each provider IDEA.md names for a one-per-provider inbound receiver ("Inbound webhooks"). A nonempty `server.operator_token` that fails the exact required `adm_` plus 32 random base62 characters format is preserved, never replaced automatically, and the server still starts: operator authentication fails closed and health is `degraded` with `server_token_invalid` in `degraded_reasons`; the log names the key, never the value. To repair, the operator removes only that key from `secrets.yml` and restarts, which generates and discloses a replacement once. `server.operator_token` is an `adm_` token and each metrics service token an `mtr_` token, each plus 32 random base62 characters ("Token Catalogue") and the encryption key is 32 random bytes. Only `server.operator_token` is printed, once, to the console at first creation ("First-start disclosure") and never logged; every other value is read from `secrets.yml` |
 | **Cannot be written** | When a required generated value is missing and `secrets.yml` cannot be written, the server never uses a value it did not persist: it starts in `maintenance` status, logs the file and the key name, and generates the value once the file is writable |
-| **Never generated** | Credentials that someone else issues stay empty until the operator sets them: `notify.email.smtp.password`, `db.cache.password`, `builds.egress_proxy_token`, `db.password` and `db.token`, `db.url` and `db.cache.url` with a credential in them, `ssl.letsencrypt.dns.credentials`, `backup.encryption.password`, the webhook URLs and every project-specific credential that someone else issues (the secret of an inbound one-per-provider webhook, `webhooks.{provider}.secret`, is not one: the server issues it and generates it, see "Generated"); remote Loki credentials (`metric.loki.push_token`, `metric.loki.user` and `metric.loki.password`) |
+| **Never generated** | Credentials that someone else issues stay empty until the operator sets them: `notify.email.smtp.password`, `db.cache.password`, `builds.egress_proxy_token`, `db.token`, `db.url` and `db.cache.url` with a credential in them, `ssl.letsencrypt.dns.credentials`, `backup.encryption.password`, the webhook URLs and every project-specific credential that someone else issues (the secret of an inbound one-per-provider webhook, `webhooks.{provider}.secret`, is not one: the server issues it and generates it, see "Generated"); remote Loki credentials (`metric.loki.push_token`, `metric.loki.user` and `metric.loki.password`) |
 | **Rotation** | Blank a generated key in `secrets.yml` and restart: a new value is generated. `--maintenance secret rotate {name}` rotates `installation_secret` or the encryption key with their grace periods (PART 11); those are the only two with a manual rotation, while `cookie_signing_key` and `csrf_token_secret` rotate automatically and any other name is rejected with a usage error |
 | **Written by** | The server writes the FILE-based secrets (every key of this list; PART 11 keeps three others in `app_secrets`) to `secrets.yml` and ONLY there, never to `server.yml` and never to a drop-in (this limits what the server writes; an operator may still hand-write a value elsewhere, see "Operator-set values"): the first-run `server.operator_token`, `security.encryption_key` with its version, and its rotation (`--maintenance secret rotate encryption_key`). The `app_secrets` rows (`installation_secret`, `cookie_signing_key`, `csrf_token_secret`) are written to the database only (never to a file): `server.db` when the primary is SQLite, or the remote primary database when there is one, where the encrypted local mirror then holds a read-only copy refreshed by the sync ("Local SQLite Mirror" → "Secrets while degraded"; the remote copy always wins, and a backup takes the primary's rows, never the mirror's); a rotation of `installation_secret` (`--maintenance secret rotate installation_secret`) updates its row there |
 | **Operator-set values** | An operator MAY write a secret key in `server.yml` or a drop-in (for example from configuration management). At the next start the server moves it to `secrets.yml` (the ONE move between files the server ever makes, "Configuration Files"), where it wins over any other file; the source file is rewritten in place without that key, after a `.bak` copy. A value may also be an environment reference such as `${DB_TOKEN}`, which is moved like any other value. A plaintext DNS credential is encrypted as `enc:v1:` in `secrets.yml` by that same write, so it is never left as plaintext in `server.yml` or a drop-in. The key file path `DNSUPDATE_TSIG_FILE` is the one `ssl.letsencrypt.dns.credentials` entry that is no credential: it is neither moved nor encrypted and stays where the operator put it. So `secrets.yml` is where a secret lives at rest, and a secret in `server.yml` or a drop-in is a hand-off that ends at the next start. **A source the server cannot rewrite** (a symlinked drop-in, "Nested links", or a read-only file) is the exception: the value is read and used from there, is not copied to `secrets.yml`, and ONE `WARN` at each start names the key and the file |
@@ -5525,7 +5511,7 @@ These values are constants in code, never settings. A key of this name in a conf
 
 | Rule | Behavior |
 |------|----------|
-| **Precedence** | First run, with no saved connection: the environment variable seeds the saved connection (a URL that carries a credential goes to `secrets.yml`, any other to `server.yml`); after that the variable is IGNORED, and one warning (variable name only) is logged when it differs from the saved value. Every later change comes from the admin panel, the CLI or the files. At any time a saved `url` wins over the separate fields (the cache's `host`, `port`, `username`, `password` and `db`), which are then ignored; the database `token` always applies, because a libSQL URL never carries it ("libSQL token in a URL") |
+| **Precedence** | First run, with no saved connection: the environment variable seeds the saved connection (a URL that carries a credential goes to `secrets.yml`, any other to `server.yml`); after that the variable is IGNORED, and one warning (variable name only) is logged when it differs from the saved value. Every later change comes from the admin panel, the CLI or the files. At any time a saved `url` wins over the separate fields (the cache's `host`, `port`, `user`, `password` and `db`), which are then ignored; the database `token` always applies, because a libSQL URL never carries it ("libSQL token in a URL") |
 | **Driver** | The scheme (or a native connection string's own form) selects the driver ("Accepted forms"). When `DB_TYPE` disagrees with it, the connection string wins, with one warning |
 | **Not accepted** | ADO.NET or key-value strings (`Server=...;Password=...`, `host=... user=...`) and `jdbc:` URLs. The server reports one error that names the key and says "use the URL form", never the value. The "Invalid → default" rule does NOT apply to a connection URL: a rejected database URL is never replaced by another database (not even SQLite) and is reported exactly like an unreachable database: the process still starts, enters maintenance mode with the database-connection reason ("Maintenance Mode"), and serves the maintenance page and the health endpoint. Like every `db.*` setting, a corrected URL is restart-required ("Smart Config Reload"): it applies at the next start, which `--service restart` or the admin restart action triggers; the running process never swaps its active database. Self-healing ("Maintenance Mode") only reconnects to the connection the process started with, during an outage or otherwise; no recovery path applies a changed URL to a running server, so the restart rule has no exception. It is the one configuration value with no default substitute, and it never stops startup |
 | **Encoding** | The user does NOT have to encode a password. The userinfo ends at the LAST `@` before the host (a host name cannot contain `@`), and the user name is split from the password at the FIRST `:`, so a password may hold `@`, `:`, `/`, `?`, `#`, `[`, `]` and spaces as typed. A valid `%XX` is read as already encoded and decoded; a `%` that is not followed by two hex digits is a literal. A password that literally contains something like `%41` is ambiguous: put it in the separate `password` field (cache) or `token` field (database), raw value, or write the percent sign as `%25`. Query values are left as written. The server never rewrites a URL it was given, with the one libSQL exception of "Query options"; a URL it builds itself (for example from the setup wizard fields) is percent-encoded per RFC 3986. In a Docker Compose file a `$` in the value must be written `$$` (Compose's own rule) |
@@ -5624,7 +5610,7 @@ sudo {project_name} --server system --service --install
 # Runtime stays on dedicated service account unless the project explicitly requires permanent root
 
 # Windows (run as Administrator)
-{project_name}.exe --service --install
+{project_name}.exe --server system --service --install
 # Binary creates the Windows service running as LocalSystem
 ```
 
@@ -5700,7 +5686,7 @@ ENTRYPOINT [ "tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh" ]
 |-------------|--------|
 | Ports >= 1024 only | OS requires root for ports <1024 |
 | User directories only | No write access to /etc, /var, etc. |
-| No system service install without escalation | A user service is installed instead ("Commands Requiring Escalation") |
+| No system service install without escalation | `--server system` fails; without it a user service is installed ("Commands Requiring Escalation") |
 
 #### Binary Implementation
 
@@ -5755,7 +5741,7 @@ ENTRYPOINT [ "tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh" ]
    }
 
    // execElevated re-executes with elevated privileges (Unix)
-   // Illustrative and intentionally partial (the example shows sudo only): the normative dispatch tries the detected methods in the order of the list in PART 23 (sudo, doas, pkexec)
+   // Illustrative and intentionally partial (the example shows sudo only): the normative dispatch tries the detected methods in the order of the list in PART 4 (sudo, doas, pkexec)
    // and, only after the user accepted the prompt and every detected method failed, su in the same terminal
    // (su asks for the root password itself; the accepted prompt is not repeated)
    func execElevated(args []string) error {
@@ -5868,7 +5854,7 @@ ENTRYPOINT [ "tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh" ]
        }
 
        if !canEscalate() {
-           // User CANNOT escalate by a detected method - don't ask, just inform (su alone never causes a prompt, PART 23)
+           // User CANNOT escalate by a detected method - don't ask, just inform (su alone never causes a prompt, PART 4)
            return fmt.Errorf("%s requires administrator privileges\n\n"+
                "You do not have sudo/admin access. Contact your system administrator.", action)
        }
@@ -5879,7 +5865,7 @@ ENTRYPOINT [ "tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh" ]
 
        var response string
        fmt.Scanln(&response)
-       if response == "" || strings.ToLower(response) == "y" {
+       if ok, err := config.ParseBool(response, true); err == nil && ok {
            // Re-execute with elevated privileges
            return execElevated(os.Args)
        }
@@ -5887,14 +5873,14 @@ ENTRYPOINT [ "tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh" ]
    }
    ```
 
-4. **Service operations escalate only to manage a SYSTEM service:**
+4. **Service operations escalate only with `--server system`:**
    ```go
-   // `--service --install` on a system service asks for escalation; a caller who cannot or will not escalate
-   // gets the USER service path instead (the table above), never an error. The operations on an already installed
-   // SYSTEM service (uninstall, start, stop, restart, reload, disable) have no user-service fallback: they fail with the error of item 6
-   if serviceCmd != "" && !isElevated() && systemServiceTarget(serviceCmd) {
+   // `--server system` selects the system service: every operation on it (install included) asks for escalation and
+   // fails with the error of item 6 when the caller cannot or will not escalate. Without it the command acts on the
+   // USER service and never escalates. The installed services are never probed to choose between them
+   if serviceCmd != "" && serverScope == "system" && !isElevated() {
        if err := handleEscalation("Service management"); err != nil {
-           return useUserService(serviceCmd)
+           return err
        }
    }
    ```
@@ -5913,7 +5899,7 @@ ENTRYPOINT [ "tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh" ]
 
    **Note:** Windows doesn't drop privileges (uses Virtual Service Account instead), so this pattern only applies to Unix-like systems.
 
-6. **Error message when a SYSTEM-service action needs escalation the user does not have** (used for `--service --uninstall/start/stop/restart/reload/--disable` on an installed system service; never for `--service --install`, which installs a user service instead):
+6. **Error message when a SYSTEM-service action needs escalation the user does not have** (used for every `--server system --service` operation, install included):
    ```
    Error: Managing the system service requires administrator privileges.
 
@@ -5942,13 +5928,13 @@ ENTRYPOINT [ "tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh" ]
 
 | Command/Flag | Escalation? | How Binary Determines | Fallback |
 |--------------|:-----------:|----------------------|----------|
-| `--server system --service --install` (without `--server system` the install is a user service and nothing is checked) | ⚠️ Check | Can write to `/etc/systemd/system/`? | User service |
-| `--service --uninstall` | ⚠️ Check | Which service type is installed? | None for a system service (fails with the error of item 6); a user service needs no escalation |
-| `--service --disable` | ⚠️ Check | Which service type is installed? | None for a system service (fails with the error of item 6); a user service needs no escalation |
-| `--service start` | ⚠️ Check | Which service type is installed? | None for a system service (fails with the error of item 6); a user service needs no escalation |
-| `--service stop` | ⚠️ Check | Which service type is installed? | None for a system service (fails with the error of item 6); a user service needs no escalation |
-| `--service restart` | ⚠️ Check | Which service type is installed? | None for a system service (fails with the error of item 6); a user service needs no escalation |
-| `--service reload` | ⚠️ Check | Which service type is installed? | None for a system service (fails with the error of item 6); a user service needs no escalation |
+| `--server system --service --install` (without `--server system` the install is a user service and nothing is checked) | ⚠️ Check | Running as root/admin? | None (fails with the error of item 6) |
+| `--service --uninstall` | ⚠️ Check | Is `--server system` given? | With it: none (fails with the error of item 6); without it the user service, no escalation |
+| `--service --disable` | ⚠️ Check | Is `--server system` given? | With it: none (fails with the error of item 6); without it the user service, no escalation |
+| `--service start` | ⚠️ Check | Is `--server system` given? | With it: none (fails with the error of item 6); without it the user service, no escalation |
+| `--service stop` | ⚠️ Check | Is `--server system` given? | With it: none (fails with the error of item 6); without it the user service, no escalation |
+| `--service restart` | ⚠️ Check | Is `--server system` given? | With it: none (fails with the error of item 6); without it the user service, no escalation |
+| `--service reload` | ⚠️ Check | Is `--server system` given? | With it: none (fails with the error of item 6); without it the user service, no escalation |
 | `--status`, `--service --help` | ❌ No | N/A - read-only | N/A |
 | `--port <1024` | ⚠️ Check | `isElevated()`? | Random >= 1024 |
 | `--maintenance backup` | ❌ No | Can write to backup dir? (already owned) | N/A |
@@ -5985,7 +5971,7 @@ ENTRYPOINT [ "tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh" ]
 | `--maintenance secret rotate installation_secret` / `encryption_key` | Rotates a root secret or the at-rest encryption key | `server.operator_token` OR root + typed confirmation |
 | `--maintenance token revoke <prefix>` | Revokes one linked token, or deletes the entire owner when the prefix identifies its primary token | `server.operator_token` OR root + typed confirmation (the operator types the prefix or owner id; `--yes` skips the prompt for scripts) |
 
-**Empty database (the `--maintenance restore` exception):** the database counts as empty when it holds no account, token, organization or project resource rows, or does not exist yet. Rows the server creates by itself never count: the schema version record, bookkeeping of generated secrets, seeded roles and other reserved system rows, rate-limit counters and the `audit_log` mirror. A database with any other row is not empty, and `--maintenance restore` then needs the operator token, an administrator or root.
+**Empty database (the `--maintenance restore` exception):** the database counts as empty when it holds no account, token or project resource rows, or does not exist yet. Rows the server creates by itself never count: the schema version record, bookkeeping of generated secrets, reserved system rows, rate-limit counters and the `audit_log` mirror. A database with any other row is not empty, and `--maintenance restore` then needs the operator token, an administrator or root.
 
 **Setup authorization flow:** `--maintenance setup` initializes only missing first-run state. On an installed server, root must confirm the requested admin-recovery scope; only the selected primary-admin credential or, as a separate explicit recovery action, its MFA state may change, with an audit event. The MFA reset is a direct, root-only action of this command: it writes no marker and issues no token, clears only the primary admin's second-factor enrollments and recovery keys in one transaction, and then appends the audit event `admin.mfa_recovered` to `audit.log`; after a crash, running it again is safe (it clears nothing more and appends the event). The command never resets existing `server.yml`, `server.d/`, `secrets.yml` or keys, database rows, resources, accounts, or unrelated tokens. Configuration re-setup requires a separately named command with its own destructive scope and confirmation; `setup` is not that command.
 
@@ -6010,7 +5996,7 @@ Binary checks:
 User runs: {project_name} --maintenance restore backup.tar.gz
 
 Binary checks:
-├─ Is the database empty ("Empty database": no account, token, organization or project resource rows)?
+├─ Is the database empty ("Empty database": no account, token or project resource rows)?
 │   └─ YES → Allow restore (nothing to protect)
 ├─ Is user root?
 │   └─ YES → Allow restore (with confirmation prompt)
@@ -6050,22 +6036,9 @@ Binary checks:
 #### How Binary Determines Escalation Need
 
 ```go
-// Service operations: check which type is installed
-func needsEscalationForService() bool {
-    // Check if system service exists (Unix paths, Windows uses registry)
-    if runtime.GOOS == "windows" {
-        // Windows: check if service is registered
-        return !isElevated() && isWindowsServiceInstalled()
-    }
-    // Unix: check for system service files
-    if fileExists("/etc/systemd/system/{internal_name}.service") ||
-       fileExists("/Library/LaunchDaemons/{plist_name}.plist") ||
-       fileExists("/usr/local/etc/rc.d/{internal_name}") {
-        // System service installed - need elevated privileges to manage
-        return !isElevated()
-    }
-    // User service or no service - no escalation needed
-    return false
+// Service operations: --server selects the service, never detection
+func needsEscalationForService(serverScope string) bool {
+    return serverScope == "system" && !isElevated()
 }
 
 // Port binding: check if privileged
@@ -6151,16 +6124,16 @@ func canChangeMode() (bool, string) {
 **Smart escalation behavior:**
 
 ```
-User runs: {project_name} --service --install
+User runs: {project_name} --server system --service --install
 
 Binary checks:
 ├─ Already root/admin? → Proceed with system service
 ├─ Can escalate (in sudo/wheel/admin group)?
 │   ├─ YES → Prompt: "Install system service? This requires sudo. [Y/n]"
 │   │        ├─ Y → Re-exec with sudo, install system service
-│   │        └─ N → "Installing user service instead..."
-│   └─ NO → "You don't have admin access. Installing user service..."
-└─ Install appropriate service type
+│   │        └─ N → Exit 77 (without `--server system` the command installs a user service)
+│   └─ NO → Error of item 6, exit 77
+└─ Done
 ```
 
 **Port fallback behavior:**
@@ -6251,7 +6224,7 @@ chmod 755 /var/log/{internal_org}/{internal_name}/
 | **Auto-start** | On boot | On user login |
 | **Service file** | `/etc/systemd/system/` | `~/.config/systemd/user/` |
 
-**User service per platform** (a non-root `--service --install` installs exactly this; it is never an error):
+**User service per platform** (`--service --install` without `--server system` installs exactly this, root included; it is never an error):
 
 | Platform | User service | File or entry |
 |----------|--------------|---------------|
@@ -6280,7 +6253,7 @@ A user service always runs with the per-user paths of "User (non-privileged)" fo
 | Dual | HTTP port, HTTPS port (separated by `,` or `:`) | `8090,8443` |
 | HTTPS only | No HTTP port (`0`, `none` or any falsey word), then the HTTPS port | `0:8443`, `none:8443` |
 
-**HTTPS only.** A dual value whose HTTP half is falsey opens no HTTP listener and sends no redirect. The HTTPS listener behaves as in the single-port-`443` case: it serves TLS whatever `ssl.enabled` says. That case and this one are what "HTTPS-only mode" means everywhere in this document. The HTTPS half must be a port from 1 to 65535, and `0` or `none` on its own is invalid. Overlay listeners are separate and unaffected. With no HTTP listener HTTP-01 cannot be answered: a configured `http-01` is replaced by `tls-alpn-01` with one WARN, and `dns-01` works as configured.
+**HTTPS only.** A dual value whose HTTP half is falsey opens no HTTP listener and sends no redirect. The HTTPS listener behaves as in the single-port-`443` case: it serves TLS whatever `ssl.enabled` says. That case and this one are what "HTTPS-only mode" means everywhere in this document. The HTTPS half must be a port from 1 to 65535, and `0` or `none` on its own is invalid. With no HTTP listener HTTP-01 cannot be answered: a configured `http-01` is replaced by `tls-alpn-01` with one WARN, and `dns-01` works as configured.
 
 **Dual Port Behavior:**
 
@@ -6333,10 +6306,10 @@ The annotated example of every default lives in the "Configuration Key Reference
 - Optional root compatibility alias. Canonical route stays /server/healthz. When true, mount /healthz to the SAME handler as /server/healthz (never redirect).
 - cert/key: Optional manual override paths (leave empty for auto-detection) Auto-detection order: /etc/letsencrypt/live/domain/ → system manages (certbot) /etc/letsencrypt/live/{fqdn}/ → system manages (certbot) {config_dir}/ssl/letsencrypt/{fqdn}/ → app manages (auto-renew) {config_dir}/ssl/local/{fqdn}/ → user manages (no auto-renew) Manual cert path (optional)
 - Built-in tasks with sane defaults (all enabled by default except backup_hourly, which is disabled by default) Security database updates
-- Size/age limits come from each log's rotate/keep policy (`log` settings)
+- Size/age limits come from each log's rotate/keep policy (`logging` settings)
 - How many backups are kept is backup.retention (PART 20), never a task key
 - No other key: the renewal window is not configurable. The task renews a managed certificate when 30 days or fewer remain (Let's Encrypt certificates last 90 days)
-- ui.theme (the default theme) is a branding setting (PART 15 → "Branding Settings"), set here or in a server.d/ drop-in
+- branding.theme (the default theme) is a branding setting (PART 15 → "Branding Settings"), set here or in a server.d/ drop-in
 
 ---
 
@@ -6370,7 +6343,7 @@ All machine-dependent settings MUST be detected at runtime on the target machine
 
 ### Logging & Log Rotation (Non-Server Modes)
 
-The CLI side writes one log, `{cli_log_dir}/cli.log`; errors go into it with their level. It is configured by the `logging.*` keys of "cli.yml Key Reference". Rotation is built in. **The server uses the same rotate/keep schema for its own logs (`log:` under Configuration above), in the server's `{log_dir}`.**
+The CLI side writes one log, `{cli_log_dir}/cli.log`; errors go into it with their level. It is configured by the `logging.*` keys of "cli.yml Key Reference". Rotation is built in. **The server uses the same rotate/keep schema for its own logs (`logging:` under Configuration above), in the server's `{log_dir}`.**
 
 #### Rotation Options
 
@@ -6389,11 +6362,12 @@ The CLI side writes one log, `{cli_log_dir}/cli.log`; errors go into it with the
 
 | Option | Description |
 |--------|-------------|
-| `none` | Do not keep old logs (delete after rotation) |
+| `none` or `0` | Keep no old logs (delete after rotation) |
 | `N` | Keep N old log files |
 | `Nd` | Keep logs for N days |
 | `Nw` | Keep logs for N weeks |
-| `Nm` | Keep logs for N months |
+| `Nmo` | Keep logs for N months |
+| `Ny` | Keep logs for N years |
 | `forever` | Keep forever (no automatic deletion) |
 
 - `weekly,50MB` = rotate on weekly OR 50MB, whichever comes first
@@ -6570,7 +6544,7 @@ See PART 3 for the full project layout (directory tree, module breakdown, and Do
 | Package names | lowercase, no underscores | `package config`, `package ui` |
 | Types/interfaces | `PascalCase` | `AppConfig`, `UIMode` |
 | Functions | `camelCase` (unexported) / `PascalCase` (exported) | `detectUIMode`, `DetectUIMode` |
-| Constants/vars | `SCREAMING_SNAKE_CASE` (package-level consts) | `DefaultTheme` (exported), `defaultTimeout` (unexported) |
+| Constants/vars | MixedCaps | `DefaultTheme` (exported), `defaultTimeout` (unexported) |
 | Go module path (`go.mod`) | lowercase, URL-style | `github.com/myorg/myapp` |
 | Go package name | lowercase, no underscores, no hyphens | `package myapp` |
 
@@ -6635,7 +6609,7 @@ $PROJECT_TMP_DIR/go/bin/
 |--------|---------|-----------------|-------------|
 | `build` | Debug binaries, all 8 platforms (symbols kept, no optimization) | `$PROJECT_TMP_DIR/go/bin/` | Active coding, debugging, cross-platform verification |
 | `test` | Lints, vulnerability scan, unit tests with coverage, then the binary checks (start, `--help`, `--version`, CLI) | Coverage report | Before every commit |
-| `lint` | `go vet`, `staticcheck` and the shell lint, with no tests | stdout | While working; `test` runs it too |
+| `lint` | `gofmt -l`, `golangci-lint run`, `go vet`, `staticcheck` and the shell lint, with no tests | stdout | While working; `test` runs it too |
 | `release` | Production binaries, all 8 platforms (stripped, optimized), source archive and checksums; never tags or publishes | `$PROJECT_TMP_DIR/go/release/` | Checking the production artifacts locally |
 | `docker` | Build the container image for the local platform (no push: CI/CD publishes) | `$REGISTRY` tags | Container deployment |
 | `clean` | Remove `$PROJECT_TMP_DIR/go/bin/` and `$PROJECT_TMP_DIR/go/release/` | none | Fresh start |
@@ -6647,11 +6621,11 @@ $PROJECT_TMP_DIR/go/bin/
 # PROJECT_NAME and PROJECT_ORG: IDEA.md project variables first (the same source as {project_name}), then the git remote, then the directory path (NEVER hardcode)
 PROJECT_NAME := $(shell sed -n 's/^project_name:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
 ifeq ($(PROJECT_NAME),)
-PROJECT_NAME := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)$$|\1|; s|\.git$$||' || basename "$$(pwd)")
+PROJECT_NAME := $(shell n=$$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)$$|\1|; s|\.git$$||'); [ -n "$$n" ] || n=$$(basename "$$(pwd)"); echo "$$n")
 endif
 PROJECT_ORG := $(shell sed -n 's/^project_org:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
 ifeq ($(PROJECT_ORG),)
-PROJECT_ORG := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+(\.git)?$$|\1|' || basename "$$(dirname "$$(pwd)")")
+PROJECT_ORG := $(shell o=$$(git remote get-url origin 2>/dev/null | sed -E 's|.*[/:]([^/:]+)/[^/]+$$|\1|'); [ -n "$$o" ] || o=$$(basename "$$(dirname "$$(pwd)")"); echo "$$o")
 endif
 
 # INTERNAL_NAME: the frozen identity from IDEA.md (internal_name), PROJECT_NAME on first run (PART 0)
@@ -6679,7 +6653,7 @@ COMMIT_ID := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")
 #   2. Environment variable: OFFICIAL_SITE=<url>
 #   3. Empty (no public-site metadata configured)
 # NEVER infer from project name, domain, or any other source
-OFFICIAL_SITE := $(shell [ -f site.txt ] && head -n 1 site.txt || echo "${OFFICIAL_SITE:-}")
+OFFICIAL_SITE := $(shell [ -f site.txt ] && head -n 1 site.txt || echo "$${OFFICIAL_SITE:-}")
 
 # Linker flags to embed build info (no BuildDate - the binary derives it from BuildEpoch)
 LDFLAGS := -s -w \
@@ -6859,7 +6833,7 @@ docker:
 # =============================================================================
 lint:
 	@mkdir -p $(GO_CACHE) $(GO_BUILD)
-	@$(GO_DOCKER) sh -c "go mod download && go vet ./... && staticcheck ./... && if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh; fi"
+	@$(GO_DOCKER) sh -c "go mod download && test -z \"\$$(gofmt -l .)\" && go vet ./... && staticcheck ./... && golangci-lint run ./... && if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh; fi"
 
 # =============================================================================
 # TEST - Run all tests with coverage enforcement (via Docker)
@@ -6872,8 +6846,10 @@ test:
 		COVDIR=\$$(mktemp -d \"\$${TMPDIR:-$(HOME)/.local/tmp}/$(PROJECT_ORG)/$(INTERNAL_NAME)/runs/$(INTERNAL_NAME)-XXXXXX\") && \
 		{ [ \$$(du -sm \$$GOCACHE | cut -f1) -lt $(GO_BUILD_MAX_MB) ] || go clean -cache; } && \
 		go mod download && \
+		test -z \"\$$(gofmt -l .)\" && \
 		go vet ./... && \
 		staticcheck ./... && \
+		golangci-lint run ./... && \
 		GOMEMLIMIT=4GiB govulncheck ./... && \
 		if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh; fi && \
 		mkdir -p \$$COVDIR/data && \
@@ -6955,11 +6931,11 @@ help:
 1. Downloads Go modules (cached)
 2. Runs tests inside Docker container (`casjaysdev/go:latest`)
 3. Mounts project directory to `/app`
-4. Runs the code-quality gates CI runs, first: `go vet`, `staticcheck`, `govulncheck`, and `shellcheck` plus `shfmt -d -i 2 -ci` on `tests/*.sh`; then `go test` with coverage
+4. Runs the code-quality gates CI runs, first: `gofmt -l`, `golangci-lint run`, `go vet`, `staticcheck`, `govulncheck`, and `shellcheck` plus `shfmt -d -i 2 -ci` on `tests/*.sh`; then `go test` with coverage
 5. Tests all packages (`./...`)
 6. Container removed after completion (`--rm`)
 7. Then runs `./tests/run_tests.sh` (the basic tier of Phase 2): it builds the local-platform debug binaries and checks that the server starts without errors and that `--help`, `--version` and the CLI work
-8. A green `make test` proves the code-quality gates CI runs (vet, static analysis, vulnerability and shell checks, tests, coverage) for the same commit. The CI-only checks (the license check, which, where the project automates it, is its own workflow `licenses.yml` of "Automated License Checking" and not a job of `ci.yml`, secret scan, workflow policy, image scan, browser E2E) are not part of `make test`: each has its own local command (PART 28 and the testing part), and the pre-commit gate tests the tree being committed (uncommitted changes outside the commit are stashed, or a clean checkout of the commit is used), never a working tree that CI cannot see
+8. A green `make test` proves the code-quality gates CI runs (format, lint, vet, static analysis, vulnerability and shell checks, tests, coverage) for the same commit. The CI-only checks (the license check, which, where the project automates it, is its own workflow `licenses.yml` of "Automated License Checking" and not a job of `ci.yml`, secret scan, workflow policy, image scan, browser E2E) are not part of `make test`: each has its own local command (PART 28 and the testing part), and the pre-commit gate tests the tree being committed (uncommitted changes outside the commit are stashed, or a clean checkout of the commit is used), never a working tree that CI cannot see
 
 **When to use (Local Development - NOT CI/CD):**
 
@@ -6989,6 +6965,7 @@ help:
 BUILD_DIR="$PROJECT_TMP_DIR/go/bin"
 docker run --rm \
   --name "${PROJECT_NAME}-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)" \
+  --memory=8g --cpus=2 \
   -v "$BUILD_DIR:/app" \
   alpine:latest sh -c "
     apk add --no-cache curl bash file jq tzdata ca-certificates
@@ -7239,7 +7216,7 @@ format_version_tag() {
 |------|--------|-----------------|---------------|
 | Stable | CI/CD (tag `{version}`, with or without a leading `v` or `V`) | `1.2.3` | Unlimited |
 | Beta | CI/CD only | `20251205143022-beta`, `0.0.9-beta` | Unlimited |
-| Devel | CI/CD only | `20251218060432` | **1** (rolling) |
+| Devel | CI/CD only | `a1b2c3d` | **1** (rolling) |
 
 **Note:** `make release` only builds the production artifacts locally and never publishes. Every published release uses CI/CD: GitHub Actions, Gitea Actions, Forgejo Actions, GitLab CI or Jenkins, depending on the git provider (every provider has the same release equivalence, see the CI/CD Equivalence table).
 
@@ -7279,7 +7256,7 @@ docker/
 
 ### Toolchain Image
 
-**All Go projects use `casjaysdev/go:latest` by default, with no `docker/Dockerfile.build` and no `build-toolchain.yml`.** A genuine custom need the image cannot satisfy allows a `docker/Dockerfile.build` that is `FROM casjaysdev/go:latest` (extend, never replace) and states the need in a comment at its top; `build-toolchain.yml` then builds it as `{project_org}/{project_name}:build`, and CI pulls that image and never builds it. The maintained image includes everything an ordinary Go project needs:
+**All Go projects use `casjaysdev/go:latest` by default, with no `docker/Dockerfile.build` and no `build-toolchain.yml`.** A genuine custom need the image cannot satisfy allows a `docker/Dockerfile.build` that is `FROM casjaysdev/go:latest` (extend, never replace) and states the need in a comment at its top; `build-toolchain.yml` then builds it as `{project_org}/{internal_name}:build` (lowercased), and CI pulls that image and never builds it. The maintained image includes everything an ordinary Go project needs:
 
 - Latest stable Go toolchain (`go`, `gofmt`, `go vet`); image defaults: `CGO_ENABLED=0`, `GOFLAGS=-buildvcs=false`, `GOTOOLCHAIN=auto`, `GOTELEMETRY=off`
 - `golangci-lint`, `staticcheck`, `gofumpt`, `goimports` — linting and formatting
@@ -7536,7 +7513,7 @@ exec $APP_BIN --server system $FLAGS "$@"
 | `LISTEN` | not set (`private`) | Listen scope ("Listen Scope") |
 | `PORT` | `80` | Listen port (update docker-compose ports: to match) |
 
-**MODE vs DEBUG:** `MODE=production` (shortcut `prod` — the default) is strict: minimal logging, full output/log sanitization. `MODE=development` (shortcuts `dev` / `devel`) sits between production and debug: relaxed security, verbose logging, sanitization still fully enforced. `MODE=debug` is explicit opt-in only — NEVER implied or auto-enabled — with minimal sanitization (internals, dumps, stack traces may be exposed); credentials (keys, tokens, passwords, secrets) are ALWAYS redacted in every mode, no exceptions. `DEBUG=truthy` enables the debug endpoints (`/debug/*`) regardless of MODE; nothing else may auto-enable debug. Every mode uses the cache when one is configured — cache use is config-driven, not mode-driven. Development mode uses the same configured rate limits as every other mode; it does not disable or relax abuse controls. Boolean env vars accept all truthy/falsy values (see Boolean Values table in PART 5).
+**MODE vs DEBUG:** `MODE=production` (shortcut `prod` — the default) is strict: minimal logging, full output/log sanitization. `MODE=development` (shortcuts `dev` / `devel`) sits between production and debug: relaxed security, verbose logging, sanitization still fully enforced. `MODE=debug` is explicit opt-in only — NEVER implied or auto-enabled — with minimal sanitization (internals, dumps, stack traces may be exposed); credentials (keys, tokens, passwords, secrets) are ALWAYS redacted in every mode, no exceptions. `DEBUG=truthy` enables the debug endpoints (`/debug/*`) regardless of MODE; nothing else may auto-enable debug. Every mode uses the cache when one is configured — cache use is config-driven, not mode-driven. Development mode uses the same configured rate limits as every other mode; it does not disable or relax abuse controls. Boolean env vars accept all truthy/falsy values (see "Boolean Handling" in PART 5).
 
 ### Mandatory `docker run` Naming Convention
 
@@ -7545,6 +7522,7 @@ Every `docker run` invocation in this project (CI, scripts, docs, examples) MUST
 ```bash
 docker run --rm \
   --name "${PROJECT_NAME}-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)" \
+  --memory=8g --cpus=2 \
   ...
 ```
 
@@ -7591,13 +7569,14 @@ xhost +SI:localuser:$(id -un)
 
 docker run --rm \
   --name "${PROJECT_NAME}-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)" \
+  --memory=8g --cpus=2 \
   -e DISPLAY="$DISPLAY" \
   -e XAUTHORITY=/tmp/.docker.xauth \
   -v /tmp/.X11-unix:/tmp/.X11-unix:rw \
   -v "$XAUTHORITY":/tmp/.docker.xauth:ro \
   --device /dev/dri \
   -v "$PWD":/work -w /work \
-  "$PROJECT_IMAGE" go run .
+  "$PROJECT_IMAGE" go run ./src
 
 # revoke after the session
 xhost -SI:localuser:$(id -un)
@@ -7608,6 +7587,7 @@ xhost -SI:localuser:$(id -un)
 ```bash
 docker run --rm \
   --name "${PROJECT_NAME}-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)" \
+  --memory=8g --cpus=2 \
   -e WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
   -e XDG_RUNTIME_DIR=/tmp/xdg \
   -e QT_QPA_PLATFORM=wayland \
@@ -7615,7 +7595,7 @@ docker run --rm \
   -v "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY":"/tmp/xdg/$WAYLAND_DISPLAY" \
   --device /dev/dri \
   -v "$PWD":/work -w /work \
-  "$PROJECT_IMAGE" go run .
+  "$PROJECT_IMAGE" go run ./src
 ```
 
 **Rules:**
@@ -8026,7 +8006,7 @@ mkdir -p "${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs"
 TEMP_DIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs/{internal_name}-XXXXXX")
 mkdir -p "$TEMP_DIR/volumes/config" "$TEMP_DIR/volumes/data"
 cp docker/docker-compose.test.yml "$TEMP_DIR/docker-compose.yml"
-export TEST_RUN_NAME="{project_name}-$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+export TEST_RUN_NAME="{project_name}-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)"
 cd "$TEMP_DIR" && docker compose up --abort-on-container-exit
 # Cleanup after tests: this run's containers, network and volumes only
 docker compose down -v --remove-orphans
@@ -8117,14 +8097,14 @@ $TEMP_DIR/
 |----------------|----------|
 | `/config/{project_name}/` | Binary's {config_dir} - server.yml, etc. |
 | `/config/{project_name}/ssl/` | TLS certs and keys |
-| `/config/{internal_name}/` | External service configs (valkey, nginx, etc.) |
+| `/config/{service}/` | External service configs (valkey, nginx, etc.) |
 | `/data/{project_name}/` | Binary's {data_dir} |
 | `/data/{project_name}/security/` | Security DBs (geoip, blocklists, cve, trivy) |
 | `/data/db/{dbtype}/` | Database data (sqlite, valkey) |
 | `/data/log/{project_name}/` | App logs (access.log, error.log) |
-| `/data/log/{internal_name}/` | Service logs (nginx, caddy, etc.) |
+| `/data/log/{service}/` | Service logs (nginx, caddy, etc.) |
 | `/data/backups/{project_name}/` | Backup files |
-| `/data/{internal_name}/` | External service data (nginx, apache, etc.) |
+| `/data/{service}/` | External service data (nginx, apache, etc.) |
 
 **Rules:**
 - ALL bind-mount volumes use the `:z` suffix (SELinux shared label) — production, dev, and AI test runs alike; it is a no-op on non-SELinux hosts, so there is no harm in always setting it
@@ -8149,7 +8129,7 @@ TEMP_DIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME
 mkdir -p "$TEMP_DIR/volumes/config" "$TEMP_DIR/volumes/data"
 
 cp "$PROJECT_ROOT/docker/docker-compose.test.yml" "$TEMP_DIR/docker-compose.yml"
-export TEST_RUN_NAME="{project_name}-$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+export TEST_RUN_NAME="{project_name}-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)"
 
 cd "$TEMP_DIR" && docker compose up --abort-on-container-exit
 
@@ -8284,9 +8264,8 @@ jobs:
 
 - Optional single-line URL file in project root — the official site, homepage, docs root, support page, or update landing page
 - Never guess it — must be explicitly created by the user; never derive it from the project name, org, FQDN or a git remote, and never write an `example.com` or placeholder host into it or into `official_site`. Unset means unset: no key, no file, empty `OFFICIAL_SITE`, empty embedded `OfficialSite`
-- If `site.txt` exists, it is a user-supplied public-site metadata value, embedded as `OfficialSite`; it is the CLI and agent default server when no other source names one ("OfficialSite usage").
+- If `site.txt` exists, it is a user-supplied public-site metadata value, embedded as `OfficialSite` ("OfficialSite usage").
 - `site.txt` and IDEA.md `official_site` serve different metadata purposes and may differ; do not update either merely to make them match
-- If no CLI connection URL resolves, the interactive CLI prompts; noninteractive use requires an explicit URL through `--server`, environment, or `cli.yml`
 
 **Illustration only** (`example.com` is a reserved documentation domain; never write it into a project as a value. The one exception is a reserved-name BLOCKLIST, such as the custom-domain `reserved:` list with `*.example`, `*.test`, `*.invalid`, which contains these names precisely to refuse them):
 ```
@@ -8305,7 +8284,7 @@ https://api.example.com
 1. `site.txt` (when present)
 2. `IDEA.md ## Project variables` (`official_site`)
 3. `OFFICIAL_SITE` environment variable / CI secret, used only where documented
-4. empty (self-hosted; users must supply `--server` or equivalent)
+4. empty (no public-site metadata)
 
 Sources are checked in that order — the first one present wins; a later source is never consulted once an earlier one resolves.
 
@@ -8371,11 +8350,11 @@ Every binary MUST have these values embedded at build time:
 
 | Variable | Example | Description |
 |----------|---------|--------------|
-| `Version` | `1.2.3` | Semantic version from release.txt |
+| `Version` | `1.2.3` | The build version (see "Version Priority") |
 | `CommitID` | `a1b2c3d` | Git short commit hash |
 | `BuildDate` | `2025-12-04T13:05:13Z` | Derived from `BuildEpoch` in `init()` (RFC 3339 UTC) — not an ldflag |
 | `BuildEpoch` | `1765112713` | Unix build timestamp (seconds, UTC), the single captured time source — used by the updater's devel-channel check and to derive `BuildDate` |
-| `OfficialSite` | user-supplied public-site metadata, or empty | Public-site metadata, and the CLI and agent default server when it is a website URL ("OfficialSite usage") |
+| `OfficialSite` | user-supplied public-site metadata, or empty | Public-site metadata ("OfficialSite usage") |
 
 **Build date format:** always RFC 3339 in UTC, derived from `BuildEpoch`; the system timezone and `TZ` never affect it (only human-readable display strings use the server's `TZ`).
 
@@ -8418,7 +8397,7 @@ All Docker builds use persistent Go module caching to avoid re-downloading depen
 Every outbound HTTP request a binary makes (remote URL fetches, webhooks, database and blocklist downloads, update checks, IP lookups, ACME) sends exactly that binary's User-Agent from this table, with `{version}` the running build's version: never a fixed version string, a bare project name or the visitor's User-Agent.
 
 **ALL binaries can be renamed by users. Must show ACTUAL binary name in:**
-- PID identity checks ("Process identity"): the process behind a PID file is compared with the running executable's own name, so a renamed server is still recognized as itself
+- PID identity checks ("PID File Handling"): the process behind a PID file is compared with the running executable's own name, so a renamed server is still recognized as itself
 - `--help` and `--version` output: the leading name (the `--version` first line, the `--help` header and usage lines) is the running executable's name, `{binary_name}`; the examples in this document that write `{project_name}` in those positions show the unrenamed binary
 - Error messages showing "run X --help"
 - Any user-facing documentation/instructions
@@ -8448,11 +8427,11 @@ User-Agent: jokes/1.0.0             # Hardcoded project name
 Default config: /etc/apimgr/jokes/  # Hardcoded project name
 ```
 
-**For client flags, see the Client section below.**
+**For CLI, TUI and GUI, see "CLI, TUI and GUI" below.**
 
 ## Flag Parsing (Server Binary)
 
-**Never hand-roll argument parsing** (no manual `switch`/`os.Args` loops for the primary flag set — see `go_conventions.md` § CLI Flags). The server persona takes no subcommands; apart from the project commands of "Project Commands", which use the command parser named there, the binary's own flags use the stdlib `flag` package. `cobra`/`viper` (listed under "Common Go Modules") are for the multi-command client CLI binary — see the Client section below — not the server.
+**Never hand-roll argument parsing** (no manual `switch`/`os.Args` loops for the primary flag set — see `go_conventions.md` § CLI Flags). The server persona takes no subcommands; apart from the project commands of "Project Commands", which use the command parser named there, the binary's own flags use the stdlib `flag` package. `cobra`/`viper` (listed under "Common Go Modules") are for multi-command project commands, not the server.
 
 ```go
 func main() {
@@ -8549,7 +8528,7 @@ One table for every binary and script of every project. Codes `65`-`78` are the 
 | `69` | `EX_UNAVAILABLE` | A service or capability the command needs is unavailable | server unreachable, a port that cannot be bound, a required tool or hypervisor that is missing |
 | `74` | `EX_IOERR` | I/O error on a file or device | disk full, unreadable database file, a failed write of the output the command was asked to produce (a closed pipe or a full disk on stdout: one line on stderr, `Error: cannot write to standard output: {reason}`, then `74`; a command never ends silently with `0` after losing output) |
 | `75` | `EX_TEMPFAIL` | Temporary failure; a retry or a restart will help | a staged update waiting for the privileged restart |
-| `77` | `EX_NOPERM` | Permission denied or authentication failed | an invalid token, or a `--service` action on a system service by a caller who is not root (a non-root `--service --install` is not an error: it installs a user service, PART 23) |
+| `77` | `EX_NOPERM` | Permission denied or authentication failed | an invalid token, or a `--service` action on a system service by a caller who is not root (a non-root `--service --install` without `--server system` is not an error: it installs a user service, PART 22) |
 | `78` | `EX_CONFIG` | Configuration is invalid or missing | a configuration the process cannot run with at all: a configuration directory that cannot be read or created, or a private path that is neither private nor fixable; an invalid value or a file that cannot be parsed is never fatal (an invalid key falls through to the next lower layer, finally its default, and an unparseable file keeps its last good copy; "Invalid → default"), so a bad `server.yml` never stops startup |
 
 | Rule | Requirement |
@@ -8665,7 +8644,7 @@ NO_COLOR=1 {project_name} --status --color=on | cat -v
 NO_COLOR=1 {project_name} --status | grep -E '✅|❌|⚠️|🚀'
 ```
 
-**THESE TOP-LEVEL SERVER COMMANDS CANNOT BE CHANGED. This is the complete top-level set:** a project never adds, renames or removes a top-level flag (the commands and global flags `IDEA.md` declares under "Project Commands" are the one addition), and an unlisted flag (for example `--header`) is not allowed. **Modifiers** belong to the command they modify and do not extend the top-level set: `--include-ssl` and `--include-data` modify `--maintenance backup` (PART 22), and `--maintenance`, `--service` and `--update` take the subcommands and options shown in their own `--help`.
+**THESE TOP-LEVEL SERVER COMMANDS CANNOT BE CHANGED. This is the complete top-level set:** a project never adds, renames or removes a top-level flag (the commands and global flags `IDEA.md` declares under "Project Commands" are the one addition), and an unlisted flag (for example `--header`) is not allowed. **Modifiers** belong to the command they modify and do not extend the top-level set: `--include-ssl` and `--include-data` modify `--maintenance backup` (PART 20), and `--maintenance`, `--service` and `--update` take the subcommands and options shown in their own `--help`.
 
 ## Server Binary Commands
 
@@ -8678,6 +8657,10 @@ NO_COLOR=1 {project_name} --status | grep -E '✅|❌|⚠️|🚀'
 --shell completions [SHELL]
 # Print shell init for eval (auto-detect if SHELL omitted)
 --shell init [SHELL]
+# Server to run or act on (default: user)
+--server {user|system}
+# Maintenance operations
+--maintenance CMD
 # Set application mode
 --mode {production|development|debug}
 # Set config directory
@@ -8712,7 +8695,7 @@ NO_COLOR=1 {project_name} --status | grep -E '✅|❌|⚠️|🚀'
 # Language for output (default: auto, from LANG env)
 --lang {code}
 # Check/perform updates
---update [check|yes|branch {stable|beta|devel}|--help]  # branch selection is server-mode only; clients follow the connected server
+--update [check|yes|branch {stable|beta|devel}|--help]  # branch selection is server-mode only
 # Shell integration
 --shell {completions,init,--help} [SHELL]
 ```
@@ -8756,7 +8739,7 @@ Server Configuration:
 Service Management:
 --service CMD                          - Service management (run --service --help for details)
 --maintenance CMD                      - Maintenance operations (run --maintenance --help for details)
---update [CMD]                         - Check/perform updates; branch changes the server channel, while clients follow the connected server
+--update [CMD]                         - Check/perform updates; branch changes the server channel
 
 Run '{project_name} <flag> --help' (for example `--service --help`) for detailed help on any command flag.
 
@@ -8771,7 +8754,7 @@ Exit Codes (0 success, 1 error, 2 usage; the codes above 2 this binary can retur
 
 **All directory flags MUST create directories if they don't exist** ("Path Checks").
 
-| Flag | Type | Default (Linux root) | Default (Linux user) |
+| Flag | Type | Default (Linux `--server system`) | Default (Linux `--server user`) |
 |------|------|----------------------|----------------------|
 | `--config` | Directory | `/etc/{internal_org}/{internal_name}/` | `~/.config/{internal_org}/{internal_name}/server/` |
 | `--data` | Directory | `/var/lib/{internal_org}/{internal_name}/` | `~/.local/share/{internal_org}/{internal_name}/server/` |
@@ -8780,9 +8763,9 @@ Exit Codes (0 success, 1 error, 2 usage; the codes above 2 this binary can retur
 | `--backup` | Directory | `/mnt/Backups/{internal_org}/{internal_name}/` (if writable, else `{data_dir}/backup/`) | `/mnt/Backups/{internal_org}/{internal_name}/` if writable, else `~/.local/share/Backups/{internal_org}/{internal_name}/` |
 | `--pid` | File | `/var/run/{internal_org}/{internal_name}/{internal_name}.pid` | `~/.local/share/{internal_org}/{internal_name}/server/{internal_name}.pid` |
 
-**Note:** `--backup` prefers the system backup dir if writable. Fallback is mode-aware: system mode (started as root) falls back to `{data_dir}/backup/` — never a `$HOME`-derived path; user mode falls back to the user dir. See `GetBackupDir()` in PART 8. That choice is the primary `{backup_dir}`; when it is unavailable later, backups go to `{data_dir}/backup/` and are synced back ("Backup Directory Fallback", PART 21).
+**Note:** `--backup` prefers the system backup dir if writable. Fallback is mode-aware: system mode (`--server system`) falls back to `{data_dir}/backup/` — never a `$HOME`-derived path; user mode falls back to the user dir. See `GetBackupDir()` in PART 8. That choice is the primary `{backup_dir}`; when it is unavailable later, backups go to `{data_dir}/backup/` and are synced back ("Backup Directory Fallback", PART 20).
 
-**Directory mode is locked at process start.** System vs user paths are decided ONCE from the EUID at startup, before any privilege drop, and cached for the process lifetime. Never resolve `~` or `$HOME` after the privilege drop — the service account's HOME points at `{data_dir}` (e.g. `/var/lib/{internal_org}/{internal_name}`), so a late `$HOME` lookup nests user-style paths like `.local/share/Backups/` inside the system data dir.
+**Directory mode is locked at process start.** System vs user paths are decided ONCE from `--server system|user` at startup (a root `--server user` is user mode), before any privilege drop, and cached for the process lifetime. Never resolve `~` or `$HOME` after the privilege drop — the service account's HOME points at `{data_dir}` (e.g. `/var/lib/{internal_org}/{internal_name}`), so a late `$HOME` lookup nests user-style paths like `.local/share/Backups/` inside the system data dir.
 
 ### Startup Never Fails (Degrade, Never Exit)
 
@@ -8797,7 +8780,7 @@ Exit Codes (0 success, 1 error, 2 usage; the codes above 2 this binary can retur
 | An upstream (a search engine, a mail relay, a remote API) that fails | Per-upstream `degraded` or `error`; the feature that depends on it answers with a clear message, the rest keeps working |
 | An optional feature that cannot start | Disabled for this run with one warning |
 
-**The only startup exits:** a command-line usage error (exit `2`); a state in which the process cannot serve anything at all (no listener can be bound after the port rules, or the data directory cannot be written after the permission repair); a configuration directory that cannot be read or created, and a private path that is neither private nor fixable (exit `78`, "Private path enforcement"). Each exits with one error naming the cause and the fix. A `server.yml`, drop-in or `secrets.yml` that is unreadable after the permission repair or cannot be parsed is NOT one of them: it is handled like an unparseable file (ONE error naming the path, the layer is skipped or its last good copy kept). A private file that group or others can read or write and that cannot be fixed is not "unreadable": it is the private-path case above and stops startup. Everything else degrades. **GeoIP, blocklists, CVE data and other downloaded datasets, and third-party upstreams such as search engines, are NEVER registered `critical`**: a failed download or a dead upstream must not turn the health response into `503`.
+**The only startup exits:** a command-line usage error (exit `2`); a state in which the process cannot serve anything at all (no listener can be bound after the port rules, or the data directory cannot be written after the permission repair); a configuration directory that cannot be read or created, and a private path that is neither private nor fixable (exit `78`, "Private path enforcement"); another instance is already running; a privileged port fails to bind (step 8f); the audit file cannot be opened safely while an update is pending ("Audit prerequisite for update recovery"). Each exits with one error naming the cause and the fix. A `server.yml`, drop-in or `secrets.yml` that is unreadable after the permission repair or cannot be parsed is NOT one of them: it is handled like an unparseable file (ONE error naming the path, the layer is skipped or its last good copy kept). A private file that group or others can read or write and that cannot be fixed is not "unreadable": it is the private-path case above and stops startup. Everything else degrades. **GeoIP, blocklists, CVE data and other downloaded datasets, and third-party upstreams such as search engines, are NEVER registered `critical`**: a failed download or a dead upstream must not turn the health response into `503`.
 
 ### Start Checklist
 
@@ -8880,7 +8863,7 @@ PHASE 5: Server startup (actual server start)
    └─ Detect service manager (systemd, launchd, runit, etc.)
 
 7. Resolve ALL paths ONCE and cache them (CLI flags → env vars → the `data.dir`, `logging.dir`, `cache.dir` and `backup.dir` keys of the merged `server.yml`/`server.d/` view, read by the early peek, which opens the file only after `enforcePrivate` has run on `{config_dir}/server.yml`, `{config_dir}/server.d/` and every drop-in in it (`{config_dir}` comes from the flags, the environment and the context defaults, never from the file; a wrong mode is fixed, and a path that is neither private nor fixable stops the start with exit `78`, "Private path enforcement"), and, solely for update recovery in step 7b, the `logging.audit_log.file` key using step 8d2's plain-filename validation (missing or invalid means `audit.log`) → context-based defaults):
-   ├─ Mode (system vs user) = EUID at start; locked for process lifetime
+   ├─ Mode (system vs user) = --server system|user; locked for process lifetime
    ├─ {config_dir}  (/etc/... or ~/.config/...)
    ├─ {data_dir}    (/var/lib/... or ~/.local/share/.../server/)
    ├─ {cache_dir}   (/var/cache/... or ~/.cache/...)
@@ -8905,8 +8888,10 @@ PHASE 5: Server startup (actual server start)
       ├─ {backup_dir}/ (a failure to create it is not a startup failure; step 8j reports it)
       ├─ {db_dir}/ (when it is not already under {data_dir})
       ├─ /var/run/{internal_org}/{internal_name}/ (the per-service PID directory, owned by {internal_name}:{internal_name})
+      ├─ The broker state directory and the system socket directory, both owned by root ("`{internal_name}_server.sock`")
       └─ Service definition: only when one was installed (`--service --install`), regenerate it and rewrite it only when it differs from what this binary generates, then reload the service manager's configuration (never a restart; launchd has no reload that leaves a running job alone, since `launchctl unload`/`bootout` stops it, so on launchd the rewritten plist is only written and takes effect at the next service start, and the binary calls no `launchctl` here); a missing one is never installed here. Operator customizations belong in the service manager's override mechanism (a systemd drop-in, for example), which is never touched
-   c. Set ownership (every start, recursive; only an entry whose owner differs is changed, so a repeated start is cheap; a symlinked app path is repaired at its target and a symlink found inside a tree is never followed, "Symlinked App Paths"): chown -R {internal_name}:{internal_name} on every dir above EXCEPT {backup_dir}. {backup_dir} gets only the directory itself chowned, never recursively: it is often a NAS or another mount holding many archives, where a recursive chown is slow and fails under root squash. A chown refused on {backup_dir} is a WARN, not a startup failure; step 8j decides whether the service user can use it
+   c. Set ownership (every start, recursive; only an entry whose owner differs is changed, so a repeated start is cheap; a symlinked app path is repaired at its target and a symlink found inside a tree is never followed, "Symlinked App Paths"): chown -R {internal_name}:{internal_name} on every dir above EXCEPT {backup_dir} and the two root-owned broker directories of step 8b. {backup_dir} gets only the directory itself chowned, never recursively: it is often a NAS or another mount holding many archives, where a recursive chown is slow and fails under root squash. A chown refused on {backup_dir} is a WARN, not a startup failure; step 8j decides whether the service user can use it
+   d. Set permissions (every start, recursive; only an entry whose mode differs is changed): the modes of "Directory Validation Rules", private paths included.
    d2. For system-mode audit permissions only, read just `logging.audit_log.group` and `logging.audit_log.file` from the merged `server.yml`/`server.d/` configuration while still root. This is a narrow early-peek exception; do not parse or validate any other logging or configuration key. `filename` is accepted only as a plain file name (1-64 characters of letters, digits, `.`, `_` and `-`, starting with a letter or digit, never a path); any other value is treated as the default `audit.log` and reported by the normal full load. A missing or malformed group is treated as unset and reported by the normal full load; an unknown group logs one warning and is treated as unset.
    d3. When the group is valid, set `{log_dir}` to group ownership and mode `2750` before dropping privileges. Create the audit file (`audit.log` unless `filename` names another) with that group and mode `0640` (the setgid directory supplies the group); do not recursively change unrelated log files. With no valid group in system mode, keep `{log_dir}` at general-directory mode `0755` and create the audit file at `0600`. In user mode, ignore a nonempty group setting, log one warning, and keep `{log_dir}` at `0700` and the audit file at `0600`.
    d4. For a configured DNS key file only (`ssl.letsencrypt.dns.credentials.DNSUPDATE_TSIG_FILE`), read that one path from the merged `server.yml`/`server.d/` view while still root, then read and parse the file it names as "RFC 2136 (dynamic DNS update)" → "Key file import" describes, and keep the parsed values in memory only. The file is never written, moved, copied or changed, and nothing else is read or written here: step 13 applies the values to the settings. A file that is missing, unreadable or invalid logs ONE error and the start continues.
@@ -8930,7 +8915,7 @@ PHASE 5: Server startup (actual server start)
       └─ Unprivileged ports (>= 1024) bound later in step 18
    h. Start the web server as a child that drops to the {internal_name} user; this process stays root as the broker (under the permanent-root exception the web server does not drop either)
    i. Verify in the child that the drop succeeded (getuid() != 0) (skipped under the permanent-root exception)
-   j. Verify, as the service user, that {backup_dir} accepts a write (create and remove a probe file). A failure logs ONE warning naming the path, the service user and, when the directory exists, its owner and mode; the server still starts and backups go to `{data_dir}/backup/` until it is available ("Backup Directory Fallback", PART 21)
+   j. Verify, as the service user, that {backup_dir} accepts a write (create and remove a probe file). A failure logs ONE warning naming the path, the service user and, when the directory exists, its owner and mode; the server still starts and backups go to `{data_dir}/backup/` until it is available ("Backup Directory Fallback", PART 20)
 
 9. IF `--server user` (the default, root included) - setup user directories:
    ├─ Create {config_dir} (~/.config/{internal_org}/{internal_name}/server/)
@@ -8978,7 +8963,7 @@ PHASE 5: Server startup (actual server start)
     └─ Configure rotation (per-log rotate/keep policies)
 
 15. Initialize database:
-    ├─ Connect to the databases (SQLite: {data_dir}/db/server.db for server state, and {data_dir}/db/users.db for admins, users and tokens, PART 10)
+    ├─ Connect to the databases (SQLite: {data_dir}/db/server.db for server state, and {data_dir}/db/users.db for system_users and per-user records, PART 10)
     ├─ Create each database file if missing
     ├─ Run CREATE TABLE IF NOT EXISTS for all tables of each database
     ├─ Run the schema step
@@ -8996,7 +8981,7 @@ PHASE 5: Server startup (actual server start)
     │   ├─ public_ip_refresh (on startup and every 12h by default)
     │   └─ ... and others (see PART 17)
     ├─ Run the pre-run sweep of the backup dir (cached from step 7) before
-    │   starting scheduler — removes only leftovers of crashed/failed prior runs, never a valid backup (PART 21)
+    │   starting scheduler — removes only leftovers of crashed/failed prior runs, never a valid backup (PART 20)
     └─ Start scheduler goroutine
 
 17. (reserved)
@@ -9023,9 +9008,9 @@ PHASE 5: Server startup (actual server start)
     ├─ Resolve {fqdn}: DOMAIN env var → system `hostname` → $HOSTNAME env var
     │  → public IPv6 → public IPv4 → unresolved, `{fqdn}` stays EMPTY (priorities 2-7;
     │  request and do NOT apply here)
-    ├─ Resolve {proto}: TLS enabled on the bound listener → `https`,
-    │  else default `http` (priority 5; header-based priorities 1-4 do not
-    │  apply here)
+    ├─ Resolve {proto}: "Scheme without a request" (TLS on the bound listener
+    │  → `https`, else the persisted learned scheme, else `http`; header-based
+    │  priorities 1-4 do not apply here)
     ├─ Resolve {port}: server listen port from step 13, else proto default
     │  (priority 3-4)
     ├─ Resolve {app_mode} via GetAppModeString()
@@ -9051,7 +9036,7 @@ PHASE 5: Server startup (actual server start)
 | Step | Runs As | Why |
 |------|---------|-----|
 | 6. Determine context | any | First thing - detect if root, container, etc. |
-| 7. Resolve paths | any | Resolved ONCE and cached — mode locked from start EUID; never re-derived after 8h |
+| 7. Resolve paths | any | Resolved ONCE and cached — mode locked from `--server`; never re-derived after 8h |
 | 7b. Apply staged update | **root** | Only root may replace the installed binary ("Update Privileges") |
 | **IF ROOT (step 8):** | | |
 | 8a. Create system user | **root** | Only root can create system users |
@@ -9060,7 +9045,7 @@ PHASE 5: Server startup (actual server start)
 | 8d. Set permissions | **root** | Easier while root, ensures correct perms |
 | 8e. Determine ports | **root** | Need to know before binding |
 | 8f. Bind privileged ports | **root** | Only root can bind port < 1024 |
-| 8g. (reserved) | — | No child process starts while root: child processes start in step 17 as the service user |
+| 8g. (reserved) | — | — |
 | **8h. Start the web server child** | **user (child)** | The part that parses browser input leaves root; the broker stays root |
 | **IF USER (step 9):** | | |
 | 9. Setup user directories | **user** | Create ~/.config/, ~/.local/share/, etc. |
@@ -9100,13 +9085,13 @@ PHASE 5: Server startup (actual server start)
 
 | Rule | Behavior |
 |------|----------|
-| **One event, one line** | Every event is logged exactly once, as a plain-text log line (no icons, colors or box drawing: "Console Output Rules"). A decorated copy of the same event (`✅ MCP endpoint enabled`, `⚠️ Failed to start ...`, `📡 For documentation see ...`, `🕐 Ready: ...`) is a second line and is forbidden. The startup banner and `--status` are the only decorated output |
+| **One event, one line** | Every event is logged exactly once, as a plain-text log line (no icons, colors or box drawing: "Log Output Rules"). A decorated copy of the same event (`✅ MCP endpoint enabled`, `⚠️ Failed to start ...`, `📡 For documentation see ...`, `🕐 Ready: ...`) is a second line and is forbidden. The startup banner and `--status` are the only decorated output |
 | **No extra console lines** | Nothing but the banner (step 20) and log lines is written to the console at startup. "Ready", "Documentation" and "feature enabled" announcements are NOT separate lines: the banner carries the URLs, and a feature is logged once at INFO when it starts |
 | **The banner is one write** | The banner is built as ONE string and written with ONE write while holding the lock the logger uses (`logging.ConsoleMu`, the mutex the logger takes for every console line), so no log line from any goroutine (scheduler, file watcher) can land between two banner lines. Work that finishes after step 20 is logged after the banner |
 | **Banner header** | Line 1 of "Responsive Startup Banner" (`{app_name}: {project_version}`) shows the version in every layout except small, the one layout that prints only the name, the first URL and, when this start generated `server.operator_token`, the token value without its label. The first-run state is the token line inside the banner (line 9), never a replacement for the version |
 | **Banner order** | One sequence, in this order: the startup log lines of steps 1–19, then the banner (step 20, one contiguous write), then the step 21 lines (`Listening on {address}:{port}`, `Mode`) and any work that finishes after step 20, then the main loop. Nothing credential- or setup-related comes before the banner: the first-start `token: ... (shown once)` line is part of the banner (in every layout) and the setup URL line follows it in the same write; neither is printed earlier or in any other wording |
 | **Disabled is silent** | An optional feature that is not active logs nothing at INFO or above: an optional feature that is disabled or that the project does not have |
-| **Failure wording** | `Failed to start {feature}: {reason}` is only for an enabled feature that failed, logged ONCE at WARN (step 17: "log WARN, continue") |
+| **Failure wording** | `Failed to start {feature}: {reason}` is only for an enabled feature that failed, logged ONCE at WARN |
 | **Tests** | A startup test captures the console and asserts: no emoji outside the banner, every log message appears once, the banner lines are contiguous, the step 21 lines come after the banner and the step 1–19 lines before it. A banner test renders every layout (Plain with stdout not a TTY, Boxed, Lines, Micro) and asserts the lines and their order from "Responsive Startup Banner", the `Server started on` timestamp format, no box and no emoji in Plain, no box line wider than the terminal, the `token: ... (shown once)` line inside the banner (only on a start that generated `server.operator_token`) and nowhere else in the console output, and the setup URL line right after the banner (first run only) |
 
 ### Daemonization (--daemon flag)
@@ -9178,7 +9163,7 @@ func isContainer() bool {
         // Podman
         "/run/.containerenv",
         // LXC/LXD/Incus
-        "/dev/lxc"
+        "/dev/lxc",
     }
     for _, f := range containerFiles {
         if _, err := os.Stat(f); err == nil {
@@ -9390,7 +9375,7 @@ func Daemonize() error {
     cmd.Stderr = nil
     cmd.SysProcAttr = &syscall.SysProcAttr{
         // Create new session (detach from controlling terminal)
-        Setsid: true
+        Setsid: true,
     }
 
     if err := cmd.Start(); err != nil {
@@ -9426,9 +9411,9 @@ func filterDaemonFlag(args []string) []string {
 
 func Daemonize() error {
     // On Windows, --daemon flag is ignored with a warning
-    // Use Windows Service (--service --install, which also starts it) instead
+    // Use Windows Service (--server system --service --install, which also starts it) instead
     fmt.Fprintln(os.Stderr, "Warning: --daemon is not supported on Windows")
-    fmt.Fprintln(os.Stderr, "Use --service --install for Windows Service (it also enables and starts it)")
+    fmt.Fprintln(os.Stderr, "Use --server system --service --install for Windows Service (it also enables and starts it)")
     // Continue in foreground
     return nil
 }
@@ -9493,7 +9478,7 @@ healthcheck:
 ```cmd
 C:\> myapp.exe --daemon
 Warning: --daemon is not supported on Windows
-Use --service --install for Windows Service (it also enables and starts it)
+Use --server system --service --install for Windows Service (it also enables and starts it)
 [Server starts in foreground]
 ```
 
@@ -9532,6 +9517,7 @@ Use --service --install for Windows Service (it also enables and starts it)
 2. Set shutdown flag (health checks return 503)
 3. Stop accepting new connections
 4. Wait for in-flight requests (with timeout)
+5. Close long-lived connections (SSE, WebSocket, long-poll) with a clean close
 6. Wait for children (with timeout)
 7. Close database connections
 8. Flush logs and metrics (last, so every earlier step is logged)
@@ -9563,7 +9549,9 @@ import (
     "net/http"
     "os"
     "os/signal"
+    "runtime"
     "syscall"
+    "time"
 )
 
 // setupSignalHandler configures graceful shutdown (Unix)
@@ -9876,7 +9864,7 @@ func (m *ConfigManager) applyConfigChanges(newConfig *Config) {
 
 **Database Schema :**
 
-Every project supports two database modes, one at a time: local SQLite (the default, described here) and a remote libsql/Turso database (`db.driver: libsql`; the driver is always compiled in, so remote support is required of every project and is switched on only by configuration). The local mode uses a single database file:
+Every project supports two database modes, one at a time: local SQLite (the default, described here) and a remote libsql/Turso database (`db.driver: libsql`; the driver is always compiled in, so remote support is required of every project and is switched on only by configuration). The local mode uses two database files, `server.db` and `users.db` (`system_users` and per-user records); the core table list is "Full Database Schema Summary" (PART 5):
 - `server.db` - Server state (rate limits, audit log, scheduler, backups) — never configuration, which lives only in the config files (`server.yml`, `server.d/*`, `secrets.yml`)
 
 | Database | Table | Purpose |
@@ -9967,10 +9955,10 @@ db:
 
 - **Normal operation:** reads check the mirror first; writes go to the remote, then update the mirror
 - **Freshness and scope:** the mirror keeps one `cache_meta` row per mirrored table (`table_name`, `synced_at` in UTC written inside the batch transaction of a successful sync, and `watermark`, the highest `updated_at` already applied); `max_age` is measured from `synced_at`, so an older table is read from the remote while it is reachable. The mirrored set is every table of the standard schema except the rate-limit counters; their storage and outage behavior are defined under `Hot counters`; `app_secrets` is mirrored ENCRYPTED ("Secrets while degraded" below); a table without an `updated_at` column is re-read in full each sync. A mirror that has never completed a sync is never served. The default path is `{data_dir}/db/cache.db`, the file is `0600` and its directory `0700`
-- **One namespace:** the mirror is ONE SQLite file for the whole remote database, so the server tables and the users tables share one namespace there. Table names are unique across both schemas (the same rule that lets a shared remote database hold them side by side under `srv_` and `usr_` prefixes): a project's own table never reuses a name that the server or the users schema already defines, and a name that both would define (a `replication_*` table in each) gets its schema prefix in BOTH. The mirror uses the remote's table names unchanged and every scoped query resolves its table through the one name function, so a query never addresses a table of the other schema
+- **One namespace:** the mirror is ONE SQLite file for the whole remote database, so the server tables and the users tables share one namespace there. Table names are unique across both schemas (the same rule that lets a shared remote database hold them side by side under `srv_` and `usr_` prefixes): a project's own table never reuses a name that the server or the users schema already defines, and a name that both would define (for example a `sessions` table in each) gets its schema prefix in BOTH. The mirror uses the remote's table names unchanged and every scoped query resolves its table through the one name function, so a query never addresses a table of the other schema
 - **Degraded (remote unreachable):** the first remote call that fails with a connection error, or a failed `database_check` probe, switches the server to the mirror at once: `status` becomes `degraded` and every read and write is served by the mirror (the request that hit the error is retried there). Each write is applied to the mirror and appended, in the SAME local transaction, to the journal table `mirror_journal` (`seq` increasing, `table_name`, `row_key`, `op` `insert`/`update`/`delete`, `row_data` as JSON, `base_updated_at` = the row's `updated_at` before the write, `base_row` = the full row before the write as JSON (null for an insert), `written_at` UTC). Secret rotation is refused while degraded (PART 11 → "Rotation contract")
 - **Reconnect and full sync:** when the remote answers again: (1) the journal is replayed in `seq` order, each entry in its own remote transaction; an entry applies when the remote row's `updated_at` still equals `base_updated_at`, or, for a table without an `updated_at` column, when the remote row still equals `base_row` column by column (for an insert, in both cases, when the row is absent); an entry whose effect is already on the remote (the remote row equals the values the entry writes, `new_row`, column by column; for a delete the row is absent) was applied by an earlier replay that crashed before its journal removal, so it is skipped and removed and is never a conflict; otherwise the REMOTE value is kept and the entry is a conflict, recorded as audit event `db.sync_conflict` (table, row key, the local and remote `updated_at`; never a value of a secret or encrypted column) and counted for the recovery alert; an entry is removed from the journal only after its remote commit, so a crash resumes at the first unapplied `seq`; a crash AFTER the remote commit but BEFORE the local removal replays an already-applied entry, which must not be mistaken for a conflict: before the base check, an entry whose journaled RESULT already equals the remote row (the same `updated_at` the entry wrote, or every column equal to the journaled new row; for a delete, the row absent) is treated as applied, removed from the journal and not counted as a conflict; writes made during the replay are journaled and replayed in the same pass; (2) once the journal is empty, a FULL sync re-reads every mirrored table from the remote and replaces it in ONE local transaction per table (never incremental), and while it runs writes answer `503` with the `MAINTENANCE` error (`details.reason`: `database_sync`) and `Retry-After: 5`; (3) only then the server leaves `degraded`, writes go to the remote again, the audit log records `db.recovered` and the `database_recovered` notification is sent. The mirror file is never deleted or rebuilt while its journal is not empty
-- **Secrets while degraded:** the mirror holds `app_secrets` encrypted under `security.encryption_key` (the `enc:v1:` form), refreshed at every sync, so logins, sessions, signed cookies and token checks keep working while degraded; the remote copy always wins. Rotation is refused while the remote is unreachable, so every server always agrees on the secret versions
+- **Secrets while degraded:** the mirror holds `app_secrets` encrypted under `security.encryption_key` (the `enc:v1:` form), refreshed at every sync, so logins, sessions, signed cookies and token checks keep working while degraded; the remote copy always wins. Rotation is refused while the remote is unreachable, so the server always agrees with the database on the secret versions
 - **Start with the remote down:** a mirror that has completed a sync (secrets included) starts the server `degraded` on the mirror; with no such mirror (the first start ever) the server starts in `maintenance` until the remote is reachable
 - **Alerts while degraded (all of them, until the full sync completes):** an ERROR log line at the switch, `Database degraded: the remote database is unreachable ({error}); running from the local SQLite mirror. Fix the remote database now: writes are kept locally and synced when it returns.`, repeated every 15 minutes while degraded and written to stderr (the console or the service journal) as well as `server.log`; `/server/healthz` reports `status: degraded`, `checks.database: degraded` and `features.database.fallback: true`; a red banner with the same text on every admin page (when the project implements the admin panel); the `database_error` notification at the switch (PART 16 → "Database Connection Problem") and `database_recovered` after the full sync; the audit events `db.degraded` and `db.recovered`
 - Background sync keeps the mirror fresh
@@ -9993,14 +9981,14 @@ See **PART 10: DATABASE** for full database configuration.
 
 **Year 2038 regression coverage.** Numeric Unix-seconds values use signed 64-bit representations; SQL date/time columns use the driver-specific type in the schema mapping. A schema may explicitly declare an RFC 3339 UTC text timestamp, written with a `Z` suffix and parsed by the shared timestamp parser; no timestamp column, variable, API value or wire field narrows epoch seconds to 32 bits. The far boundary is `253402207200` (`9999-12-30T22:00:00Z`), the largest instant every supported timestamp type holds (Rust's `jiff` ends there), not the last second of year 9999. The ordinary unit-test suite checks conversion, parsing and serialization at Unix seconds `2147483647` (`2038-01-19T03:14:07Z`), `2147483648` (one second later), `2208988800` (`2040-01-01T00:00:00Z`) and `253402207200` (`9999-12-30T22:00:00Z`), including round-trips through every schema-declared text timestamp. These cases run with the normal unit-test gate and need no database.
 
-The standalone `./tests/database_compatibility.sh` script runs directly from a quarterly scheduled CI job where supported and after a database driver, schema, or date/time mapping changes. It is never part of `make test` or exposed as a Makefile target; the fixed Makefile target set stays unchanged. HYBRID supports only SQLite and libSQL, so the script covers those two: SQLite as a temporary file, and a libSQL server without authentication that the script starts as a disposable container named for the run and removes on exit. Its CI job therefore runs on the host runner, like `image-scan`, with no secrets configured. It uses only disposable local database instances in an isolated test environment, never production or managed services, and needs no CI secret and never requires, stores, logs, or commits a user, project, production, or managed-service credential. It exercises every SQL driver supported by this template: bind and read back the signed 64-bit epoch values `2147483647`, `2147483648`, `2208988800`, and `253402207200`, and round-trip the matching UTC date/time values `2038-01-19T03:14:07Z`, `2038-01-19T03:14:08Z`, `2040-01-01T00:00:00Z`, and `9999-12-30T22:00:00Z` using each driver's mapped types. For each schema-declared text timestamp, assert the column remains textual and round-trip the same RFC 3339 UTC values through the application parser. It asserts that schema types match the mapping table and fails on truncation, overflow, mapping mismatch, or changed values. MySQL and MariaDB must use `DATETIME`, never `TIMESTAMP`, so range behavior does not depend on server version or platform. The test binds values directly and does not depend on database-side Unix-time conversion functions. See [MySQL date and time types](https://dev.mysql.com/doc/refman/8.4/en/datetime.html) and [MariaDB `TIMESTAMP`](https://mariadb.com/docs/server/reference/data-types/date-and-time-data-types/timestamp).
+The standalone `./tests/database_compatibility.sh` script runs directly from a quarterly scheduled CI job where supported and after a database driver, schema, or date/time mapping changes. It is never part of `make test` or exposed as a Makefile target; the fixed Makefile target set stays unchanged. HYBRID supports only SQLite and libSQL, so the script covers those two: SQLite as a temporary file, and a libSQL server without authentication that the script starts as a disposable container named for the run and removes on exit. Its CI job therefore runs on the host runner, like `image-scan`, with no secrets configured. It uses only disposable local database instances in an isolated test environment, never production or managed services, and needs no CI secret and never requires, stores, logs, or commits a user, project, production, or managed-service credential. It exercises every SQL driver supported by this template: bind and read back the signed 64-bit epoch values `2147483647`, `2147483648`, `2208988800`, and `253402207200`, and round-trip the matching UTC date/time values `2038-01-19T03:14:07Z`, `2038-01-19T03:14:08Z`, `2040-01-01T00:00:00Z`, and `9999-12-30T22:00:00Z` using each driver's mapped types. For each schema-declared text timestamp, assert the column remains textual and round-trip the same RFC 3339 UTC values through the application parser. It asserts that schema types match the mapping table and fails on truncation, overflow, mapping mismatch, or changed values. The test binds values directly and does not depend on database-side Unix-time conversion functions.
 
 **Automatic Detection:**
 
 ```go
-// If db.url provided → remote, otherwise SQLite
+// db.driver selects the mode (libsql/turso: remote), otherwise SQLite; a SQLite db.url is a file path
 func OpenDatabase(cfg *Config) (*Database, error) {
-    if cfg.DB.URL != "" {
+    if cfg.DB.Driver == "libsql" || cfg.DB.Driver == "turso" {
         return openRemoteDB(cfg.DB.Driver, cfg.DB.URL)
     }
     // Default to SQLite
@@ -10090,7 +10078,7 @@ CREATE INDEX IF NOT EXISTS idx_learned_origins_observed ON learned_origins(obser
 -- ----------------------------------------------------------------------------
 -- SQLite names; in a remote database the same tables are srv_scheduler_tasks and srv_scheduler_history (PART 5 "Table names")
 CREATE TABLE IF NOT EXISTS scheduler_tasks (
-    -- Scheduler row id: global tasks use the task name; local tasks use `<task_name>@<node_id>` (for example `backup_daily@node-1`)
+    -- Scheduler row id: the task name
     id          TEXT PRIMARY KEY,
     -- Human-readable: "Daily Backup", "Hourly Incremental"
     name        TEXT NOT NULL,
@@ -10245,7 +10233,7 @@ Authorization: Bearer own_xxxxxxxxxxxxxxxxxxxx   (owner)
 
 | Prefix | Holder | Lives in | Shown | Notes |
 |--------|--------|----------|-------|-------|
-| `adm_` | Server admin | The OPERATOR token `server.operator_token`, kept in `secrets.yml` (never in the database) | Printed once, to the console, at first start ("First-start disclosure") | The operator token IS the admin token, and the system owner's primary token ("Operator token as owner"): this project has no admin accounts, so it is the only `adm_` token. It works without the database, so it also authorizes `/debug/*`, `--maintenance` confirmations and secret rotation |
+| `adm_` | Server admin | The OPERATOR token `server.operator_token`, kept in `secrets.yml` (never in the database) | Printed once, to the console, at first start ("First-start disclosure") | The operator token IS the admin token, and the system owner's primary token ("Operator token as owner"): there are no admin accounts beyond the optional main server admin, so it is the only `adm_` token. It works without the database, so it also authorizes `/debug/*`, `--maintenance` confirmations and secret rotation |
 | `own_` | Owner (primary or linked) | `api_tokens` table, resolved through `owner_id` | Recoverable only through an explicit reveal action; masked by default | A primary owns the identity and never expires; linked tokens share its owner and obey their own scope and expiry |
 | `sys_` | System user | `system_users` table (hash only); raw token in `{cli_config_dir}/user.token` | Never printed at first run; the private file is the initial recovery copy. An explicit web rotation discloses once in its successful response | One OS user's context only, never operator scope ("Per-System-User Tokens") |
 | `mtr_` | Metrics scraper | `metric.{prometheus,grafana}.token` or `metric.loki.status_token` in `secrets.yml` | Read from the file | `GET /server/metrics` and `GET /server/metrics/{service}` for the token's matching service only |
@@ -10341,9 +10329,9 @@ Restore accepts only an active primary token (an owner's `own_` primary, or `ser
 |---|---|
 | Format | `sys_` + 32 random base62 characters (distinct from the `adm_` operator and `own_` owner tokens) |
 | Generation | On a user's first run of any persona, generate the token and atomically write it raw to `{cli_config_dir}/user.token` (0600, owned by that user); do not print it or return it in a response. This file is the initial private recovery copy |
-| Server-side storage | Only `SHA-256(token)` is stored in the `system_users` table (`username` UNIQUE, `uid`, `token_hash`, `created_at`, `rotated_at`, `last_used_at`, `status`, `token_generation`). Raw tokens are never written to server-side storage or logs. An HTTP bearer/login request necessarily holds the presented token in request memory only. In System Service Mode the broker's root-owned 0600 token file is authoritative; the database is a status/generation mirror, without the hash, for per-user records and the admin view |
+| Server-side storage | Only `SHA-256(token)` is stored in the `system_users` table (`username` UNIQUE, `uid`, `token_hash`, `created_at`, `rotated_at`, `last_used_at`, `status`, `token_generation`). Raw tokens are never written to server-side storage or logs. An HTTP bearer/login request necessarily holds the presented token in request memory only. In System Service Mode the broker's root-owned 0600 token file, in the broker state directory, is authoritative; the database is a status/generation mirror, without the hash, for per-user records and the admin view |
 | Enrollment | `token.set` on `{internal_name}_server.sock`: the instance submits the hash, and the kernel peer credential (UID) is the identity proof (PART 4 → "`{internal_name}_server.sock` Security") — the server process never reads user home directories |
-| Web login | The user presents the token (Bearer header, or login form → session cookie); in System Service Mode `broker.auth.resolve` maps its SHA-256 hash to the broker-owned username and UID, and the web session is scoped to that OS user's instances, preferences, and resources. The database mirror is not an authority for this lookup |
+| Web login | The user presents the token (Bearer header, or login form → session cookie); in System Service Mode `broker.auth.resolve` maps its SHA-256 hash to the broker-owned username, UID and scope (only scope `web` is accepted here), and the web session is scoped to that OS user's instances, preferences, and resources. The database mirror is not an authority for this lookup |
 | Rotation | Self-service: web UI → user settings → "Rotate token" (new token shown ONCE in the successful response; old hash invalid immediately; the web server calls `token.rotate` and the session's relay does the write (PART 4), since the web server cannot write the store or the user's home; the response carrying the token is sent before the old-generation relay handle closes) or `{project_name} token rotate` from the user's own shell (peer-credential-verified over `{internal_name}_server.sock`, atomically rewrites `{cli_config_dir}/user.token` and does not print the secret). If a web response is lost, the user reads the already-rotated value from the private file or explicitly rotates again; no request replays a secret. There is no operator command to rotate or disable another user's token: accounts belong to the operating system, so removing the OS account ends its access, and `--maintenance data delete --user` removes its records |
 | Broker/database consistency | Each broker token record has an integer `generation` incremented for every successful `web` set/revoke. A mutation is committed by writing the complete broker file to a same-directory temporary file, fsyncing it, renaming it, then fsyncing the directory; only after that durable commit does the broker acknowledge the mutation. The web database mirror is then upserted in one transaction from the mirror event with `username`, `uid`, `status`, `token_generation`, and timestamps; with a broker, `token_hash` stays NULL (the broker alone holds and resolves hashes, PART 4). The database never becomes the authority for token validity: in System Service Mode every login hash match is confirmed through the private `broker.auth.resolve` channel against the broker's current record, and a stale mirror alone never authorizes a login. A database failure does not roll back a broker commit: return `-32001`, queue/retry the mirror update, and use the authoritative broker record for token validity. At broker startup and database reconnect, replay every record whose generation is newer than the mirror; updates are idempotent, and a crash after the database commit but before acknowledgment is harmless. A retried set/revoke with the already committed hash/state returns the existing generation without incrementing it. No raw token is included in this synchronization or its logs. |
 | Scope | Never operator-scope — a `sys_` token grants access to its own user's context only; `server.operator_token` remains the sole operator credential |
@@ -10387,22 +10375,25 @@ var restartRequiredSettings = []string{
     "server.port",
     "server.address",
     "web.enabled",
+    "server.mode",
     "server.daemonize",
     "server.pid_file",
-    "ssl.enabled",
-    "ssl.cert",
-    "ssl.key",
-    "ssl.min_version",
+    "ssl.",
+    "data.dir",
+    "cache.dir",
+    "logging.dir",
+    "backup.dir",
     "db.",
     "logging.audit_log.group",
-    "logging.audit_log.file"
+    "logging.audit_log.file",
 }
 
 func categorizeChanges(changes []string) (hotReload, needsRestart []string) {
     for _, setting := range changes {
         requiresRestart := false
+        // ssl.letsencrypt.* reloads live
         for _, rs := range restartRequiredSettings {
-            if strings.HasPrefix(setting, rs) {
+            if strings.HasPrefix(setting, rs) && !strings.HasPrefix(setting, "ssl.letsencrypt.") {
                 requiresRestart = true
                 break
             }
@@ -10473,7 +10464,7 @@ func buildHealthResponse() *HealthResponse {
         Project: ProjectInfo{
             Name:        cfg.Branding.Title,
             Tagline:     cfg.Branding.Tagline,
-            Description: cfg.Branding.Description
+            Description: cfg.Branding.Description,
         },
 
         // Basic status
@@ -10489,7 +10480,7 @@ func buildHealthResponse() *HealthResponse {
         // Build info
         Build: BuildInfo{
             Commit: version.Commit,
-            Date:   version.Date
+            Date:   version.Date,
         },
 
         // Features (PUBLIC only - do NOT include /server/metrics)
@@ -10504,7 +10495,7 @@ func buildHealthResponse() *HealthResponse {
             Database:  checkDatabase(),
             Cache:     checkCache(),
             Disk:      checkDisk(),
-            Scheduler: checkScheduler()
+            Scheduler: checkScheduler(),
         },
 
         // Stats (public-safe aggregates only)
@@ -10609,7 +10600,7 @@ $ kill -TERM $(cat /var/run/myorg/myapp/myapp.pid)
 | (none) | `DATABASE_DIR` | SQLite database directory (default `{data_dir}/db/`; the Docker image sets `/data/db/sqlite`) |
 | `--backup` | `BACKUP_DIR` | Backup directory (defaults to `/mnt/Backups/{internal_org}/{internal_name}` when writable, else `{data_dir}/backup/`; changeable) |
 
-**External backup mounts:** In production, `BACKUP_DIR` should typically point to external storage (NAS, separate disk, etc.) rather than staying under `{data_dir}`. Example: `BACKUP_DIR=/mnt/Backups/{internal_org}/{internal_name}`. `{data_dir}/backup/` takes backups only while `{backup_dir}` is unavailable ("Backup Directory Fallback", PART 21), and in development and testing.
+**External backup mounts:** In production, `BACKUP_DIR` should typically point to external storage (NAS, separate disk, etc.) rather than staying under `{data_dir}`. Example: `BACKUP_DIR=/mnt/Backups/{internal_org}/{internal_name}`. `{data_dir}/backup/` takes backups only while `{backup_dir}` is unavailable ("Backup Directory Fallback", PART 20), and in development and testing.
 
 **Implementation:**
 
@@ -10653,8 +10644,12 @@ func GetCacheDir(flagValue string) string {
 // geteuid() changes but the directory mode (system vs user) must not.
 var startedElevated = isElevated()
 
+// systemServer is set ONCE, right after flag parsing and before any privilege drop: true only for
+// `--server system` (which requires root/Administrator), never for a root `--server user`.
+var systemServer bool
+
 // GetBackupDir returns backup directory from flag, env, or default
-// System mode (startedElevated): system backup dir if writable, else
+// System mode (systemServer): system backup dir if writable, else
 // {data_dir}/backup/ — NEVER a $HOME-derived path. Service accounts have
 // HOME set to {data_dir}, so a $HOME fallback would nest user-style dirs
 // inside /var/lib/{internal_org}/{internal_name}/.
@@ -10673,7 +10668,7 @@ func GetBackupDir(flagValue string, dataDir string) string {
         return sysBackup
     }
     // System mode: fall back inside the data dir, never $HOME
-    if startedElevated {
+    if systemServer {
         return filepath.Join(dataDir, "backup")
     }
     // User mode only: fall back to user backup dir
@@ -10734,7 +10729,7 @@ func systemBackupDir() string {
 }
 
 // userBackupDir returns the user-level backup directory
-// USER MODE ONLY — never call when startedElevated is true: $HOME belongs
+// USER MODE ONLY — never call when systemServer is true: $HOME belongs
 // to the service account after a privilege drop and points at {data_dir}.
 // Linux/BSD: ~/.local/share/Backups/{internal_org}/{internal_name}
 // macOS: ~/Library/Backups/{internal_org}/{internal_name}
@@ -10924,7 +10919,7 @@ security:
 
 **Health and freshness.** `cve_update` registers the check `cve_nvd` and, only when `data.trivy.enabled` is true, the check `trivy_db` (a disabled Trivy database is omitted from `checks`). Each check takes the FIRST state that applies: (1) `error`: no valid copy has ever loaded, or the latest run ended with a gone or configuration failure of its source; (2) `degraded`: the latest run ended with a transient failure, or the copy is older than the fixed `max_age` of 72 hours (three missed daily runs); (3) `ok`. A successful run clears a failure. In every state the last good copy stays in use. Neither check is registered `critical`: an `error` here leaves the service overall `degraded` and never causes startup failure or maintenance mode.
 
-**Atomic update (every data set in this section):** download or extract into a staging file or directory beside the final path (a leading-dot name ending in `.tmp` or `.new`, as the cluster configuration write and the update staging show; the one exception to the temporary-directory rule above, so the rename stays on one filesystem), validate it (non-empty, parses, at least one valid entry or record), then rename it over the old one; a directory is swapped by renaming the old one aside and deleting it afterwards. Write the UTC RFC 3339 freshness marker only after the successful atomic replacement. A data set updated as one unit uses its own `.last_updated` marker. GeoIP databases update independently: after validating and atomically replacing one database file, write only its `{database}.last_updated` marker (the City IDs are `city_ipv4` and `city_ipv6`, matching health keys `geoip_city_ipv4` and `geoip_city_ipv6`); a failed source leaves its previous database and marker untouched and affects only that database’s freshness and health. Blocklists also update independently, with one `{id}.last_updated` marker per source, so a restart never lets one source’s success stand for another’s. On any failure, the previous data stays untouched and in use, a warning is logged, and only the affected data set’s health check reports it as stale (PART 12).
+**Atomic update (every data set in this section):** download or extract into a staging file or directory beside the final path (a leading-dot name ending in `.tmp` or `.new`, as the update staging shows; the one exception to the temporary-directory rule, so the rename stays on one filesystem), validate it (non-empty, parses, at least one valid entry or record), then rename it over the old one; a directory is swapped by renaming the old one aside and deleting it afterwards. Write the UTC RFC 3339 freshness marker only after the successful atomic replacement. A data set updated as one unit uses its own `.last_updated` marker. GeoIP databases update independently: after validating and atomically replacing one database file, write only its `{database}.last_updated` marker (the City IDs are `city_ipv4` and `city_ipv6`, matching health keys `geoip_city_ipv4` and `geoip_city_ipv6`); a failed source leaves its previous database and marker untouched and affects only that database’s freshness and health. Blocklists also update independently, with one `{id}.last_updated` marker per source, so a restart never lets one source’s success stand for another’s. On any failure, the previous data stays untouched and in use, a warning is logged, and only the affected data set’s health check reports it as stale (PART 12).
 
 ## Display Rules
 
@@ -11285,8 +11280,6 @@ This properly handles complex suffixes like `.co.uk`, `.com.au`, `.org.uk`, etc.
 - `{project_name}` - dynamic (e.g., `app.jokes`, `dev.quotes`, `my.api`)
 
 
-These are NOT set via `DOMAIN` env var. App handles registration and displays them in console.
-
 **Go Implementation:**
 ```go
 import (
@@ -11300,7 +11293,7 @@ var devOnlyTLDs = map[string]bool{
     "localhost": true, "test": true, "example": true, "invalid": true,
     "local": true, "lan": true, "internal": true, "home": true,
     "localdomain": true, "home.arpa": true, "intranet": true,
-    "corp": true, "private": true
+    "corp": true, "private": true,
 }
 
 func IsValidHost(host string, devMode bool, projectName string) bool {
@@ -11333,11 +11326,6 @@ func IsValidHost(host string, devMode bool, projectName string) bool {
     // Must contain at least one dot
     if !strings.Contains(lower, ".") {
         return false
-    }
-
-    // These are checked here for internal validation, not for DOMAIN env var
-       strings.HasSuffix(lower, ".exit") {
-        return true
     }
 
     // Check dynamic project-specific TLD (e.g., app.jokes, dev.quotes, quotes, jokes, {project_name})
@@ -11695,17 +11683,12 @@ func detectMode(args []string) string {
         }
     }
 
-    // Not a terminal = plain output
-    if !term.IsTerminal(int(os.Stdout.Fd())) {
-        return "plain"
-    }
-
-    // Config-only flags don't prevent TUI (value: flag consumes the next arg)
+    // Config-only flags don't prevent TUI or GUI (value: flag consumes the next arg)
     configFlags := map[string]bool{
-        "--config": true, "--debug": true
+        "--config": true, "--debug": true, "--lang": true, "--color": true,
     }
     valueFlags := map[string]bool{
-        "--config": true
+        "--config": true, "--lang": true, "--color": true,
     }
 
     rest := args[1:]
@@ -11726,8 +11709,21 @@ func detectMode(args []string) string {
         }
     }
 
-    // No args or config-only = TUI
-    return "tui"
+    // Piped or redirected output = CLI (a desktop launcher's /dev/null or journal socket is neither)
+    if info, err := os.Stdout.Stat(); err == nil && (info.Mode()&os.ModeNamedPipe != 0 || info.Mode().IsRegular()) {
+        return "cli"
+    }
+
+    // No command: the display environment decides
+    switch display.DetectDisplayEnv().Mode {
+    case display.DisplayModeGUI:
+        return "gui"
+    case display.DisplayModeTUI:
+        return "tui"
+    case display.DisplayModeHeadless:
+        return "headless"
+    }
+    return "cli"
 }
 ```
 
@@ -11739,7 +11735,7 @@ func detectMode(args []string) string {
 
 | Mode | When Used | Requirements |
 |------|-----------|--------------|
-| **GUI** | Native display available, CLI binary only | X11, Wayland, Windows, macOS |
+| **GUI** | Native display available, GUI support built in | X11, Wayland, Windows, macOS |
 | **TUI** | Terminal available, interactive | TTY, SSH, mosh, screen, tmux |
 | **CLI** | Command provided or piped output | Any environment; ANSI and emojis require stdout TTY |
 | **Headless** | No display, no TTY | Daemon, service, cron |
@@ -11850,7 +11846,7 @@ func (e *DisplayEnv) autoDetectDisplayMode() DisplayMode {
     if e.TerminalType == "dumb" {
         return DisplayModeCLI
     }
-    // The environment allows a GUI: a client built without GUI support maps this result (PART 8 "Display Environment Detection (CLI-Specific)")
+    // The environment allows a GUI: a binary built without GUI support maps this result (PART 8 "Display Environment Detection (CLI-Specific)")
     if e.HasDisplay && !e.IsSSH && !e.IsMosh {
         return DisplayModeGUI
     }
@@ -12027,7 +12023,7 @@ func GetTerminalSize() TerminalSize {
     return TerminalSize{
         Cols: cols,
         Rows: rows,
-        Mode: calculateMode(cols, rows)
+        Mode: calculateMode(cols, rows),
     }
 }
 
@@ -12061,7 +12057,7 @@ func (s SizeMode) ShowIcons() bool       { return s >= SizeModeMinimal }
 
 **Uses `display.DetectDisplayEnv()` from PART 8 (`src/common/display/detect.go`).**
 
-**CLI binary uses the auto-detected display mode:**
+**CLI, TUI and GUI use the auto-detected display mode:**
 
 ```go
 // CLI uses display detection from common package
@@ -12272,7 +12268,7 @@ func StylesFromTerminalPalette(p theme.TerminalPalette) TUIStyles {
         Success: lipgloss.NewStyle().Foreground(lipgloss.Color(p.Success)),
         Warning: lipgloss.NewStyle().Foreground(lipgloss.Color(p.Warning)),
         Muted: lipgloss.NewStyle().Foreground(lipgloss.Color(p.Muted)),
-        Border: lipgloss.NewStyle().BorderForeground(lipgloss.Color(p.Border))
+        Border: lipgloss.NewStyle().BorderForeground(lipgloss.Color(p.Border)),
     }
 }
 ```
@@ -12352,7 +12348,7 @@ func calculateGUILayout(width, height int, dpi float64) Layout {
             Columns:    4,
             Sidebar:    true,
             SidebarW:   int(300 * scale),
-            FontScale:  scale
+            FontScale:  scale,
         }
     // 1440p/QHD
     case width >= 2560:
@@ -12361,7 +12357,7 @@ func calculateGUILayout(width, height int, dpi float64) Layout {
             Columns:    3,
             Sidebar:    true,
             SidebarW:   int(280 * scale),
-            FontScale:  scale
+            FontScale:  scale,
         }
     // 1080p
     case width >= 1920:
@@ -12370,7 +12366,7 @@ func calculateGUILayout(width, height int, dpi float64) Layout {
             Columns:    2,
             Sidebar:    true,
             SidebarW:   int(250 * scale),
-            FontScale:  scale
+            FontScale:  scale,
         }
     // 720p
     case width >= 1280:
@@ -12379,14 +12375,14 @@ func calculateGUILayout(width, height int, dpi float64) Layout {
             Columns:    1,
             Sidebar:    true,
             SidebarW:   int(200 * scale),
-            FontScale:  scale
+            FontScale:  scale,
         }
     default:
         return Layout{
             Mode:       "mobile",
             Columns:    1,
             Sidebar:    false,
-            FontScale:  scale
+            FontScale:  scale,
         }
     }
 }
@@ -12428,7 +12424,7 @@ func GetLayoutConfig(mode terminal.SizeMode) LayoutConfig {
             MaxColumns:     2,
             TruncateAt:     30,
             UseAbbrev:      true,
-            VerticalScroll: true
+            VerticalScroll: true,
         },
         terminal.SizeModeMinimal: {
             ShowBorders:    false,
@@ -12438,7 +12434,7 @@ func GetLayoutConfig(mode terminal.SizeMode) LayoutConfig {
             MaxColumns:     3,
             TruncateAt:     40,
             UseAbbrev:      true,
-            VerticalScroll: true
+            VerticalScroll: true,
         },
         terminal.SizeModeCompact: {
             ShowBorders:    true,
@@ -12448,7 +12444,7 @@ func GetLayoutConfig(mode terminal.SizeMode) LayoutConfig {
             MaxColumns:     4,
             TruncateAt:     60,
             UseAbbrev:      false,
-            VerticalScroll: true
+            VerticalScroll: true,
         },
         terminal.SizeModeStandard: {
             ShowBorders:    true,
@@ -12458,7 +12454,7 @@ func GetLayoutConfig(mode terminal.SizeMode) LayoutConfig {
             MaxColumns:     6,
             TruncateAt:     80,
             UseAbbrev:      false,
-            VerticalScroll: true
+            VerticalScroll: true,
         },
         terminal.SizeModeWide: {
             ShowBorders:    true,
@@ -12469,7 +12465,7 @@ func GetLayoutConfig(mode terminal.SizeMode) LayoutConfig {
             MaxColumns:     8,
             TruncateAt:     120,
             UseAbbrev:      false,
-            VerticalScroll: true
+            VerticalScroll: true,
         },
         terminal.SizeModeUltrawide: {
             ShowBorders:    true,
@@ -12482,7 +12478,7 @@ func GetLayoutConfig(mode terminal.SizeMode) LayoutConfig {
             UseAbbrev:      false,
             // Full content visible
             VerticalScroll: false,
-            MultiPane:      true
+            MultiPane:      true,
         },
         terminal.SizeModeMassive: {
             ShowBorders:    true,
@@ -12496,8 +12492,8 @@ func GetLayoutConfig(mode terminal.SizeMode) LayoutConfig {
             UseAbbrev:      false,
             VerticalScroll: false,
             MultiPane:      true,
-            TileLayout:     true
-        }
+            TileLayout:     true,
+        },
     }
     return configs[mode]
 }
@@ -12722,7 +12718,7 @@ When launched with no arguments in an interactive terminal:
 
 #### cli.yml Key Reference
 
-**This is the single definition of every `cli.yml` key and default. The `cli.yml` example, the environment table, the flag tables and every other mention agree with it, and when one differs, this table wins.** `cli.yml` is the interface preference file and its own namespace: `server.*` here names the REMOTE server the client talks to (it is not the server's `server.*` identity section), and nothing in this table is ever read from `server.yml`. Keys follow the same level rule as `server.yml`.
+**This is the single definition of every `cli.yml` key and default. The `cli.yml` example, the environment table, the flag tables and every other mention agree with it, and when one differs, this table wins.** `cli.yml` is the interface preference file and its own namespace: nothing in this table is ever read from `server.yml`. Keys follow the same level rule as `server.yml`.
 
 | Key | Default | Flag | Environment | Description |
 |-----|---------|------|-------------|-------------|
@@ -12732,7 +12728,7 @@ When launched with no arguments in an interactive terminal:
 | `terminal.pager` | `auto` | - | - | `auto`, `always` or `never` |
 | `output.quiet` | `false` | - | - | Suppress non-essential output |
 | `output.verbose` | `false` | - | - | Extra detail lines; there is no `--verbose` flag |
-| `tui.enabled` | `true` | - | - | `false` makes the client CLI-only |
+| `tui.enabled` | `true` | - | - | `false` leaves the CLI only |
 | `tui.mouse` | `true` | - | - | Mouse support in the TUI |
 | `tui.unicode` | `true` | - | - | `false` draws ASCII only |
 | `tui.theme` | `dark` | - | - | `dark`, `light` or `system`; `system` follows the terminal's background by the `COLORFGBG` rule ("System Theme Detection") and an invalid value uses `dark`; the one theme key, there is no `theme.mode` |
@@ -12761,7 +12757,7 @@ When launched with no arguments in an interactive terminal:
 
 #### cli.yml Configuration
 
-**`cli.yml` holds the keys of "Client Configuration Key Reference" and no others. Sane defaults match the server where applicable.**
+**`cli.yml` holds the keys of "cli.yml Key Reference" and no others. Sane defaults match the server where applicable.**
 
 ```yaml
 # ~/.config/{internal_org}/{internal_name}/cli.yml
@@ -13028,7 +13024,7 @@ func printCompletions(shell, binaryName string) {
         fmt.Print(generatePowershellCompletions(binaryName))
     default:
         fmt.Fprintf(os.Stderr, "%s\n", i18n.Tf(lang, "cli.error_unsupported_shell", shell))
-        os.Exit(1)
+        os.Exit(2)
     }
 }
 
@@ -13047,7 +13043,7 @@ func printInit(shell, binaryName string) {
         fmt.Printf("Invoke-Expression (& %s --shell completions powershell)\n", binaryName)
     default:
         fmt.Fprintf(os.Stderr, "%s\n", i18n.Tf(lang, "cli.error_unsupported_shell", shell))
-        os.Exit(1)
+        os.Exit(2)
     }
 }
 ```
@@ -13081,7 +13077,7 @@ func printInit(shell, binaryName string) {
 | **Global flags** | Declared by the project, valid before or after the command. A flag with a stored default names its config key, `defaults.{flag}` |
 | **Built-in names** | No project command or flag reuses a built-in name. The built-in flags and `--server`, `--service`, `--maintenance` and `--update` keep their meaning and are never redefined. |
 | **Order** | `{project_name} [global flags] [command [command flags] [arguments]]`; with no command the binary behaves as this specification says for no arguments |
-| **Errors** | An unknown command or flag, a missing argument or a bad value is a usage error: the message names it, shows the command's help and exits `2`. A failed command exits `1` |
+| **Errors** | An unknown command or flag, a missing argument or a bad value is a usage error: the message names it, shows the command's help and exits `2`. A failed command exits with the most specific code, `1` as the fallback |
 | **Help** | `--help` lists the commands with their descriptions; `{command} --help` shows that command's arguments, flags and defaults, and never needs privileges |
 | **Completion and man page** | Every command and flag is in the shell completions and the man page |
 | **Text** | Descriptions and messages use translation keys; command and flag names are never translated |
@@ -13473,7 +13469,7 @@ var keyBindings = map[string]string{
     // Go to top
     "top":    "g",
     // Go to bottom
-    "bottom": "G"
+    "bottom": "G",
 }
 ```
 
@@ -13518,7 +13514,7 @@ In code: `os.Stat` with `IsDir()`, `Mode().IsRegular()` or the `Mode()` type bit
 - **A check that fails for another reason** (permission denied, I/O error) is an error, not "missing"
 - **Links:** a test follows them. How app paths that are links resolve, what is never followed and that a link is never replaced: "Symlinked App Paths" below
 - **Where another user or process could swap the path,** check what was actually opened (the handle), not only the name
-- **App directories:** startup creates them, because their parents may not be writable after the privilege drop. Any directory below one is created by whatever needs it, at any time, with the modes of "Directory Validation Rules"; no code fails merely because such a directory is missing, and being unable to create one on a writable filesystem is a bug in the app. `{backup_dir}` may be remote ("Backup Directory Fallback", PART 21)
+- **App directories:** startup creates them, because their parents may not be writable after the privilege drop. Any directory below one is created by whatever needs it, at any time, with the modes of "Directory Validation Rules"; no code fails merely because such a directory is missing, and being unable to create one on a writable filesystem is a bug in the app. `{backup_dir}` may be remote ("Backup Directory Fallback", PART 20)
 - Modes and ownership: "Directory Validation Rules"
 
 **A file where a directory belongs.** It is deleted and the directory created, and only when every one of these is true:
@@ -13543,11 +13539,11 @@ In doubt, do not delete: report the wrong type. The reverse never applies: a dir
 | **Permissions (root)** | Directories: `0755`, Files: `0644`, PID: `0644`, except the private paths below |
 | **Permissions (user)** | Directories: `0700`, Files: `0600`, PID: `0600` |
 | **Backup archives** | Created `0600`, owned by the service identity `{internal_name}:{internal_name}`. A root-run `--maintenance backup` (and any other root write into `{backup_dir}`) chowns every file and directory it creates to the service identity, so the service can later read, verify and prune them. A retention sweep that cannot delete a file logs a WARN with the path and mode, continues, and never fails the backup |
-| **Private paths (root AND user mode)** | Directories `0700` and files `0600`, whoever runs the server, on: `{config_dir}/server.yml`, `{config_dir}/secrets.yml`, `{config_dir}/server.d/` and its drop-ins, `{data_dir}/assets/`, `{config_dir}/ssl/`, `{data_dir}/security/`, each with EVERYTHING below it. `secrets.yml` holds `server.operator_token`, the encryption key and every other credential, and an operator may hand-write a secret into `server.yml` or a drop-in until the next start moves it, so those files are private too. Files and directories are CREATED with these modes (never created `0644`/`0755` and fixed later) |
+| **Private paths (root AND user mode)** | Directories `0700` and files `0600`, whoever runs the server, on: `{config_dir}/server.yml`, `{config_dir}/secrets.yml`, `{config_dir}/server.d/` and its drop-ins, `{data_dir}/assets/`, `{config_dir}/ssl/`, `{config_dir}/security/`, `{data_dir}/security/`, `{db_dir}/` (the SQLite databases and their side files), each with EVERYTHING below it. `secrets.yml` holds `server.operator_token`, the encryption key and every other credential, and an operator may hand-write a secret into `server.yml` or a drop-in until the next start moves it, so those files are private too. Files and directories are CREATED with these modes (never created `0644`/`0755` and fixed later) |
 | **Private path enforcement** | `enforcePrivate` runs at every start in two phases. Before the early read of `server.yml`, it enforces every private path whose complete location is resolvable without reading that file, including configuration files and drop-ins and any setup-token file defined by the template; `{config_dir}` is resolved from flags, environment and context defaults. After that protected read resolves file-configured paths, it enforces all remaining private paths before starting service-managed child processes. A wrong mode is FIXED, never reported as a config load failure; only a path that is neither private nor fixable stops the start, with an error naming the path and its mode (never any content). The unit test verifies each private path reaches `0700`/`0600` at the phase when its location becomes known.
 | **Windows private ACL (system mode)** | Under `%ProgramData%` the inherited ACL lets `BUILTIN\Users` read, so every private path gets a PROTECTED ACL (inheritance removed) granting Full Control only to `NT SERVICE\{internal_name}` (the service identity), `NT AUTHORITY\SYSTEM` and `BUILTIN\Administrators`, applied to the directory with inheritance to its children (`icacls "{path}" /inheritance:r /grant:r "NT SERVICE\{internal_name}:(OI)(CI)F" "NT AUTHORITY\SYSTEM:(OI)(CI)F" "BUILTIN\Administrators:(OI)(CI)F"`, or the equivalent `SetNamedSecurityInfo` call). User mode keeps the ACL inherited from `%APPDATA%` and `%LOCALAPPDATA%`, which already is user-only. `enforcePrivate` applies it at every start like the Unix modes |
 | **PID directory (root)** | `/var/run/{internal_org}/{internal_name}/`, one directory per service, `0755`, owned by `{internal_name}:{internal_name}`, created in the root phase (PART 8 startup step 8b) or by the init script before the start. Never a directory shared between services of one org: a service account can then remove only its own PID file on shutdown and can never touch another service's |
-| **Validate writable** | Not being able to read and write an app directory is a major bug: fail fast. The one exception is `{backup_dir}`, which may be remote: the server starts and backups go to `{data_dir}/backup/` until it is back ("Backup Directory Fallback", PART 21) |
+| **Validate writable** | Not being able to read and write an app directory is a major bug: fail fast. The one exception is `{backup_dir}`, which may be remote: the server starts and backups go to `{data_dir}/backup/` until it is back ("Backup Directory Fallback", PART 20) |
 | **Log on create** | Log directory creation at INFO level |
 | **Every start** | Creation, ownership and modes are checked and repaired on EVERY start (PART 8 startup steps 8a-8d, or step 9 in user mode), recursively on every app path except `{backup_dir}`, whose directory alone is handled; only an entry whose owner or mode differs is changed, and each repair is logged at INFO with the path and the old and new values |
 | **Mount roots and parents** | A directory above the app's own (`/config` and `/data` in a container; `/etc/{internal_org}`, `/var/lib/{internal_org}` on a host) is shared and is NEVER chmod'ed or chown'ed: when missing it is created `0755`; when present its owner and mode stay as they are, whatever they are. A volume mounted there belongs to the operator or the runtime. A test starts the server with `/config` and `/data` owned by another uid and in another mode, and asserts that both are unchanged and the start succeeds |
@@ -13642,7 +13638,7 @@ func EnsurePIDFile(path string, isRoot bool) error {
 
 **Two PID files, never one:** the server's OWN PID file is `/var/run/{internal_org}/{internal_name}/{internal_name}.pid` (steps 11-12 of the startup). A service manager that needs a PID file of its own (OpenRC `pidfile` with `command_background=true`, FreeBSD `daemon -P`, SysV `start-stop-daemon --make-pidfile`) uses a DIFFERENT path, `/var/run/{internal_org}-{internal_name}.pid`; sharing the path makes the server read the supervisor's PID as its own and exit "already running".
 
-**Containers and Windows: no PID file.** On Windows the Service Control Manager tracks the process, so the PID file steps are skipped there too (`--status` on Windows asks the Service Control Manager for the service state and the health endpoint for health; when the SCM query itself fails (access denied, RPC error, service not installed) the report is still written, with the service state shown as `unknown` plus the failure class, and the exit code follows the health result alone). When `isContainer()` is true, skip PID file creation and checking entirely (the `server.pid_file: true` config default is ignored, exactly as it is on Windows, where the setting has no effect). On Unix outside containers `server.pid_file: false` skips the PID file steps (11 and 12) entirely, so a second instance is then not detected by PID. The container runtime supervises the process, and PIDs are namespace-local - a PID file on a mounted volume read from the host or another container points at the wrong process or produces a false "already running".
+**Containers and Windows: no PID file.** On Windows the Service Control Manager tracks the process, so the PID file steps are skipped there too (`--status` on Windows asks the Service Control Manager for the service state and the health endpoint for health; when the SCM query itself fails (access denied, RPC error, service not installed) the report is still written, with the service state shown as `unknown` plus the failure class, and the exit code follows the health result alone). When `detectServiceManager() == "container"`, skip PID file creation and checking entirely (the `server.pid_file: true` config default is ignored, exactly as it is on Windows, where the setting has no effect). On Unix outside containers `server.pid_file: false` skips the PID file steps (11 and 12) entirely, so a second instance is then not detected by PID. The container runtime supervises the process, and PIDs are namespace-local - a PID file on a mounted volume read from the host or another container points at the wrong process or produces a false "already running".
 
 ```go
 // CheckPIDFile checks if PID file exists and if the process is still running
@@ -13684,7 +13680,7 @@ func CheckPIDFile(pidPath string) (bool, int, error) {
 // Process checking is platform-dependent - see pid_unix.go and pid_windows.go
 
 // ownExeName is the base name of the running executable as installed. Users may rename any binary, so every identity check
-// compares against this value and never against the literal {project_name}; the -cli binary still differs because it is a
+// compares against this value and never against the literal {project_name}; the {project_name}-agent binary still differs because it is a
 // different file with its own name.
 func ownExeName() string {
     exe, err := os.Executable()
@@ -13721,7 +13717,7 @@ func isOurProcess(pid int) bool {
         // On macOS/BSD, use ps command
         return isOurProcessDarwin(pid)
     }
-    // Exact match against this binary's own (possibly renamed) name - substring matching would also match the -cli binary;
+    // Exact match against this binary's own (possibly renamed) name - substring matching would also match the {project_name}-agent binary;
     // after an in-place upgrade the kernel reports the replaced file as "<path> (deleted)"
     return filepath.Base(strings.TrimSuffix(exePath, " (deleted)")) == ownExeName()
 }
@@ -13733,7 +13729,7 @@ func isOurProcessDarwin(pid int) bool {
     if err != nil {
         return false
     }
-    // Exact match against this binary's own (possibly renamed) name - substring matching would also match the -cli binary
+    // Exact match against this binary's own (possibly renamed) name - substring matching would also match the {project_name}-agent binary
     return filepath.Base(strings.TrimSpace(string(output))) == ownExeName()
 }
 
@@ -13776,7 +13772,7 @@ func isOurProcess(pid int) bool {
         return false
     }
     exePath := windows.UTF16ToString(buf[:size])
-    // Exact match (case-insensitive) against this binary's own (possibly renamed) name - substring matching would also match the -cli binary
+    // Exact match (case-insensitive) against this binary's own (possibly renamed) name - substring matching would also match the {project_name}-agent binary
     base := filepath.Base(exePath)
     return strings.EqualFold(base, ownExeName())
 }
@@ -13785,7 +13781,7 @@ func isOurProcess(pid int) bool {
 func WritePIDFile(pidPath string) error {
     // Containers: skip entirely - the runtime supervises the process, and a
     // namespace-local pid in a PID file is wrong when read across namespaces
-    if isContainer() {
+    if detectServiceManager() == "container" {
         return nil
     }
 
@@ -13798,9 +13794,9 @@ func WritePIDFile(pidPath string) error {
         return fmt.Errorf("already running (pid %d)", existingPID)
     }
 
-    // Write our PID: 0644 when the process started elevated (system mode), 0600 in user mode (the permissions table above)
+    // Write our PID: 0644 in system mode (`--server system`), 0600 in user mode (the permissions table above)
     mode := os.FileMode(0600)
-    if startedElevated {
+    if systemServer {
         mode = 0644
     }
     pid := os.Getpid()
@@ -13816,7 +13812,7 @@ func RemovePIDFile(pidPath string) error {
 **Startup Flow:**
 
 ```
-0. Running in a container (isContainer()) -> skip PID file entirely
+0. Running in a container (detectServiceManager() == "container") -> skip PID file entirely
 1. Check if PID file exists
    ├─► No  → Create PID file, start server
    └─► Yes → Read PID from file
@@ -13993,7 +13989,7 @@ func logError(ctx context.Context, err *AppError) {
     fields := []slog.Attr{
         slog.String("error_code", err.Code),
         slog.String("request_id", err.RequestID),
-        slog.Int("http_status", err.HTTPStatus)
+        slog.Int("http_status", err.HTTPStatus),
     }
 
     // Include internal error for debugging (never in response)
@@ -14750,7 +14746,7 @@ func ReserveTicket(ctx context.Context, db *sql.DB, eventID, userID int) error {
     defer cancel()
 
     tx, err := db.BeginTx(ctx, &sql.TxOptions{
-        Isolation: sql.LevelSerializable
+        Isolation: sql.LevelSerializable,
     })
     if err != nil {
         return err
@@ -14796,7 +14792,7 @@ func ReserveTicket(ctx context.Context, db *sql.DB, eventID, userID int) error {
 func WithSerializableRetry(ctx context.Context, db *sql.DB, maxAttempts int, fn func(*sql.Tx) error) error {
     for attempt := 0; attempt < maxAttempts; attempt++ {
         tx, err := db.BeginTx(ctx, &sql.TxOptions{
-            Isolation: sql.LevelSerializable
+            Isolation: sql.LevelSerializable,
         })
         if err != nil {
             return err
@@ -15001,7 +14997,7 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 |------|-------------|
 | Path confinement | Reject absolute paths, `..`, empty names, drive-letter paths, and any extracted path that escapes the target directory |
 | Symlinks / special files | Reject symlinks, hard links, device files, named pipes, sockets, and setuid/setgid bits |
-| Size limits | Enforce all four size limits before extracting and again while streaming (the ratio guard in the next row is separate). Project-defined limits ("Project-Defined Values"), present only when IDEA.md declares a user-facing archive upload/import feature (the server's own disaster-recovery restore, PART 22, always has separate `restore.*` limits and no ratio guard): max archive size `1GB`, max total expanded size `4GB`, max file count `10000`, max single file `512MB` |
+| Size limits | Enforce all four size limits before extracting and again while streaming (the ratio guard in the next row is separate). Project-defined limits ("Project-Defined Values"), present only when IDEA.md declares a user-facing archive upload/import feature (the server's own disaster-recovery restore, PART 20, always has separate `restore.*` limits and no ratio guard): max archive size `1GB`, max total expanded size `4GB`, max file count `10000`, max single file `512MB` |
 | Compression bombs | Abort and delete the partial output when the expanded-to-compressed ratio exceeds `100:1` (project-defined) or any size limit above is exceeded; count bytes and files while streaming, never trust archive headers |
 | Permissions | Normalize extracted file modes to safe defaults; never preserve executable bits unless the feature explicitly needs them |
 | Overwrite policy | Do not overwrite existing files outside an explicit replace flow |
@@ -15189,7 +15185,7 @@ The root secret all other derived material hangs off. Without it, in-flight HMAC
 | Order | (1) write the previous-value rows (the `encryption_key` rotation may first stage the new key in `secrets.yml.new`, which is not active until the wrapped previous key is durable: see its order below), (2) generate the new value and persist it (a config file is written to a temp file and atomically renamed), (3) re-encrypt or re-base every dependent row EAGERLY, in batches, (4) write the audit event. A row is decrypted with the current key first and the previous key second, so a re-run skips rows that are already done |
 | Failure | The previous value is stored before the new one is used, so a crash or a failed step loses nothing. At the next start the server finishes any unfinished re-encryption: a row readable only with the previous key is re-encrypted then. A second rotation while a previous value still exists is refused until every row is readable under the current key |
 | Reads during grace | A value that fails under the current key is tried with the previous key; a success also re-encrypts that row under the current key |
-| Degraded | Refused while the remote database is unreachable (PART 8 → "Local SQLite Mirror"): the admin panel and `--maintenance secret rotate` answer an error naming the cause and automatic rotation waits for its next run, so every server keeps the same secret versions |
+| Degraded | Refused while the remote database is unreachable (PART 8 → "Local SQLite Mirror"): the admin panel and `--maintenance secret rotate` answer an error naming the cause and automatic rotation waits for its next run, so the secret versions stay the same |
 | Retirement | The daily cleanup task deletes `{name}_previous` and `{name}_previous_until` once `_until` has passed. A row that still needs the retired value fails closed and logs `security.decrypt_failed` with the table and row id, never any content |
 
 **Scheduled rotation of `cookie_signing_key`.** The built-in task `cookie_key_rotation` runs daily and rotates the key through the same rotation service as a manual rotation (same order, grace period, audit intent and recovery) when the age of the key, `now` minus `updated_at` of the `app_secrets` row `cookie_signing_key`, is 90 days or more. `updated_at` is written by the application as RFC 3339 UTC with a `Z` suffix (`2026-12-24T03:20:00Z`, never by a SQL default) and is read by the one shared timestamp parser, which accepts that form with or without fractional seconds, the `YYYY-MM-DD HH:MM:SS` form that SQLite `CURRENT_TIMESTAMP` writes (UTC), and the value a driver returns as a native time; a value that none of these parses is treated as an age that cannot be proven: the key is due, the task rotates it (the rotation rewrites `updated_at` in the canonical form) and logs ONE WARN that names the row and the value, so an unparseable timestamp can never make the task fail every day. The row's own `updated_at` is the only schedule state: a rotation rewrites it, so the next one is due 90 days later, and a server that was off for weeks rotates at its next run. The task does nothing while a previous value still exists, and while the rotation is refused as `Degraded`; it writes no state in either case and tries again at its next daily run. A failed rotation logs one WARN with the cause and changes nothing the visitor sees (the old key keeps signing and verifying), and the next daily run retries it from the start; the recovery rules above finish a half-done rotation at the next start. The actor is `scheduler` and the reason is `scheduled 90-day rotation`; the audit event is `security.cookie_signing_key_rotated`. During the 7-day overlap the previous key still verifies, as the key row above says.
@@ -15203,7 +15199,7 @@ The root secret all other derived material hangs off. Without it, in-flight HMAC
 - NEVER returned in any API response — even with `server.operator_token`. The API returns "configured" / "rotated 12 days ago" / fingerprint hashes only.
 - NEVER logged. The Output Sanitization Pipeline (PART 11 → above) treats any field whose name contains `secret`, `key`, `password`, `token` as redacted at the log layer too.
 - Always included in backups (PART 20 → "Backup Contents").
-- Restored verbatim from a backup into SQLite (a restore into a remote database applies them only when its `app_secrets` rows are absent and keeps the live ones otherwise, PART 21). Restoring partially (e.g., DB without these secrets) is rejected by the restore flow — the manifest verifies all secrets are present.
+- Restored verbatim from a backup into SQLite (a restore into a remote database applies them only when its `app_secrets` rows are absent and keeps the live ones otherwise, PART 20). Restoring partially (e.g., DB without these secrets) is rejected by the restore flow — the manifest verifies all secrets are present.
 
 ## Post-Quantum Readiness
 
@@ -18240,7 +18236,7 @@ var builtinPrivacy = PrivacyContent{
     DataCollection:  textDataCollection,
     DataUsage:       textDataUsage,
     DataUsageIfSold: textDataUsageIfSold,
-    DataSecurity:    textDataSecurity
+    DataSecurity:    textDataSecurity,
 }
 
 // GetConsentMessage returns appropriate message based on sold setting
@@ -18294,7 +18290,7 @@ func privacyData(r *http.Request) PrivacyTemplateData {
         // Built-in text (.Content.*), never from server.yml
         Content:      builtinPrivacy,
         // Sanitized branding.content.privacy for this request's language, or ""
-        Extension:    operatorHTML(r, "privacy")
+        Extension:    operatorHTML(r, "privacy"),
     }
 }
 
@@ -18393,7 +18389,7 @@ func GetConsentConfig() ConsentBannerConfig {
         DeclineText:     cfg.ButtonsDecline,
         AcceptText:      cfg.ButtonsAccept,
         ShowPreferences: cfg.ShowPreferences,
-        PreferencesText: cfg.PreferencesText
+        PreferencesText: cfg.PreferencesText,
     }
 }
 
@@ -20172,7 +20168,7 @@ func isTextBrowser(r *http.Request) bool {
         // Carbonyl - Chromium in terminal
         "carbonyl/",
         // NetSurf - lightweight browser (limited JS)
-        "netsurf"
+        "netsurf",
     }
     for _, browser := range textBrowsers {
         if strings.Contains(ua, browser) {
@@ -20200,7 +20196,7 @@ func isHttpTool(r *http.Request) bool {
         // JVM, PHP, Perl, Ruby, Dart, PowerShell
         "okhttp/", "apache-httpclient/", "java/", "guzzlehttp/", "libwww-perl/", "lwp-trivial/", "faraday", "dart/", "windowspowershell/",
         // API clients and load tools
-        "postmanruntime/", "insomnia/", "bruno-runtime/", "k6/"
+        "postmanruntime/", "insomnia/", "bruno-runtime/", "k6/",
     }
     for _, tool := range httpTools {
         if strings.Contains(ua, tool) {
@@ -21567,7 +21563,7 @@ func serverBanner(info ServerBannerInfo) common.Banner {
     lines := []common.Line{
         {Icon: "🚀", Plain: info.AppName + ": " + info.Version},
         {Icon: modeIcon, Plain: t("cli.running_in_mode_label") + ": " + info.AppMode},
-        {Icon: "👤", Plain: t("cli.banner_running_as_label") + ": " + strings.TrimSpace(info.RunUser+" "+info.RunGroup)}
+        {Icon: "👤", Plain: t("cli.banner_running_as_label") + ": " + strings.TrimSpace(info.RunUser+" "+info.RunGroup)},
     }
     if info.GlobalIP != "" {
         lines = append(lines, common.Line{Icon: "📡", Plain: t("cli.banner_listening_label") + ": " + net.JoinHostPort(info.GlobalIP, info.Port)})
@@ -28119,14 +28115,14 @@ var ThemePaletteDark = ThemePalette{
     Background: "#282a36", Foreground: "#f8f8f2",
     Primary: "#e0c7ff", Secondary: "#50fa7b", Accent: "#ffb3d9",
     Success: "#50fa7b", Warning: "#ffb86c", Error: "#ffb3b3", Info: "#8be9fd",
-    Surface: "#2b2d3a", SurfaceAlt: "#21222c", Border: "#959bad", Muted: "#b8c0e0"
+    Surface: "#2b2d3a", SurfaceAlt: "#21222c", Border: "#959bad", Muted: "#b8c0e0",
 }
 
 var ThemePaletteLight = ThemePalette{
     Background: "#ffffff", Foreground: "#1f2328",
     Primary: "#0969da", Secondary: "#1a7f37", Accent: "#8250df",
     Success: "#1a7f37", Warning: "#7d4e00", Error: "#d1242f", Info: "#0969da",
-    Surface: "#ffffff", SurfaceAlt: "#f6f8fa", Border: "#818b98", Muted: "#59636e"
+    Surface: "#ffffff", SurfaceAlt: "#f6f8fa", Border: "#818b98", Muted: "#59636e",
 }
 ```
 
@@ -28172,12 +28168,12 @@ type TerminalPalette struct {
 
 var TerminalPaletteDark = TerminalPalette{
     Foreground: "15", Muted: "7", Primary: "13",
-    Success: "10", Warning: "11", Error: "9", Info: "12", Border: "13"
+    Success: "10", Warning: "11", Error: "9", Info: "12", Border: "13",
 }
 
 var TerminalPaletteLight = TerminalPalette{
     Foreground: "0", Muted: "8", Primary: "4",
-    Success: "2", Warning: "3", Error: "1", Info: "4", Border: "4"
+    Success: "2", Warning: "3", Error: "1", Info: "4", Border: "4",
 }
 ```
 
@@ -28767,7 +28763,7 @@ func DefaultFetchRemoteImageConfig() FetchRemoteImageConfig {
         Timeout:       30 * time.Second,
         AllowedTypes:  []string{"image/png", "image/jpeg", "image/gif", "image/webp", "image/x-icon"},
         // NEVER allow http in production
-        AllowedSchemes: []string{"https"}
+        AllowedSchemes: []string{"https"},
     }
 }
 
@@ -28843,7 +28839,7 @@ func FetchRemoteImage(ctx context.Context, rawURL string, config FetchRemoteImag
                 return fmt.Errorf("too many redirects")
             }
             return nil
-        }
+        },
     }
 
     req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
@@ -29567,7 +29563,7 @@ func handleConsent(w http.ResponseWriter, r *http.Request) {
     b, _ := json.Marshal(consent)
     http.SetCookie(w, &http.Cookie{
         Name: "cookie_consent", Value: url.PathEscape(string(b)),
-        Path: "/", MaxAge: 31536000, SameSite: http.SameSiteLaxMode
+        Path: "/", MaxAge: 31536000, SameSite: http.SameSiteLaxMode,
     })
     http.Redirect(w, r, safeReferrer(r), http.StatusSeeOther)
 }
@@ -31570,7 +31566,7 @@ Every project MUST include these scheduled tasks:
 | **DST** | Cron expressions are evaluated in that timezone. A local time that does not exist (the spring-forward gap) runs once at the first valid instant after the gap; a local time that occurs twice (the autumn overlap) runs once, at its first occurrence. `@every` and UTC schedules are unaffected |
 | **Task deadline** | Every run has a deadline, the SMALLER of `1h` and half the gap between the task's runs (never below 10 seconds): `health_probe` (every 30 seconds) 15 seconds, `token_cleanup` (every 15 minutes) 7 minutes 30 seconds; a daily or weekly task such as a backup or a dataset refresh keeps `1h`, and a project task that needs longer declares its deadline in IDEA.md `## Business logic` (a project-defined value, never a key). When the deadline passes, the run's context is cancelled, the run is recorded `failed` with the error `task exceeded its {timeout} deadline` (the deadline in force), and the lock is released at once (the lease only covers a node that died). A task never waits longer than its own interval, so a task that hangs cannot hide for an hour A retry is a new run with its own deadline, and the delay before it is outside every run's deadline |
 | **Calls inside a task** | Every network, process and database call a task makes takes the run's context AND has its own timeout shorter than the deadline (a dial, a probe and a health request at most 30 seconds each; a restart waits for its readiness check for at most the bootstrap time of its service. A task that ends only because its deadline passed has a missing call timeout: that is a defect of the task, not of the deadline |
-| **Directories** | A task never needs `$HOME`, `$TMPDIR` or the working directory: it works in the app directories (config, data, cache, log and backup, and below them `{cache_dir}/tmp/` and the dataset directories under `{data_dir}/security/`). A directory below an app directory that is missing is created by the run that needs it ("Path Checks"), and a run removes only what it created. `{backup_dir}` may be remote: when it is unavailable, a backup run writes to `{data_dir}/backup/` ("Backup Directory Fallback", PART 21) |
+| **Directories** | A task never needs `$HOME`, `$TMPDIR` or the working directory: it works in the app directories (config, data, cache, log and backup, and below them `{cache_dir}/tmp/` and the dataset directories under `{data_dir}/security/`). A directory below an app directory that is missing is created by the run that needs it ("Path Checks"), and a run removes only what it created. `{backup_dir}` may be remote: when it is unavailable, a backup run writes to `{data_dir}/backup/` ("Backup Directory Fallback", PART 20) |
 | **Overlap** | A task that is still running when its next run is due is not started again: that occurrence is recorded `skipped` (DEBUG, no email) and the next occurrence after the running one finishes fires on its normal time. |
 
 **Self health check (`healthcheck_self`):** one `GET` of `{baseurl}/api/{api_version}/server/healthz` over loopback to the port the server has actually bound (the HTTPS listener when there is one, without certificate verification; `127.0.0.1` or `::1` for a wildcard bind, matching its address family), with no proxy and a fixed 10-second timeout. `200` succeeds, as does the `503` of maintenance mode (maintenance sends its own notification). Anything else fails the run. The handler reads only cached results ("Health Checks"), including before the first `health_probe` run, so this request never waits on a probe. While `web.enabled` is falsy there is no listener, and the task does nothing.
@@ -31656,7 +31652,7 @@ Task state is stored in `server.db`, in the `scheduler_tasks` table (PART 10); t
 | `run_count` | Integer | Total successful runs |
 | `fail_count` | Integer | Total failed runs |
 | `enabled` | Integer | 1 = enabled, 0 = disabled |
-| `locked_by` | Text | Lock holder: the node id, or `cli:{pid}` for a CLI run; NULL when free |
+| `locked_by` | Text | Lock holder: `server`, or `cli:{pid}` for a CLI run; NULL when free |
 | `locked_at` | Integer | Unix seconds when the lock was taken |
 
 **Lock protocol.** Acquire is ONE atomic statement, `UPDATE scheduler_tasks SET locked_by = ?, locked_at = ? WHERE id = ? AND (locked_by IS NULL OR locked_at < ? - lease)`, and the run proceeds only when exactly one row changed. Release clears both columns in the same transaction that writes `last_status`. The lease is `max(2 × scheduler.{task_name}.timeout, 10m)` (default 2h for the default 1h task timeout); a lock older than that lease is stale and is taken over, and the stale run's row is set `interrupted`. `run <id>` from the CLI takes the same lock, so it never overlaps a live run.
@@ -32490,7 +32486,7 @@ var (
     HTTPRequestsTotal = promauto.NewCounterVec(
         prometheus.CounterOpts{
             Name: "{project_name}_http_requests_total",
-            Help: "Total number of HTTP requests"
+            Help: "Total number of HTTP requests",
         },
         []string{"method", "path", "status"},
     )
@@ -32499,7 +32495,7 @@ var (
         prometheus.HistogramOpts{
             Name:    "{project_name}_http_request_duration_seconds",
             Help:    "HTTP request duration in seconds",
-            Buckets: []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
+            Buckets: []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10},
         },
         []string{"method", "path"},
     )
@@ -32508,7 +32504,7 @@ var (
         prometheus.HistogramOpts{
             Name:    "{project_name}_http_request_size_bytes",
             Help:    "HTTP request size in bytes",
-            Buckets: []float64{100, 1000, 10000, 100000, 1000000, 10000000}
+            Buckets: []float64{100, 1000, 10000, 100000, 1000000, 10000000},
         },
         []string{"method", "path"},
     )
@@ -32517,7 +32513,7 @@ var (
         prometheus.HistogramOpts{
             Name:    "{project_name}_http_response_size_bytes",
             Help:    "HTTP response size in bytes",
-            Buckets: []float64{100, 1000, 10000, 100000, 1000000, 10000000}
+            Buckets: []float64{100, 1000, 10000, 100000, 1000000, 10000000},
         },
         []string{"method", "path"},
     )
@@ -32525,7 +32521,7 @@ var (
     HTTPActiveRequests = promauto.NewGauge(
         prometheus.GaugeOpts{
             Name: "{project_name}_http_active_requests",
-            Help: "Number of active HTTP requests"
+            Help: "Number of active HTTP requests",
         },
     )
 
@@ -32533,7 +32529,7 @@ var (
     DBQueriesTotal = promauto.NewCounterVec(
         prometheus.CounterOpts{
             Name: "{project_name}_db_queries_total",
-            Help: "Total number of database queries"
+            Help: "Total number of database queries",
         },
         []string{"operation", "table"},
     )
@@ -32542,7 +32538,7 @@ var (
         prometheus.HistogramOpts{
             Name:    "{project_name}_db_query_duration_seconds",
             Help:    "Database query duration in seconds",
-            Buckets: []float64{0.0001, 0.0005, 0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1}
+            Buckets: []float64{0.0001, 0.0005, 0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1},
         },
         []string{"operation", "table"},
     )
@@ -32550,21 +32546,21 @@ var (
     DBConnectionsOpen = promauto.NewGauge(
         prometheus.GaugeOpts{
             Name: "{project_name}_db_connections_open",
-            Help: "Number of open database connections"
+            Help: "Number of open database connections",
         },
     )
 
     DBConnectionsInUse = promauto.NewGauge(
         prometheus.GaugeOpts{
             Name: "{project_name}_db_connections_in_use",
-            Help: "Number of database connections in use"
+            Help: "Number of database connections in use",
         },
     )
 
     DBErrors = promauto.NewCounterVec(
         prometheus.CounterOpts{
             Name: "{project_name}_db_errors_total",
-            Help: "Total number of database errors"
+            Help: "Total number of database errors",
         },
         []string{"operation", "error_type"},
     )
@@ -32573,7 +32569,7 @@ var (
     CacheHits = promauto.NewCounterVec(
         prometheus.CounterOpts{
             Name: "{project_name}_cache_hits_total",
-            Help: "Total number of cache hits"
+            Help: "Total number of cache hits",
         },
         []string{"cache"},
     )
@@ -32581,7 +32577,7 @@ var (
     CacheMisses = promauto.NewCounterVec(
         prometheus.CounterOpts{
             Name: "{project_name}_cache_misses_total",
-            Help: "Total number of cache misses"
+            Help: "Total number of cache misses",
         },
         []string{"cache"},
     )
@@ -32589,7 +32585,7 @@ var (
     CacheEvictions = promauto.NewCounterVec(
         prometheus.CounterOpts{
             Name: "{project_name}_cache_evictions_total",
-            Help: "Total number of cache evictions"
+            Help: "Total number of cache evictions",
         },
         []string{"cache"},
     )
@@ -32597,7 +32593,7 @@ var (
     CacheSize = promauto.NewGaugeVec(
         prometheus.GaugeOpts{
             Name: "{project_name}_cache_size",
-            Help: "Current cache size (items)"
+            Help: "Current cache size (items)",
         },
         []string{"cache"},
     )
@@ -32605,7 +32601,7 @@ var (
     CacheBytes = promauto.NewGaugeVec(
         prometheus.GaugeOpts{
             Name: "{project_name}_cache_bytes",
-            Help: "Current cache size (bytes)"
+            Help: "Current cache size (bytes)",
         },
         []string{"cache"},
     )
@@ -32614,7 +32610,7 @@ var (
     SchedulerTasksTotal = promauto.NewCounterVec(
         prometheus.CounterOpts{
             Name: "{project_name}_scheduler_tasks_total",
-            Help: "Total number of scheduled tasks executed"
+            Help: "Total number of scheduled tasks executed",
         },
         []string{"task", "status"},
     )
@@ -32623,7 +32619,7 @@ var (
         prometheus.HistogramOpts{
             Name:    "{project_name}_scheduler_task_duration_seconds",
             Help:    "Scheduled task duration in seconds",
-            Buckets: []float64{0.1, 0.5, 1, 5, 10, 30, 60, 300, 600}
+            Buckets: []float64{0.1, 0.5, 1, 5, 10, 30, 60, 300, 600},
         },
         []string{"task"},
     )
@@ -32631,7 +32627,7 @@ var (
     SchedulerTasksRunning = promauto.NewGaugeVec(
         prometheus.GaugeOpts{
             Name: "{project_name}_scheduler_tasks_running",
-            Help: "Number of currently running scheduled tasks"
+            Help: "Number of currently running scheduled tasks",
         },
         []string{"task"},
     )
@@ -32639,7 +32635,7 @@ var (
     SchedulerLastRun = promauto.NewGaugeVec(
         prometheus.GaugeOpts{
             Name: "{project_name}_scheduler_last_run_timestamp",
-            Help: "Timestamp of last task run"
+            Help: "Timestamp of last task run",
         },
         []string{"task"},
     )
@@ -32648,7 +32644,7 @@ var (
     AuthAttempts = promauto.NewCounterVec(
         prometheus.CounterOpts{
             Name: "{project_name}_auth_attempts_total",
-            Help: "Total authentication attempts"
+            Help: "Total authentication attempts",
         },
         []string{"method", "status"},
     )
@@ -32656,7 +32652,7 @@ var (
     AuthSessionsActive = promauto.NewGauge(
         prometheus.GaugeOpts{
             Name: "{project_name}_auth_sessions_active",
-            Help: "Number of active sessions"
+            Help: "Number of active sessions",
         },
     )
 
@@ -32664,21 +32660,21 @@ var (
     UsersTotal = promauto.NewGauge(
         prometheus.GaugeOpts{
             Name: "{project_name}_users_total",
-            Help: "Total number of registered users"
+            Help: "Total number of registered users",
         },
     )
 
     UsersActive = promauto.NewGauge(
         prometheus.GaugeOpts{
             Name: "{project_name}_users_active",
-            Help: "Number of users active in last 24 hours"
+            Help: "Number of users active in last 24 hours",
         },
     )
 
     APITokensActive = promauto.NewGauge(
         prometheus.GaugeOpts{
             Name: "{project_name}_api_tokens_active",
-            Help: "Number of active API tokens"
+            Help: "Number of active API tokens",
         },
     )
 
@@ -32686,7 +32682,7 @@ var (
     AppInfo = promauto.NewGaugeVec(
         prometheus.GaugeOpts{
             Name: "{project_name}_app_info",
-            Help: "Application information"
+            Help: "Application information",
         },
         []string{"version", "commit", "build_date", "go_version"},
     )
@@ -32694,14 +32690,14 @@ var (
     AppUptime = promauto.NewGauge(
         prometheus.GaugeOpts{
             Name: "{project_name}_app_uptime_seconds",
-            Help: "Application uptime in seconds"
+            Help: "Application uptime in seconds",
         },
     )
 
     AppStartTime = promauto.NewGauge(
         prometheus.GaugeOpts{
             Name: "{project_name}_app_start_timestamp",
-            Help: "Application start timestamp"
+            Help: "Application start timestamp",
         },
     )
 )
@@ -33035,35 +33031,35 @@ var (
     SystemCPUUsage = promauto.NewGauge(
         prometheus.GaugeOpts{
             Name: "{project_name}_system_cpu_usage_percent",
-            Help: "Current CPU usage percentage"
+            Help: "Current CPU usage percentage",
         },
     )
 
     SystemMemoryUsage = promauto.NewGauge(
         prometheus.GaugeOpts{
             Name: "{project_name}_system_memory_usage_percent",
-            Help: "Current memory usage percentage"
+            Help: "Current memory usage percentage",
         },
     )
 
     SystemMemoryUsed = promauto.NewGauge(
         prometheus.GaugeOpts{
             Name: "{project_name}_system_memory_used_bytes",
-            Help: "Memory used in bytes"
+            Help: "Memory used in bytes",
         },
     )
 
     SystemMemoryTotal = promauto.NewGauge(
         prometheus.GaugeOpts{
             Name: "{project_name}_system_memory_total_bytes",
-            Help: "Total memory in bytes"
+            Help: "Total memory in bytes",
         },
     )
 
     SystemDiskUsage = promauto.NewGaugeVec(
         prometheus.GaugeOpts{
             Name: "{project_name}_system_disk_usage_percent",
-            Help: "Disk usage percentage"
+            Help: "Disk usage percentage",
         },
         []string{"path"},
     )
@@ -33071,7 +33067,7 @@ var (
     SystemDiskUsed = promauto.NewGaugeVec(
         prometheus.GaugeOpts{
             Name: "{project_name}_system_disk_used_bytes",
-            Help: "Disk used in bytes"
+            Help: "Disk used in bytes",
         },
         []string{"path"},
     )
@@ -33079,7 +33075,7 @@ var (
     SystemDiskTotal = promauto.NewGaugeVec(
         prometheus.GaugeOpts{
             Name: "{project_name}_system_disk_total_bytes",
-            Help: "Total disk in bytes"
+            Help: "Total disk in bytes",
         },
         []string{"path"},
     )
@@ -33088,35 +33084,35 @@ var (
     GoGoroutines = promauto.NewGauge(
         prometheus.GaugeOpts{
             Name: "{project_name}_go_goroutines",
-            Help: "Number of goroutines"
+            Help: "Number of goroutines",
         },
     )
 
     GoMemAlloc = promauto.NewGauge(
         prometheus.GaugeOpts{
             Name: "{project_name}_go_mem_alloc_bytes",
-            Help: "Bytes allocated and in use"
+            Help: "Bytes allocated and in use",
         },
     )
 
     GoMemSys = promauto.NewGauge(
         prometheus.GaugeOpts{
             Name: "{project_name}_go_mem_sys_bytes",
-            Help: "Bytes obtained from system"
+            Help: "Bytes obtained from system",
         },
     )
 
     GoGCRuns = promauto.NewCounter(
         prometheus.CounterOpts{
             Name: "{project_name}_go_gc_runs_total",
-            Help: "Total number of GC runs"
+            Help: "Total number of GC runs",
         },
     )
 
     GoGCPauseTotal = promauto.NewCounter(
         prometheus.CounterOpts{
             Name: "{project_name}_go_gc_pause_total_seconds",
-            Help: "Total GC pause time in seconds"
+            Help: "Total GC pause time in seconds",
         },
     )
 )
@@ -33134,7 +33130,7 @@ func NewSystemCollector(dataDir string, interval time.Duration) *SystemCollector
     return &SystemCollector{
         dataDir:  dataDir,
         interval: interval,
-        stop:     make(chan struct{})
+        stop:     make(chan struct{}),
     }
 }
 
@@ -34177,7 +34173,7 @@ Restoring...
 |---------|-------------|
 | `yes` (default) | Check and perform in-place update with restart |
 | `check` | Check for updates without installing (no privileges required) |
-| `branch {stable\|beta\|devel}` | Set the server update branch; server mode only (clients follow the connected server) |
+| `branch {stable\|beta\|devel}` | Set the server update branch; server mode only |
 
 ### Exit Codes
 
@@ -34197,7 +34193,7 @@ Restoring...
 | `beta` | Pre-release | `*-beta` | `20251205143022-beta`, `0.0.9-beta` |
 | `devel` | Rolling pre-release | `devel` (recreated nightly) | `devel` |
 
-**Channel names:** `devel` is the canonical name of the rolling channel. `daily`, `rolling`, `dev`, and `development` are accepted only for the server updater's `--update branch` command and `update.branch`; they are normalized to `devel` before the value is persisted, so stored configuration is always `stable`, `beta`, or `devel`. `cli.yml` has no channel setting: the client CLI follows the channel published by the server it contacts in `/api/autodiscover` and cannot override it. `stable` follows the stable release tags (`MAJOR.MINOR.PATCH`, with or without a leading `v` or `V`: `v1.0.1`, `1.0.1`); versions are compared without that letter (`1.0.1`); `beta` follows the `*-beta` tags (`YYYYMMDDHHMMSS-beta` or `MAJOR.MINOR.PATCH-beta`).
+**Channel names:** `devel` is the canonical name of the rolling channel. `daily`, `rolling`, `dev`, and `development` are accepted only for the server updater's `--update branch` command and `update.branch`; they are normalized to `devel` before the value is persisted, so stored configuration is always `stable`, `beta`, or `devel`. `cli.yml` has no channel setting. `stable` follows the stable release tags (`MAJOR.MINOR.PATCH`, with or without a leading `v` or `V`: `v1.0.1`, `1.0.1`); versions are compared without that letter (`1.0.1`); `beta` follows the `*-beta` tags (`YYYYMMDDHHMMSS-beta` or `MAJOR.MINOR.PATCH-beta`).
 
 ### Examples
 
@@ -34210,7 +34206,7 @@ Restoring...
 {project_name} --update yes
 {project_name} --maintenance update
 
-# Switch the server channel (server mode only; clients follow their connected server)
+# Switch the server channel (server mode only)
 {project_name} --update branch beta
 {project_name} --update branch devel
 {project_name} --update branch stable
@@ -34232,7 +34228,7 @@ update:
   defer: 0
 ```
 
-**Server-only command:** `--update branch {name}` writes the canonical channel to `update.branch` in the server config. It does not set a client CLI channel; the CLI always follows the release channel published by its connected server.
+**Server-only command:** `--update branch {name}` writes the canonical channel to `update.branch` in the server config.
 
 ### Channel Semantics
 
@@ -35420,7 +35416,7 @@ mkdir -p "$TEMP_DIR/volumes/config" "$TEMP_DIR/volumes/data"
 
 # 2. Copy ONLY docker-compose.test.yml to temp dir
 cp docker/docker-compose.test.yml "$TEMP_DIR/docker-compose.yml"
-export TEST_RUN_NAME="{project_name}-$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+export TEST_RUN_NAME="{project_name}-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)"
 
 # 3. Run from temp dir (./volumes resolves to $TEMP_DIR/volumes)
 cd "$TEMP_DIR" && docker compose up -d
@@ -36229,7 +36225,7 @@ if command -v incus &>/dev/null; then
   incus file push $PROJECT_TMP_DIR/go/bin/{project_name} ${INSTANCE}/usr/local/bin/
   timeout 60 incus exec ${INSTANCE} -- chmod +x /usr/local/bin/{project_name}
   timeout 60 incus exec ${INSTANCE} -- {project_name} --help
-  timeout 120 incus exec ${INSTANCE} -- {project_name} --service --install
+  timeout 120 incus exec ${INSTANCE} -- {project_name} --server system --service --install
   timeout 60 incus exec ${INSTANCE} -- systemctl status {project_name}
   incus delete ${INSTANCE} --force
 else
@@ -36734,7 +36730,7 @@ echo "Incus tests completed successfully ($MODES)"
 | `systemd` | `images:debian/trixie` (latest Debian stable) | `/etc/systemd/system/{internal_name}.service` | `systemctl is-active`, `is-enabled`, `show -p MainPID` |
 | `openrc` | `images:alpine/{latest_stable}` (the newest numbered Alpine release, `3.25` since 2026-12-03; never `edge`. A script pins it once as `ALPINE_STABLE` and the project bumps that one value when Alpine publishes a new stable branch) | `/etc/init.d/{internal_name}` (`#!/sbin/openrc-run`) | `rc-service {internal_name} status`, `rc-update show default`, the pid file |
 
-**Every mode runs the same steps, in this order:** init identity (PID 1, and no foreign init) → `--service --install` (file exists, enabled, active, health answers) → `--service restart` (new PID) → `--service stop` (stopped, port closed) → `--service start` → API, project-specific, rename and client tests → `incus restart` of the container (service still enabled and back by itself, health answers) → `--service --disable` (not enabled, not active, file kept) → `--service --install` again → `--service --uninstall` (file removed, not enabled, not active, data removed).
+**Every mode runs the same steps (the `--service` commands with `--server system`), in this order:** init identity (PID 1, and no foreign init) → `--service --install` (file exists, enabled, active, health answers) → `--service restart` (new PID) → `--service stop` (stopped, port closed) → `--service start` → API, project-specific, rename and client tests → `incus restart` of the container (service still enabled and back by itself, health answers) → `--service --disable` (not enabled, not active, file kept) → `--service --install` again → `--service --uninstall` (file removed, not enabled, not active, data removed).
 
 
 | Test | Expected |
@@ -36746,7 +36742,7 @@ echo "Incus tests completed successfully ($MODES)"
 
 **Purpose:** Clean-OS testing in real VMs: a pristine guest with its own kernel and a real boot, once per init system (systemd on Debian, OpenRC on Alpine), on whichever hypervisor the host has (Incus `--vm`, libvirt or VirtualBox; see "VM Hypervisors"). It is OPTIONAL: a project adds it only when it really needs a clean system, such as installing onto a pristine OS, a cold power cycle, kernel-dependent behavior, or the "running in a VM" branch. Everything a container can show stays in `tests/docker.sh` (basic) and `tests/incus.sh` (the whole app). It is standalone and developer-initiated like `tests/e2e.sh`: `tests/run_tests.sh` never starts it, and CI never requires it.
 
-**virt.sh MUST:** build the local-platform debug binary the way `tests/incus.sh` does (a direct build in the toolchain container, never `make`); run the SAME guest-side steps as `tests/incus.sh` (init identity, `--service --install`, restart, stop and start and the reboot), so a VM run is a superset; then add the VM-only checks below. It follows "Incus Discipline", "Incus Virtual Machines" and "VM Hypervisors" exactly: `{project_name}-XXXXXXXX` names, `trap cleanup EXIT INT TERM` before the first create, resource caps, one VM at a time, and a ceiling on every wait. A host without a usable hypervisor is an error (`69` and the reason on stderr), never a skip.
+**virt.sh MUST:** build the local-platform debug binary the way `tests/incus.sh` does (a direct build in the toolchain container, never `make`); run the SAME guest-side steps as `tests/incus.sh` (init identity, `--server system --service --install`, restart, stop and start and the reboot), so a VM run is a superset; then add the VM-only checks below. It follows "Incus Discipline", "Incus Virtual Machines" and "VM Hypervisors" exactly: `{project_name}-XXXXXXXX` names, `trap cleanup EXIT INT TERM` before the first create, resource caps, one VM at a time, and a ceiling on every wait. A host without a usable hypervisor is an error (`69` and the reason on stderr), never a skip.
 
 ```bash
 #!/usr/bin/env bash
@@ -36909,7 +36905,7 @@ echo "VM tests completed successfully ($MODES on $BACKEND)"
 |-------|----------|
 | Own kernel, not a container | `/proc/cpuinfo` has the `hypervisor` flag and `/proc/1/cgroup` names neither `lxc` nor `docker` |
 | Cold power cycle | after the power off and power on the service comes back by itself with a new PID and answers its health route (a power loss, stronger than the `incus restart` reboot of `tests/incus.sh`) |
-| Clean install | `--service --install` on the pristine image, with nothing installed beyond the test tools, the binary |
+| Clean install | `--server system --service --install` on the pristine image, with nothing installed beyond the test tools, the binary |
 | Project kernel-level checks | whatever IDEA.md declares as kernel-dependent (firewall rules, mounts, filesystems) runs here and nowhere else |
 
 #### tests/run_tests.sh
@@ -37327,7 +37323,7 @@ incus exec ${INSTANCE} -- mkdir -p /etc/{internal_org}/{internal_name} /var/lib/
 # Test
 incus exec ${INSTANCE} -- {project_name} --help
 incus exec ${INSTANCE} -- {project_name} --version
-incus exec ${INSTANCE} -- {project_name} --service --install
+incus exec ${INSTANCE} -- {project_name} --server system --service --install
 incus exec ${INSTANCE} -- systemctl status {project_name}
 
 # Cleanup
@@ -43969,7 +43965,7 @@ var localeFS embed.FS
     "graceful_shutdown": "Apagado graceful completado",
     "shutdown_error": "Error de apagado del servidor HTTP: {error}",
     "windows_daemon_warning": "Advertencia: --daemon no es compatible en Windows",
-    "windows_service_hint": "Use --service --install para Servicio de Windows (también lo habilita e inicia)",
+    "windows_service_hint": "Use --server system --service --install para Servicio de Windows (también lo habilita e inicia)",
     "error_create_dir": "Error al crear directorio {path}: {error}",
     "error_not_writable": "El directorio {path} no es escribible: {error}",
     "error_reserved_path": "'{path}' es una ruta reservada",
@@ -44053,7 +44049,7 @@ funcMap := template.FuncMap{
     },
     "tp": func(lang, key string, count int) string {
         return i18n.TranslatePlural(lang, key, count)
-    }
+    },
 }
 
 // Request-scoped translation (for Go handlers / middleware)
@@ -44186,7 +44182,7 @@ Response to `GET /api/{api_version}/items/999?lang=es`:
 func sendOperatorAlert(recipient, alertType, lang string) {
     subject := i18n.TranslateFormat(lang, "email.subjects.operator_alert", map[string]string{
         "app_name":   config.AppName,
-        "alert_type": alertType
+        "alert_type": alertType,
     })
     // Body uses translated section headings and content
     body := renderEmailTemplate("operator_alert", lang, map[string]interface{}{
@@ -44209,7 +44205,7 @@ func sendOperatorAlert(recipient, alertType, lang string) {
 | 3 | `LC_ALL`, then `LANG` env var (the system locale) | `LANG=es_ES.UTF-8` |
 | 4 | Default | `en` (English) |
 
-The server key applies to server CLI output; the client key applies to client CLI output. Config readers map these keys to the language value used by the shared resolver. Bootstrap help routed before the main flag parser (including command-flag help) does not load configuration: it uses an explicit `--lang` value when available, then `LC_ALL`, then `LANG`, then `en`. It must remain usable when configuration is missing or invalid.
+The server key applies to server CLI output; the client key applies to CLI output. Config readers map these keys to the language value used by the shared resolver. Bootstrap help routed before the main flag parser (including command-flag help) does not load configuration: it uses an explicit `--lang` value when available, then `LC_ALL`, then `LANG`, then `en`. It must remain usable when configuration is missing or invalid.
 
 ```go
 func getLanguage(flagLang string) string {
@@ -44399,7 +44395,7 @@ separate Makefile target is needed.
 
 **Use Go's `golang.org/x/text` packages (`message`, `number`, `currency`) for locale-aware numbers, percentages and currency. `x/text` has no date or time formatter (`message` does not format a `time.Time`), so dates and times use the locale file instead:** each language provides `format.date`, `format.time` and `format.datetime` as Go reference-time layouts (**Date and time layouts**: en `01/02/2006`, `3:04 PM` and `January 02, 2006 at 15:04:05 MST`; de `02.01.2006`, `15:04` and `02.01.2006 15:04:05 MST`; es, fr and it `02/01/2006`, `15:04` and `02/01/2006 15:04:05 MST`; ar `02/01/2006`, `3:04 PM` and `02/01/2006 3:04:05 PM MST`, with `format.am`, `format.pm` and `format.digits` set as the ar-SA column below shows; every shipped language (every entry of the locale registry and its embedded locale file) sets all three in its locale file, and the table below shows examples only; an admin account's `date_format` or `time_format` other than `auto` ("Admin Appearance Settings") replaces the date or time part of the layout for that admin, and `auto`, the default, keeps the language's layout), optional `format.am` and `format.pm` for the day-period words, and optional `format.digits` (the ten digits of the language's numeral system, for example Arabic-Indic). `FormatTimeInZone(t, lang, zone)` applies `t.In(zone).Format(layout)`, then substitutes the day-period words and the digits; the request-aware `FormatTime(r, t, lang)` passes it the request's zone, which is resolved once per request in the order below and kept on the context of `r`, and code without a request passes an explicit IANA zone and never reads the host's implicit local timezone.
 
-**Time zone for formatting.** `zone` is a `*time.Location` argument resolved once per request, before anything is formatted, in this order: (1) the server timezone: this project has no account or preference that carries a timezone (`TZ`, default `America/New_York`). The formatter itself reads no zone from global state, and the zone is never taken from the request's `Accept-Language`. This order is the server's; the client binaries (CLI, TUI and the agent's own output) run on the user's machine and format in that machine's zone (`TZ` when set, else the operating-system zone). A stored zone that is not a valid IANA name is treated as unset. API bodies, logs and audit entries are not affected: they stay RFC 3339 UTC.
+**Time zone for formatting.** `zone` is a `*time.Location` argument resolved once per request, before anything is formatted, in this order: (1) the server timezone: this project has no account or preference that carries a timezone (`TZ`, default `America/New_York`). The formatter itself reads no zone from global state, and the zone is never taken from the request's `Accept-Language`. This order is the server's; CLI, TUI and the agent's own output run on the user's machine and format in that machine's zone (`TZ` when set, else the operating-system zone). A stored zone that is not a valid IANA name is treated as unset. API bodies, logs and audit entries are not affected: they stay RFC 3339 UTC.
 
 | Format Type | Example (en-US) | Example (de-DE) | Example (ar-SA) | Example (it-IT) |
 |-------------|-----------------|-----------------|-----------------|-----------------|
@@ -44450,7 +44446,7 @@ var pluralKeys = map[plural.Form]string{
     plural.Two:   "two",
     plural.Few:   "few",
     plural.Many:  "many",
-    plural.Other: "other"
+    plural.Other: "other",
 }
 
 func Pluralize(key string, count int, lang string) string {
@@ -44776,7 +44772,7 @@ func TestAccessibility(t *testing.T) {
 | **Admin** | `/server/{admin_path}/**` ONLY | Admin token (`server.operator_token`, PART 11) |
 | **Guest/Anon** | `/**` (except `/server/{admin_path}`) | None |
 
-**There are no application user accounts — identity is the operating system (PART 8). The admin token lives in `server.yml` (PART 11); the admin account record (profile, preferences, MFA) lives in the `admins` table.**
+**There are no application user accounts — identity is the operating system (PART 8). The admin token lives in `secrets.yml` (PART 11); the admin account record (profile, preferences, MFA) lives in the `admins` table.**
 
 ### Access Control on Admin Routes
 
@@ -44931,7 +44927,7 @@ var validAdminRootPaths = map[string]bool{
     "update": true,
     "updates": true,
     "url": true,
-    "web": true
+    "web": true,
 }
 
 func validateAdminRoute(path string) error {
@@ -45006,7 +45002,7 @@ func validateAdminPath(newPath string, router *mux.Router) error {
         "api", "health", "healthz", "metrics", "version", ".well-known",
         "about", "privacy", "contact", "help", "terms", "preferences",
         "docs", "auth", "security",
-        "static", "assets"
+        "static", "assets",
     }
     for _, r := range reserved {
         if newPath == r {
@@ -45256,7 +45252,7 @@ func RegisterAdminRoutes(r *mux.Router) {
 | **Purpose** | Manage server and configuration | API access as an operating-system user |
 | **Scope** | Server-wide administration | Own `sys_` token and data only |
 | **Identity** | Main server admin (maps to `server.operator_token`) | Operating-system account (`system_users` table) |
-| **Storage** | `admins` table (profile, preferences, MFA) — the admin token itself lives in `server.yml` (PART 11), never in the database | `system_users` table (PART 8) |
+| **Storage** | `admins` table (profile, preferences, MFA) — the admin token itself lives in `secrets.yml` (PART 11), never in the database | `system_users` table (PART 8) |
 | **Required** | **YES — whenever this PART is enabled** | Core (PART 8) |
 | **Login** | `/server/auth/login` → `/server/{admin_path}/*` (admin token) | The system user logs in with the `sys_` token through the login form or API; that session is scoped to the OS user and never grants Server Admin access |
 | **Access** | Admin panel (`/server/{admin_path}/*`) | API routes per PART 8 |
@@ -45639,7 +45635,7 @@ The web pages render the same values from the same service calls; a field never 
 - Project name/logo at top
 - No links to the public site of its own: the login page is not a shell exception, so it carries the shared header and footer (including the shell's brand link to `/`), and the card adds no further public links
 - Version number at bottom (small)
-- No token recovery link (recover the token on the host via `server.yml` or `--maintenance setup`)
+- No token recovery link (recover the token on the host via `secrets.yml` or `--maintenance setup`)
 
 ### Dashboard (`/server/{admin_path}`)
 
@@ -46881,7 +46877,7 @@ SSL `GET` and `PATCH` use the schema above (writable `enabled`, `letsencrypt.*` 
 - [ ] The version is recorded at first run as `spec_version`
 - [ ] The reset exists only when `SPEC.md` sets `app_reset` truthy or a `reset_floor`; `AppReset`, `AppResetCutoff` and `AppResetFloor` are build-time constants and a test fails when they disagree with `SPEC.md`; an install older than the floor is reset with `app_reset` off
 - [ ] Step 0 runs in the written order: paths, read configuration, connect, compare records, reset the database, wipe directories, continue; nothing is wiped when the database reset fails
-- [ ] After a wipe the connection settings, `ssl/`, `tor/`, `i2p/` and the audit log remain; README and docs warn that the reset is destructive
+- [ ] After a wipe the connection settings, `ssl/` and the audit log remain; README and docs warn that the reset is destructive
 - [ ] After a newer reset cutoff the generated Markdown was regenerated, `IDEA.md` updated and `SPEC.md` checked
 
 ## Quality Checklist
